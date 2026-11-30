@@ -3,9 +3,9 @@
 # A `*` term accepts shape hits only (never a deny-list hit); entries name exact terms wherever a file is not the checker itself.
 tests/test_gate.py	*	93.184.216.34	sample public address (example.com's old address) for the fetch route's resolver fake
 tests/test_gate.py	*	1.2.3.4	sample client address in a header the gate must drop
-tests/test_gate.py	412	*	address-class test: addresses the gate must refuse
+tests/test_gate.py	449	*	address-class test: addresses the gate must refuse
 tests/test_gate.py	*	user@scores.example.com	URL with user info the fetch route must refuse
-tests/test_gate.py	212	1	the refusal test sets a forbidden chat_id/message_thread_id of 1
+tests/test_gate.py	249	1	the refusal test sets a forbidden chat_id/message_thread_id of 1
 tests/test_mint.py	314	1	narrowing test: topic 1 is outside the class's grant
 tests/test_tools.py	*	93.184.216.34	sample public address for the doctor's resolver fake
 tests/test_newjob.py	*	149.154.160.0/20	a published public range (Telegram's) in an IPAddressAllow= test

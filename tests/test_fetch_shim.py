@@ -14,7 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
-from cryptography.x509.oid import NameOID
+from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
 from adapt.fetch_shim import Fetcher, Refuse, serve
 from tests.helpers import TmpDir, quiet_log
@@ -23,17 +23,31 @@ PUBLIC = "93.184.216.34"
 
 
 def make_ca_and_leaf(d, host):
+    """A test CA and a leaf for `host` that pass strict RFC 5280 checking (key usage, key identifiers): Python 3.13 and
+    later turn on VERIFY_X509_STRICT in ssl.create_default_context(), which refuses a leaf without an Authority Key
+    Identifier."""
     now = datetime.datetime.now(datetime.timezone.utc)
     ca_key = ec.generate_private_key(ec.SECP256R1())
     ca_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "tbx test CA")])
     ca = (x509.CertificateBuilder().subject_name(ca_name).issuer_name(ca_name).public_key(ca_key.public_key())
           .serial_number(1).not_valid_before(now - datetime.timedelta(days=1)).not_valid_after(now + datetime.timedelta(days=1))
-          .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True).sign(ca_key, hashes.SHA256()))
+          .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+          .add_extension(x509.KeyUsage(digital_signature=False, content_commitment=False, key_encipherment=False,
+                                       data_encipherment=False, key_agreement=False, key_cert_sign=True, crl_sign=True,
+                                       encipher_only=False, decipher_only=False), critical=True)
+          .add_extension(x509.SubjectKeyIdentifier.from_public_key(ca_key.public_key()), critical=False)
+          .sign(ca_key, hashes.SHA256()))
     key = ec.generate_private_key(ec.SECP256R1())
     leaf = (x509.CertificateBuilder().subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, host)]))
             .issuer_name(ca_name).public_key(key.public_key()).serial_number(2)
             .not_valid_before(now - datetime.timedelta(days=1)).not_valid_after(now + datetime.timedelta(days=1))
-            .add_extension(x509.SubjectAlternativeName([x509.DNSName(host)]), critical=False).sign(ca_key, hashes.SHA256()))
+            .add_extension(x509.SubjectAlternativeName([x509.DNSName(host)]), critical=False)
+            .add_extension(x509.KeyUsage(digital_signature=True, content_commitment=False, key_encipherment=False,
+                                         data_encipherment=False, key_agreement=False, key_cert_sign=False,
+                                         crl_sign=False, encipher_only=False, decipher_only=False), critical=True)
+            .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]), critical=False)
+            .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(ca_key.public_key()), critical=False)
+            .sign(ca_key, hashes.SHA256()))
     paths = {k: os.path.join(d, k) for k in ("ca.pem", "leaf.pem", "leaf.key")}
     with open(paths["ca.pem"], "wb") as f:
         f.write(ca.public_bytes(serialization.Encoding.PEM))
@@ -101,6 +115,8 @@ class TestFetchShim(unittest.TestCase):
             return socket.create_connection(("127.0.0.1", self.up.port), timeout=timeout)
 
         ctx = ssl.create_default_context(cafile=self.paths["ca.pem"])
+        # what create_default_context() sets from Python 3.13 on, so every version checks the test certs the same way
+        ctx.verify_flags |= ssl.VERIFY_X509_STRICT
         self.f = Fetcher(resolver=resolver, connect=connect, ssl_context=ctx, max_response=1000, log=quiet_log())
 
     def tearDown(self):

@@ -176,20 +176,57 @@ class TestTokenAndUid(GateCase):
         self.assertEqual(self.call("/telegram/send", {"text": "scores 1"}, tok)[0], 200)
 
     def test_accepting_uid_reads_the_kernel_table(self):
+        # Before accept, kernels differ: some show the queued socket as uid 0, others already show the listener's
+        # owner. What must hold on every kernel: a connection nobody else accepted never shows another user's uid
+        # (here AGW, a uid that is not listening), and after accept it shows the accepting process's uid.
         from gate.server import accepting_uid
+        agw = MY_UID + 1
         srv = socket.socket()
         srv.bind(("127.0.0.1", 0))
         srv.listen(1)
         c = socket.create_connection(srv.getsockname())
         try:
-            # not accepted yet: the queued socket has no owner, and a squatter cannot pass for anyone by not accepting
-            self.assertEqual(accepting_uid(c, wait=0.05), 0)
+            queued = accepting_uid(c, wait=0.05)
+            self.assertIn(queued, (0, MY_UID))
+            self.assertNotEqual(queued, agw)
             a, _ = srv.accept()
             self.assertEqual(accepting_uid(c), MY_UID)
             a.close()
         finally:
             c.close()
             srv.close()
+
+    def test_send_refuses_a_listener_not_owned_by_agw_before_and_after_accept(self):
+        # the gate's real check: whatever the kernel shows for a queued connection, a listener owned by someone other
+        # than agw_uid is refused, whether it never accepts or accepts at once, and nothing is sent
+        from gate.server import ListenerNotAgw
+        up = verbs.Upstream(route="telegram", method="GET", path="/x")
+        agw_before = self.gate.agw
+        self.gate.agw_uid = MY_UID + 1
+        quiet = socket.socket()
+        quiet.bind(("127.0.0.1", 0))
+        quiet.listen(1)
+        eager = socket.socket()
+        eager.bind(("127.0.0.1", 0))
+        eager.listen(1)
+        accepted = []
+        t = threading.Thread(target=lambda: accepted.append(eager.accept()[0]), daemon=True)
+        t.start()
+        try:
+            self.gate.agw = quiet.getsockname()  # queued, never accepted
+            with self.assertRaises(ListenerNotAgw):
+                self.gate._send(up, "t", "/x", None)
+            self.gate.agw = eager.getsockname()  # accepted by our uid, which is not agw_uid
+            with self.assertRaises(ListenerNotAgw):
+                self.gate._send(up, "t", "/x", None)
+            t.join(5)
+            self.assertEqual(len(accepted), 1)
+            accepted[0].settimeout(5)
+            self.assertEqual(accepted[0].recv(64), b"")  # closed without a byte, not even the request line
+        finally:
+            for s in accepted + [quiet, eager]:
+                s.close()
+            self.gate.agw, self.gate.agw_uid = agw_before, MY_UID
 
     def test_agw_down(self):
         self.gate.agw = ("127.0.0.1", 1)

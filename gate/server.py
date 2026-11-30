@@ -52,10 +52,13 @@ def _proc_addr(host: str, port: int) -> str:
 
 def accepting_uid(sock: socket.socket, table: str = "/proc/self/net/tcp", wait: float = 2.0) -> int | None:
     """The owner uid of the socket at the other end of this connected loopback TCP socket, from the kernel's table
-    of sockets in this network namespace. The kernel shows the owner once the listening process has accepted the
-    connection; before that the queued socket has no owner and shows uid 0. So this waits (up to `wait` seconds) for
-    an accepted entry and returns its uid, or returns 0 when the connection was never accepted, None when it is not
-    in the table at all."""
+    of sockets in this network namespace. Once the listening process has accepted the connection the kernel shows the
+    accepting process's uid. Before accept, what it shows depends on the kernel: some show uid 0 (the queued socket has
+    no owner yet), others already show the uid that owns the listening socket. Either way a queued connection never
+    shows a uid other than root or the listener's owner, so a squatter cannot pass for another user by not accepting.
+    This waits (up to `wait` seconds) while the entry shows 0 and returns the first non-zero uid; it returns 0 when
+    the entry still shows 0 at the deadline, None when the connection is not in the table at all. The caller compares
+    the result to the one uid it trusts (Gate._send: agw_uid), which is never 0, so 0 and None are both refusals."""
     lhost, lport = sock.getsockname()[:2]
     rhost, rport = sock.getpeername()[:2]
     want_local, want_rem = _proc_addr(rhost, rport), _proc_addr(lhost, lport)
