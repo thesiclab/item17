@@ -1,0 +1,27 @@
+# The 05:30 chain probe's own class: mint -> gate -> agentgateway -> Telegram test route.
+schema = 1
+class = "gw-probe"
+uid = 20001
+description = "05:30 chain probe (alerts through tbx-alert on failure)"
+command = ["/usr/bin/python3", "-I", "/usr/local/lib/tbx-fw/alert/probe.py"]
+
+[schedule]
+on_calendar = ["*-*-* 05:30:00"]
+
+[token]
+ttl_seconds = 300
+
+[sandbox]
+runtime_max_sec = 120
+
+[routes.telegram]
+chat_id = "-1001234567890"
+topic = 106
+verbs = ["sendMessage"]
+max_bytes = 200
+content = "restricted"
+words = ["probe", "ok", "chain"]
+
+[quota]
+requests_per_minute = 5
+max_connections = 1

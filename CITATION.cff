@@ -1,0 +1,11 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it as below."
+title: "Item 17 Framework"
+authors:
+  - family-names: "Pittman"
+    given-names: "Dan"
+    orcid: "https://orcid.org/0009-0008-5041-2165"
+  - name: "Mabus"
+repository-code: "https://github.com/thesiclab/item17"
+url: "https://thesiclab.mabus.ai/projects/item-17-framework/"
+license: Apache-2.0

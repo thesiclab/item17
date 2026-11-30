@@ -1,0 +1,14 @@
+#!/usr/sbin/nft -f
+# Only @PREFIX@-gate may open TCP to agentgateway (15100); only @PREFIX@-agw may reach the shims and
+# adapters (the core's [ports] entries, and a site service's port when the site configures one). Everyone else, root
+# included, is dropped. Only loopback traffic is matched (oifname "lo"): a host program talking to a remote server
+# that happens to use one of these port numbers is not affected. Own table: no other table is touched. Loaded by @PREFIX@-nft.service; checked by agw-negtest.sh before and after agentgateway starts.
+table inet @PREFIX@_agw
+delete table inet @PREFIX@_agw
+table inet @PREFIX@_agw {
+	chain output {
+		type filter hook output priority filter; policy accept;
+		oifname "lo" tcp dport @PORT_AGW@ meta skuid != "@PREFIX@-gate" counter drop comment "@PREFIX@-agw-gate-only"
+		oifname "lo" tcp dport { @AGW_ONLY_PORTS@ } meta skuid != "@PREFIX@-agw" counter drop comment "@PREFIX@-adapt-agw-only"
+	}
+}

@@ -1,0 +1,37 @@
+# Example 3: a long-running bot. [service] makes the class an always-on unit (Restart=always, no timer); the bridge
+# renews its token and recycles the service before the token chain ends. It polls one status API and posts a line
+# when something changes. Shows: [service] with a heartbeat, a 24 h token chain. Values are fake.
+schema = 1
+class = "status-bot"
+uid = 20030
+description = "Always-on watcher: one status API, a chat line on each change"
+command = ["/usr/bin/python3", "-I", "/srv/jobs/status-bot/bot.py"]
+
+[service]
+restart_sec = 30
+heartbeat_sec = 300
+stop_timeout_sec = 30
+recycle_grace_sec = 30
+
+[token]
+max_lifetime_seconds = 86400
+
+[sandbox]
+runtime_max_sec = 300
+bind_read_only = ["/srv/jobs/status-bot"]
+
+[routes.fetch]
+hosts = ["status.example.com"]
+max_bytes = 200000
+
+[routes.telegram]
+chat_id = "-1001234567890"
+topic = 103
+verbs = ["sendMessage"]
+max_bytes = 800
+content = "restricted"
+words = ["up", "down", "degraded", "since", "minutes"]
+
+[quota]
+requests_per_minute = 10
+max_connections = 1

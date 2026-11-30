@@ -1,0 +1,10 @@
+Item 17 Framework, by The SiC Lab (Dan Pittman & Mabus), https://thesiclab.mabus.ai
+Copyright 2026 Dan Pittman
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+agentgateway (Apache-2.0, https://github.com/agentgateway/agentgateway) is downloaded at install time by
+tools/fetch-agentgateway.sh and checked against a pinned sha256. It is not included in this repository.
+
+Claude Code is not included either: install-core copies the operator's own Claude Code binary, which is under
+Anthropic's terms (https://www.anthropic.com/legal), not this license.

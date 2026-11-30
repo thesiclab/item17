@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# scrub-check [--deny FILE] [--allow FILE] [--include FILE] [--text FILE] [ROOT]   (see tools/scrub_check.py)
+exec /usr/bin/python3 -I "$(dirname "$(readlink -f "$0")")/scrub_check.py" "$@"

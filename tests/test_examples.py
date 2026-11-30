@@ -1,0 +1,230 @@
+"""The public examples: every examples/classes manifest parses against examples/site.toml (with the backup class
+named in read_everything and the two raw credentials listed, as the example comments say), and generates units."""
+
+import json
+import os
+import re
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import tomllib
+import unittest
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+from common import config
+from manifest import generate
+from manifest.schema import load, load_dir
+from tests.helpers import ROOT
+
+CLASSES = os.path.join(ROOT, "examples", "classes")
+# the documented fake set for examples (CONTRIBUTING.md): hosts under the example domains, host paths under the
+# example layout. A path is checked when its first folder is one a real box's private paths live under.
+FAKE_HOST = r"(^|\.)example\.(com|net|org)$"
+HOST_PATH = re.compile(r"(?<![A-Za-z0-9_.:/~-])(/(?:home|Users|srv|usr|etc|var|opt|mnt|media|root|run|tmp|data)"
+                       r"(?:/[A-Za-z0-9._@*<>+-]+)*)")
+FAKE_PATH_PREFIXES = ("/home/operator", "/srv", "/usr/bin/",
+                      "/usr/local/lib/i17-", "/etc/i17", "/etc/<prefix>", "/var/lib", "/root", "/run/i17-")
+
+
+class Examples(unittest.TestCase):
+    def site(self):
+        with open(os.path.join(ROOT, "examples", "site.toml"), encoding="utf-8") as f:
+            text = f.read()
+        text = text.replace('read_everything = []  ', 'read_everything = ["backup"]  ', 1)
+        text = text.replace('raw = []  ', 'raw = ["restic", "claude-token"]  ', 1)
+        d = tempfile.mkdtemp()
+        self.addCleanup(lambda: __import__("shutil").rmtree(d, True))
+        p = os.path.join(d, "site.toml")
+        with open(p, "w", encoding="utf-8") as f:
+            f.write(text)
+        s = config.load(p)
+        self.assertEqual(s.v("classes", "read_everything"), ["backup"])
+        return s
+
+    def test_five_examples_parse_and_generate(self):
+        with config.using(self.site()):
+            ms = load_dir(CLASSES)
+            self.assertEqual(sorted(ms), ["backup", "claude-digest", "daily-score", "publish-report", "status-bot"])
+            for m in ms.values():
+                files = generate.files_for(m)
+                self.assertIn(f"/etc/systemd/system/i17-job-{m.job_class}.service", files)
+            self.assertIsNone(ms["status-bot"].timer)
+            self.assertIn("Restart=always", generate.files_for(ms["status-bot"])["/etc/systemd/system/i17-job-status-bot.service"])
+
+    def test_example_values_are_fake(self):
+        """Every example manifest: chat ids and topics from the documented fake set, hosts under the example
+        domains, and every absolute host path under the documented fake layout (no real home, no real mount)."""
+        tomls = []
+        for dp, _dirs, files in os.walk(os.path.join(ROOT, "examples")):
+            tomls += [os.path.join(dp, n) for n in files if n.endswith(".toml")]
+        self.assertGreaterEqual(len(tomls), 8)
+        for p in tomls:
+            with open(p, "rb") as f:
+                d = tomllib.load(f)
+            routes = d.get("routes", {})
+            tg = routes.get("telegram")
+            if tg:
+                self.assertEqual(tg["chat_id"], "-1001234567890", p)
+                self.assertTrue(101 <= tg["topic"] <= 109, p)
+            for route in routes.values():
+                for key in ("hosts", "link_hosts"):
+                    for h in route.get(key, []) if isinstance(route, dict) else []:
+                        self.assertRegex(h, FAKE_HOST, f"{p}: {key} {h}")
+        for dp, _dirs, files in os.walk(os.path.join(ROOT, "examples")):
+            for n in files:
+                if n.endswith(".pyc"):
+                    continue
+                p = os.path.join(dp, n)
+                with open(p, encoding="utf-8", errors="replace") as f:
+                    text = f.read()
+                for m in HOST_PATH.finditer(text):
+                    self.assertTrue(m.group(1).startswith(FAKE_PATH_PREFIXES), f"{p}: {m.group(1)}")
+
+    def test_fake_set_checks_catch_a_real_value(self):
+        self.assertIsNotNone(HOST_PATH.search('command = ["/home/alice/bin/job"]'))
+        self.assertFalse(HOST_PATH.search('x = "/home/alice/bin/job"').group(1).startswith(FAKE_PATH_PREFIXES))
+        self.assertFalse(HOST_PATH.search('x = "/mnt/nas/backup"').group(1).startswith(FAKE_PATH_PREFIXES))
+        self.assertNotRegex("api.example.invalid", FAKE_HOST)
+        self.assertNotRegex("api.example.com.invalid", FAKE_HOST)
+
+    def test_quickstart_class_matches_the_quickstart(self):
+        """docs/quickstart.md step 5 copies examples/quickstart/hello.toml: it must parse against the example site,
+        name only its own class's code folder, carry no chat route, and its script must call POST /fetch."""
+        qs = os.path.join(ROOT, "docs", "quickstart.md")
+        with open(qs, encoding="utf-8") as f:
+            doc = f.read()
+        self.assertIn("cp examples/quickstart/hello.toml jobs/hello.toml", doc)
+        self.assertIn("examples/quickstart/hello.py /srv/jobs/hello/hello.py", doc)
+        self.assertNotIn("$I17_GW/fetch/", doc)
+        src = os.path.join(ROOT, "examples", "quickstart", "hello.toml")
+        with config.using(self.site()):
+            m = load(src)
+            files = generate.files_for(m)
+        self.assertEqual(m.job_class, "hello")
+        self.assertEqual(sorted(m.routes), ["fetch"])
+        self.assertNotIn("test", m.helpers)
+        s = config.load(os.path.join(ROOT, "examples", "site.toml"))
+        self.assertTrue(s.v("site", "job_uid_min") <= m.uid <= s.v("site", "job_uid_max"))
+        unit = files["/etc/systemd/system/i17-job-hello.service"]
+        self.assertIn("/srv/jobs/hello", unit)
+        self.assertNotIn("daily-score", unit)
+
+    def test_example_code_paths_name_their_own_class(self):
+        """A copied example keeps working only if every /srv/jobs/<x> path in it is its own class's folder."""
+        tomls = [os.path.join(CLASSES, n, "job.toml") for n in os.listdir(CLASSES)]
+        tomls.append(os.path.join(ROOT, "examples", "quickstart", "hello.toml"))
+        for p in tomls:
+            with open(p, "rb") as f:
+                d = tomllib.load(f)
+            for folder in re.findall(r"/srv/jobs/([a-z0-9-]+)", json.dumps(d)):
+                self.assertEqual(folder, d["class"], p)
+
+    def test_quickstart_script_posts_fetch_with_the_url_in_the_body(self):
+        seen = []
+
+        class H(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_POST(self):
+                seen.append((self.path, json.loads(self.rfile.read(int(self.headers["Content-Length"])))))
+                ok = self.path == "/fetch"
+                body = b"<html>hello</html>" if ok else b'{"error": "fetch: POST /fetch only", "hop": "gate"}'
+                self.send_response(200 if ok else 404)
+                if ok:
+                    self.send_header("X-I17-Hop", "upstream")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        class U(HTTPServer):
+            address_family = socket.AF_UNIX
+
+            def server_bind(self):
+                self.socket.bind(self.server_address)
+
+            def get_request(self):
+                return self.socket.accept()[0], ("local", 0)
+
+        d = tempfile.mkdtemp()
+        self.addCleanup(lambda: __import__("shutil").rmtree(d, True))
+        sock = os.path.join(d, "bridge.sock")
+        srv = U(sock, H)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        env = {"PATH": "/usr/bin:/bin", "HOME": d, "I17_GW": f"unix:{sock}",
+               "PYTHONPATH": os.path.join(ROOT, "client")}
+        r = subprocess.run([sys.executable, os.path.join(ROOT, "examples", "quickstart", "hello.py")], env=env,
+                           capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("example.com answered 200", r.stdout)
+        self.assertEqual(seen[0][0], "/fetch")
+        self.assertEqual(seen[0][1]["url"], "https://example.com/")
+
+
+class BackupCompareRule(unittest.TestCase):
+    """examples/site-package compare rule_backup against what the shipped runner's --dry-run really prints."""
+
+    def dry_run_journal(self, uncovered=(), inv="t"):
+        import contextlib
+        import io
+        from unittest import mock
+        from backup import run as brun
+        from common.log import Log
+
+        class FakeRestic:
+            def run(self, *args, timeout=0):
+                if args[0] == "snapshots":
+                    out = json.dumps([{"summary": {"total_files_processed": 100}}])
+                else:
+                    out = json.dumps({"message_type": "summary", "total_files_processed": 100,
+                                      "total_bytes_processed": 4096})
+                return subprocess.CompletedProcess(args, 0, out, "")
+
+        d = tempfile.mkdtemp()
+        self.addCleanup(lambda: __import__("shutil").rmtree(d, True))
+        cov = {"sources": ["/home/operator", "/srv/pub"], "uncovered": list(uncovered)}
+        buf = io.StringIO()
+        with mock.patch.object(brun, "prepare", lambda a, log: (d, cov, "/dev/null", FakeRestic())), \
+                contextlib.redirect_stdout(buf), config.using(os.path.join(ROOT, "examples", "site.toml")):
+            rc = brun.dry_run(None, Log("backup", io.StringIO()))
+        lines = buf.getvalue().splitlines()
+        return rc, "\n".join(json.dumps({"MESSAGE": ln, "_SYSTEMD_INVOCATION_ID": inv}) for ln in lines)
+
+    def compare(self, test, old):
+        from migrate import compare
+        sys.path.insert(0, os.path.join(ROOT, "examples", "site-package"))
+        self.addCleanup(sys.path.remove, os.path.join(ROOT, "examples", "site-package"))
+        from item17_example import compare as ex
+        with config.using(os.path.join(ROOT, "examples", "site.toml")):
+            return compare.compare("backup", test, old, 0, rule_table=ex.RULES)
+
+    def test_a_healthy_dry_run_passes(self):
+        rc, test = self.dry_run_journal()
+        self.assertEqual(rc, 0)
+        ok, out = self.compare(test, "")
+        self.assertTrue(ok, "\n".join(out))
+        self.assertIn("info the old job's last run states no source count; not compared", "\n".join(out))
+
+    def test_an_uncovered_path_fails(self):
+        _rc, test = self.dry_run_journal(uncovered=["/srv/new"])
+        ok, out = self.compare(test, "")
+        self.assertFalse(ok)
+        self.assertIn("FAIL every path has a backup decision", "\n".join(out))
+
+    def test_the_old_jobs_source_count_is_compared_when_stated(self):
+        _rc, test = self.dry_run_journal()
+        old = json.dumps({"MESSAGE": "backup: sources=3", "_SYSTEMD_INVOCATION_ID": "o"})
+        ok, out = self.compare(test, old)
+        self.assertFalse(ok)
+        self.assertIn("FAIL the same number of sources as the old job (3)", "\n".join(out))
+        old = json.dumps({"MESSAGE": "backup: sources=2", "_SYSTEMD_INVOCATION_ID": "o"})
+        ok, out = self.compare(test, old)
+        self.assertTrue(ok, "\n".join(out))
+
+
+if __name__ == "__main__":
+    unittest.main()

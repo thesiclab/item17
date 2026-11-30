@@ -1,0 +1,13 @@
+# Holds the Telegram shim's port for @PREFIX@-adapt.service (socket activation). agentgateway sends the bot
+# token to this port, so it must never be free: while the shim restarts or is down, systemd keeps the port and
+# queues connections, and no other local process can bind it and receive the token. Stopping this unit is root's.
+[Unit]
+Description=@PREFIX_TITLE@ Telegram shim port (held for @PREFIX@-adapt.service)
+Before=@PREFIX@-adapt.service
+
+[Socket]
+ListenStream=127.0.0.1:@PORT_TELEGRAM_SHIM@
+Service=@PREFIX@-adapt.service
+
+[Install]
+WantedBy=sockets.target

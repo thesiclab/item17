@@ -1,0 +1,15 @@
+# @PREFIX@-jread: unit-filtered journal reads for callers named in @ETC@/jread.json (installed by install-core).
+# Any local user may connect; jread.py names the caller by SO_PEERCRED and refuses units its entry does not list.
+[Unit]
+Description=@PREFIX_TITLE@ journal reader socket (unit-filtered journal reads)
+
+[Socket]
+ListenStream=/run/@PREFIX@-jread/read.sock
+SocketMode=0666
+DirectoryMode=0755
+Accept=yes
+MaxConnections=8
+MaxConnectionsPerSource=4
+
+[Install]
+WantedBy=sockets.target

@@ -1,0 +1,8 @@
+[Unit]
+Description=@PREFIX_TITLE@ agentgateway negative connect test (stops agentgateway on failure)
+After=@PREFIX@-agw.service
+OnFailure=@PREFIX@-notify-fail@%n.service
+
+[Service]
+Type=oneshot
+ExecStart=@FW_LIB@/install/agw-negtest.sh periodic

@@ -1,0 +1,38 @@
+# Example 1: fetch and notify. A daily read of one public API, a short line to one chat topic.
+# Shows: [routes.fetch] (exact hosts, a response cap), [routes.telegram] with restricted content (a word list),
+# a timer, and the TEST helper the install runs before it removes an old job. All values are fake.
+schema = 1
+class = "daily-score"
+uid = 20010
+description = "Daily score read from a public API, one line to the chat"
+command = ["/usr/bin/python3", "-I", "/srv/jobs/daily-score/score.py"]
+
+[helpers]
+test = ["/usr/bin/python3", "-I", "/srv/jobs/daily-score/score.py", "--test"]
+
+[schedule]
+on_calendar = ["*-*-* 07:10:00"]
+
+[token]
+ttl_seconds = 900
+
+[sandbox]
+runtime_max_sec = 600
+bind_read_only = ["/srv/jobs/daily-score"]
+
+[routes.fetch]
+hosts = ["api.example.com"]
+max_bytes = 500000
+
+[routes.telegram]
+chat_id = "-1001234567890"
+topic = 101
+verbs = ["sendMessage"]
+max_bytes = 1500
+content = "restricted"
+words = ["score", "rank", "streak", "today"]
+link_hosts = ["scores.example.com"]
+
+[quota]
+requests_per_minute = 20
+max_connections = 2

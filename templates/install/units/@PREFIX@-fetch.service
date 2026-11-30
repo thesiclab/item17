@@ -1,0 +1,48 @@
+# Fetch shim (adapt/fetch_shim.py, review Finding B). Resolves once, refuses unless every address
+# is public, connects to the validated IP with SNI = host, follows no redirect. Holds no secret.
+# Reachable only by @PREFIX@-agw (nft). IPAddressDeny is a kernel-level second layer: even a validation
+# bug cannot reach the LAN, the VPN or loopback services (127.0.0.1 is allowed for agentgateway's
+# inbound connection, 127.0.0.53 for DNS).
+[Unit]
+Description=@PREFIX_TITLE@ fetch shim (validated-IP connector for the fetch route)
+After=network-online.target @PREFIX@-nft.service
+Wants=network-online.target
+Requires=@PREFIX@-nft.service
+BindsTo=@PREFIX@-nft.service
+PartOf=@PREFIX@-nft.service
+
+[Service]
+Type=simple
+User=@PREFIX@-adapt
+Group=@PREFIX@-adapt
+ExecStart=@PY@ -I @FW_LIB@/adapt/fetch_shim.py
+Restart=always
+RestartSec=5
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+IPAddressAllow=127.0.0.1 127.0.0.53
+IPAddressDeny=localhost link-local multicast 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 fc00::/7
+ProtectProc=invisible
+ProcSubset=pid
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallFilter=@system-service
+SystemCallArchitectures=native
+Environment=PYTHONDONTWRITEBYTECODE=1 PYTHONNOUSERSITE=1
+
+[Install]
+WantedBy=multi-user.target

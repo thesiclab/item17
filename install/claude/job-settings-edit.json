@@ -1,0 +1,23 @@
+{
+  "$comment": "job-settings.json without the Edit deny, only for the classes in [classes] edit_tool of site.toml (manifest routes.anthropic.edit_tool). Such a class edits ONE private working copy in its own run folder: its code passes an allow rule for that file and a deny rule for every sibling. Everything else is the same as job-settings.json (hooks off, connectors off, Bash/Write/WebFetch/Task/Agent denied).",
+  "disableAllHooks": true,
+  "disableClaudeAiConnectors": true,
+  "enableAllProjectMcpServers": false,
+  "permissions": {
+    "defaultMode": "dontAsk",
+    "disableBypassPermissionsMode": "disable",
+    "denyInsteadOfPrompting": true,
+    "deny": [
+      "Bash",
+      "Write",
+      "NotebookEdit",
+      "WebFetch",
+      "Task",
+      "Agent",
+      "Read(//run/credentials/**)",
+      "Read(//proc/**)",
+      "Read(//etc/credstore.encrypted/**)",
+      "Read(//var/lib/*-mint/**)"
+    ]
+  }
+}

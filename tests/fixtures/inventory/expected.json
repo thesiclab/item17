@@ -1,0 +1,37 @@
+{
+  "_doc": "Hand-written expected inventory of the planted tree in tests/test_inventory.py. Keys per unit: category, scope, kind, schedule, service, hosts, vault_code, vault_log, egress_log, login_files, env_files; plus the draft manifests' key lines.",
+  "jobs": {
+    "feed.timer": {"category": "job", "scope": "user", "kind": "timer", "enabled": true,
+                   "schedule": ["OnCalendar=*-*-* 06:00:00"], "service": "feed.service",
+                   "hosts": ["feeds.example.org"], "vault_code": [], "vault_log": [], "egress_log": ["feeds.example.org"],
+                   "login_files": [], "env_files": []},
+    "secrets.timer": {"category": "job", "scope": "user", "kind": "timer", "enabled": true,
+                      "schedule": ["OnCalendar=hourly"], "service": "secrets.service",
+                      "hosts": ["api.example.net"], "vault_code": ["pass-cli"], "vault_log": ["demo-api/token (pass-cli)"],
+                      "egress_log": [], "login_files": ["kubeconfig"],
+                      "env_files": ["/home/operator/.config/secrets/api.env"]},
+    "writer.path": {"category": "job", "scope": "user", "kind": "path", "enabled": true,
+                    "schedule": ["PathChanged=/home/operator/inbox/new.txt"], "service": "writer.service",
+                    "hosts": [], "vault_code": [], "vault_log": [], "egress_log": [], "login_files": [], "env_files": []},
+    "notes-sync.service": {"category": "job", "scope": "root", "kind": "service", "service": "notes-sync.service",
+                           "hosts": [], "vault_code": [], "vault_log": [], "egress_log": [], "login_files": [],
+                           "env_files": []},
+    "cron:operator-cron:1": {"category": "job", "scope": "cron", "kind": "cron", "schedule": ["15 3 * * *"],
+                             "hosts": [], "vault_code": [], "vault_log": [], "egress_log": [], "login_files": [],
+                             "env_files": []},
+    "pipewire.service": {"category": "distro", "scope": "user", "kind": "service"},
+    "notify@.service": {"category": "onfailure", "scope": "user", "kind": "service"}
+  },
+  "drafts": {
+    "feed": ["class = \"feed\"", "command = [\"/usr/bin/python3\", \"-I\", \"/srv/jobs/feed/feed.py\"]",
+             "on_calendar = [\"*-*-* 06:00:00\"]", "hosts = [\"feeds.example.org\"]"],
+    "secrets": ["class = \"secrets\"", "on_calendar = [\"hourly\"]", "hosts = [\"api.example.net\"]",
+                "# vault reads: demo-api/token (pass-cli)", "# login files named in the code: kubeconfig"],
+    "writer": ["class = \"writer\"", "# trigger PathChanged=/home/operator/inbox/new.txt"],
+    "notes-sync": ["class = \"notes-sync\""],
+    "cron-operator-cron-1": ["class = \"cron-operator-cron-1\"", "# cron schedule \"15 3 * * *\""]
+  },
+  "never_opened": [".config/secrets/api.env", ".config/demo/credentials.json", ".ssh/id_ed25519",
+                   ".config/proton-pass/session", ".kube/config"],
+  "login_files": ["~/.kube/config", "~/.ssh", "~/.config/proton-pass"]
+}

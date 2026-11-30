@@ -1,0 +1,35 @@
+# Example class. Values are illustrative, not the live job's.
+schema = 1
+class = "scores"
+uid = 20010
+description = "Daily Scores score read from the free public API"
+command = ["/usr/bin/python3", "-I", "/srv/jobs/scores/scores.py"]
+
+[schedule]
+on_calendar = ["*-*-* 07:10:00"]
+
+[token]
+ttl_seconds = 900
+
+[sandbox]
+runtime_max_sec = 600
+
+[io]
+publishes = true
+
+[routes.telegram]
+chat_id = "-1001234567890"
+topic = 105
+verbs = ["sendMessage"]
+max_bytes = 1500
+content = "restricted"
+words = ["scores", "score", "rank", "streak", "today"]
+link_hosts = ["scores.example.com"]
+
+[routes.fetch]
+hosts = ["scores.example.com"]
+max_bytes = 500000
+
+[quota]
+requests_per_minute = 20
+max_connections = 2

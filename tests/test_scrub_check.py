@@ -1,0 +1,86 @@
+"""tools/scrub_check.py: the shape pass catches what it says it catches, and an allow entry with a `*` term never
+hides a deny-list hit. Probe values are built at run time, so this file itself stays clean for the CI scan."""
+
+from __future__ import annotations
+
+import os
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tools"))
+
+import scrub_check as sc  # noqa: E402
+
+
+def rules(line: str, deny=()) -> list[tuple[str, str]]:
+    return list(sc.scan_line(line, list(deny)))
+
+
+def j(*parts: str, sep: str = ".") -> str:
+    return sep.join(parts)
+
+
+class TestShapes(unittest.TestCase):
+    def test_private_and_country_domains(self):
+        for name in (j("nas", "local"), j("router", "home"), j("intranet", "corp"), j("foo", "ca"),
+                     j("box", "lan"), j("db", "internal"), j("gw", "home", "arpa")):
+            self.assertTrue(any(r == "shape:domain" for r, _t in rules(f"host = {name!r}")), name)
+
+    def test_code_attributes_are_not_domains(self):
+        for line in ("x = self" + ".home", "cls" + ".local = 1", "operator" + ".home must be absolute",
+                     "os.path.join(a, b)", "README.md", "job.toml.in"):
+            self.assertEqual([r for r, _t in rules(line) if r == "shape:domain"], [], line)
+
+    def test_ipv6(self):
+        bad = [j("fd7a", "115c", "a1e0", "", "1", sep=":"), j("fd00", "", "5", sep=":"),
+               j("2600", "9000", "", "1", sep=":"), j("fd7a", "115c", "a1e0", "", "", sep=":") + "/48"]
+        for a in bad:
+            self.assertTrue(any(r.startswith("shape:ipv6") for r, _t in rules(f"addr {a} here")), a)
+        ok = ["::1", j("fe80", "", "1", sep=":"), j("2001", "db8", "", "7", sep=":"), j("fc00", "", "", sep=":") + "/7",
+              j("ff02", "", "1", sep=":"), "12:30:45", "x[::2]", j("64", "ff9b", "", "", sep=":") + "/96"]
+        for a in ok:
+            self.assertEqual([r for r, _t in rules(f"addr {a} here") if r.startswith("shape:ipv6")], [], a)
+
+    def test_mac_forms(self):
+        for mac in (j("a1b2", "c3d4", "e5f6"), "a1b2c3" + "d4e5f6", "A1B2C3" + "D4E5F6", j("a1", "b2", "c3", "d4", "e5", "f6", sep=":")):
+            self.assertTrue(any(r == "shape:mac" for r, _t in rules(f"mac = {mac}")), mac)
+        fake = j("00", "00", "5e", "00", "53", "01", sep=":")
+        self.assertEqual([r for r, _t in rules(f"mac = {fake}") if r == "shape:mac"], [])
+        self.assertEqual([r for r, _t in rules("n = 123456789012") if r == "shape:mac"], [])
+
+    def test_session_links(self):
+        link = "https://" + j("claude", "ai") + "/code/" + "session_" + "01AbCdEf"
+        self.assertIn(("shape:session-link", link[len("https://"):]), rules("Claude-Session: " + link))
+        self.assertEqual([r for r, _t in rules("see https://" + j("claude", "ai") + "/code") if r == "shape:session-link"], [])
+        # a `*` allow entry never hides one
+        self.assertFalse(sc.allowed([("t.txt", "*", "*")], "t.txt", 1, link[8:], "shape:session-link"))
+
+
+class TestAllow(unittest.TestCase):
+    def test_star_term_hides_shapes_but_never_a_deny_hit(self):
+        with tempfile.TemporaryDirectory() as d:
+            deny = os.path.join(d, "deny.txt")
+            with open(deny, "w") as f:
+                f.write("people\tword\tdenyprobe\n")
+            allow = os.path.join(d, "allow.txt")
+            with open(allow, "w") as f:
+                f.write("t.txt\t*\t*\tshape samples\n")
+            tree = os.path.join(d, "tree")
+            os.makedirs(tree)
+            with open(os.path.join(tree, "t.txt"), "w") as f:
+                f.write("sample " + j("10", "9", "8", "7") + "\nhello denyprobe\n")
+            hits = []
+            for rel, full in sc.walk(tree):
+                with open(full) as f:
+                    sc.scan_text(rel, f.read(), sc.load_deny(deny), sc.load_allow([allow]), hits)
+            self.assertEqual([(h[1], h[2]) for h in hits], [(2, "deny:people")])
+
+    def test_exact_term_accepts_a_deny_hit(self):
+        allow = [("t.txt", "*", "denyprobe")]
+        self.assertTrue(sc.allowed(allow, "t.txt", 2, "denyprobe", "deny:people"))
+        self.assertFalse(sc.allowed([("t.txt", "*", "*")], "t.txt", 2, "denyprobe", "deny:people"))
+
+
+if __name__ == "__main__":
+    unittest.main()

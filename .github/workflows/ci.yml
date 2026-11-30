@@ -1,0 +1,90 @@
+# CI for the Item 17 Framework, from the SiC Lab python-ci template, with these named deviations:
+# - ubuntu-24.04 (the tested OS), not ubuntu-latest;
+# - python -m unittest with two hash-pinned dependencies (requirements-ci.txt), not pytest and an editable install;
+#   the simulated installer stages run their Python steps under the matrix interpreter (SIM_PY) and take the
+#   host's systemd, kernel and cgroup answers from the test (SIM_*), so each leg tests its own Python, not the runner's;
+# - a live-test job that fetches the pinned agentgateway binary (sha256 checked) and runs its tests;
+# - a scrub job: tools/scrub-check with the public shape rules (no private list in CI);
+# - an informational job on the newest Python with current, unpinned libraries (it does not block).
+# Actions are pinned to full-length commit SHAs. Read-only token; no repository secrets.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    name: Test (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install
+        run: python -m pip install --require-hashes -r requirements-ci.txt
+      - name: Test
+        run: python -m unittest discover -s tests -t .
+
+  live:
+    name: Live agentgateway tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: python -m pip install --require-hashes -r requirements-ci.txt
+      - name: Fetch agentgateway (pinned sha256)
+        run: tools/fetch-agentgateway.sh
+      - name: Test
+        run: python -m unittest -v tests.test_agentgateway_live
+
+  scrub:
+    name: Scrub check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Shapes (domains, addresses, ids) outside the documented fake set
+        run: python3 tools/scrub_check.py --allow tools/scrub-allow.txt .
+
+  newest:
+    name: Newest Python (informational)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.15"
+      - name: Install (unpinned)
+        run: python -m pip install cryptography PyJWT
+      - name: Test
+        run: python -m unittest discover -s tests -t .
