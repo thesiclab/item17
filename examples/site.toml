@@ -1,0 +1,95 @@
+# A commented site config (common/config.py). Installed root-owned as /etc/<prefix>/site.toml; install-core writes
+# <FW_LIB>/SITE naming it. Unknown sections and keys are errors (except inside [adapters.<name>]). "~" in a path
+# expands against [operator] home. Values here are the defaults unless marked "example".
+schema = 1
+
+[site]
+name = "homebox"                 # example; required: the trust domain (sub = spiffe://homebox/job/<class>)
+prefix = "i17"                   # unit, user, path, header and env prefix: i17-mint.service, /etc/i17, I17_* env names
+job_uid_min = 20000              # the job users' uid block
+job_uid_max = 29999
+timezone = ""                    # empty = the host's zone (timers, the nightly check)
+
+[operator]                       # the interactive session's user
+user = "operator"
+home = "/home/operator"
+session_units = ["session-*.scope", "tmux-spawn-*.scope"]   # the only operator cgroups the egress lock lets out
+allowed_user_units = []          # operator user units allowed besides the distribution's plumbing (fnmatch
+                                 # patterns): units of another distribution, or units kept on purpose while you
+                                 # migrate. After the close any other operator unit is a check finding.
+protected_paths = ["~/.claude/settings.json", "~/.claude/hooks", "~/.ssh", "~/bin"]   # no job may write these (walked)
+protected_parents = ["~", "~/.claude", "~/.config"]   # checked themselves, not walked
+job_code_dirs = ["/srv/jobs"]    # read-only binds of class code
+host_label = "homebox"           # example; default: [site] name. Shown in alerts.
+secret_paths = ["~/.ssh", "~/.gnupg", "~/.claude/.credentials.json", "~/.config/gh", "~/.kube", "~/.aws",
+                "~/.docker/config.json", "~/.netrc", "~/.password-store", "~/.local/share/keyrings"]
+                                 # made inaccessible to a read_everything (backup) class; add your vault CLI's
+                                 # session folder (its login lives there). A backup then holds none of these.
+forbidden_bind_paths = ["~/.claude", "~/.config", "~/.ssh", "~/.local", "~/.gnupg"]   # never bound into a job
+export_writes = []               # folders under /srv/pub/<operator> the operator itself writes (example: ["board-control"])
+
+[python]
+bin = "/usr/bin/python3"         # the interpreter the units run
+
+[gateway]
+agentgateway = "/usr/local/lib/i17-agw/current/agentgateway"
+bridge_port = 8088               # inside each job's network namespace
+
+[ports]                          # loopback ports; a site adapter or loopback MCP server adds its own entry
+agw = 15100
+telegram_shim = 15110
+adapt = 15120
+fetch_shim = 15130
+
+[network]
+ingress_cidrs = ["127.0.0.1/32"] # addresses a [service] ingress may listen on
+lan_cidrs = []                   # LAN addresses a forwarder or a plain-http MCP server may reach; empty = none
+
+[fetch]
+user_agent = "item17/0.1"        # sent to every outside host; never contains "fetch" (some sites refuse that)
+
+[classes]
+read_everything = []             # classes that may read everything they back up (example: ["backup"])
+read_everything_hidden = []      # more host paths such a class must never see (/root is always hidden)
+edit_tool = []                   # classes allowed routes.anthropic.edit_tool (the Edit-allowing Claude settings)
+queue_names = {}                 # class -> its queue's name when not the class name (example: { requests = "operator" },
+                                 # a class that took over the operator's own queue)
+state_binds = {}                 # class -> state folders outside /var/lib it binds, which the operator also writes
+                                 # (example: { requests = ["/srv/shared/notes"] })
+
+[claude]                         # only for Claude classes
+bin = "/usr/local/lib/i17-claude/current/claude"
+betas = []                       # anthropic-beta values the pinned Claude Code may send (`betas = ["@claude-code"]`)
+
+[alert]
+sender = "journal"               # or "telegram" (its own bot, not behind the gateway)
+telegram = {}                    # with telegram: { chat_id = "-1001234567890", topic = 0, credential = "alert-bot" }
+
+[probe]
+schedule = "05:30"               # the chain probe, in the site zone
+telegram = {}
+
+[credentials]
+raw = []                         # raw credentials a manifest may load (names, or a table name -> what it is)
+
+[secret_guard]
+wrappers = []                    # vault CLI wrappers that call the secret guard
+
+[backup]                         # only for the backup class (examples/classes/backup): restic to a rest-server
+restic = "/usr/local/lib/i17-restic/restic"
+repository = ""                  # "rest:https://<host>:<port>/<path>/"; empty = the class refuses to run
+rest_user = ""
+cacert = ""                      # the rest-server's certificate (pinned), root-owned
+host = ""                        # restic --host; empty = [operator] host_label
+excludes_owner = ""              # the user whose excludes file is honoured; empty = [operator] user
+
+[site_package]                   # optional: your private adapters, rules and plugins (examples/site-package)
+path = ""                        # empty = no site package
+entry_points = {}                # e.g. { adapters = "mysite.adapters", compare_rules = "mysite.compare" }
+
+# [mcp.servers.example]          # one table per MCP server the mcp route may reach
+# url = "https://mcp.example.com/mcp"   # plain http only to loopback or a lan_cidrs address
+# credential = "example-mcp"
+# read_tools = ["search"]
+
+# [adapters.example]             # one table per site adapter; the adapter validates it

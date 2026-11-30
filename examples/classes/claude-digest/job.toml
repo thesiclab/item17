@@ -1,0 +1,42 @@
+# Example 2: a Claude digest. Claude Code runs inside the class (claude -p with the root-owned job settings) and
+# reaches Anthropic only through the gateway's anthropic route; the class's own setup token is its one raw
+# credential (sealed for this class only). The result goes to one chat topic as plain text.
+# Shows: [routes.anthropic], [credentials] raw, a longer token chain, reading example 4's published output. Values are fake.
+schema = 1
+class = "claude-digest"
+uid = 20020
+description = "Weekday digest of the nightly report, written by Claude, posted to the chat"
+command = ["/usr/bin/python3", "-I", "/srv/jobs/claude-digest/digest.py"]
+
+[helpers]
+test = ["/usr/bin/python3", "-I", "/srv/jobs/claude-digest/digest.py", "--dry-run"]
+
+[schedule]
+on_calendar = ["Mon..Fri *-*-* 08:20:00"]
+
+[token]
+ttl_seconds = 900
+max_lifetime_seconds = 7200
+
+[sandbox]
+runtime_max_sec = 1800
+bind_read_only = ["/srv/jobs/claude-digest", "/srv/pub/publish-report"]
+
+[io]
+reads_pub = ["publish-report"]   # group pub-publish-report: read another class's published output
+
+[routes.anthropic]
+
+[routes.telegram]
+chat_id = "-1001234567890"
+topic = 102
+verbs = ["sendMessage"]
+max_bytes = 4000
+content = "text"
+
+[quota]
+requests_per_minute = 60
+max_connections = 4
+
+[credentials]
+raw = ["claude-token"]

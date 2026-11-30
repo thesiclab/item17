@@ -1,0 +1,10 @@
+[Unit]
+Description=Item 17 nightly check (alert mode), 01:15
+
+[Timer]
+OnCalendar=*-*-* 01:15:00@TZ_SUFFIX@
+Persistent=true
+RandomizedDelaySec=120
+
+[Install]
+WantedBy=timers.target

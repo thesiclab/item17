@@ -1,0 +1,38 @@
+# Example Claude class. Ids illustrative.
+schema = 1
+class = "digest"
+uid = 20030
+description = "Weekly digest post to a channel"
+command = ["/usr/bin/python3", "-I", "/srv/jobs/digest/digest.py"]
+
+[schedule]
+on_calendar = ["Wed *-*-* 16:10:00"]
+
+[token]
+ttl_seconds = 900
+max_lifetime_seconds = 7200
+
+[sandbox]
+runtime_max_sec = 1800
+bind_read_only = ["/srv/pub/operator/notes.md"]
+
+[io]
+reads_pub = ["operator"]
+
+[routes.anthropic]
+betas = ["oauth-2025-04-20", "claude-code-20250219"]
+
+[routes.mcp.servers]
+tracker = ["list_tickets", "get_ticket"]
+
+[quota]
+requests_per_minute = 60
+max_connections = 4
+llm_tokens_per_hour = 400000
+
+[credentials]
+raw = ["claude-token"]
+
+# A helper unit in the same class (shape only). Started on demand, no timer.
+[helpers]
+recover = ["/usr/bin/python3", "-I", "/srv/jobs/digest/digest.py", "--recover"]

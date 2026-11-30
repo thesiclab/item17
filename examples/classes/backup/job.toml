@@ -1,0 +1,39 @@
+# Example 5: backup, the stated exception. A read_everything class may read (never write) everything it backs up
+# (CAP_DAC_READ_SEARCH only), with the vault, Claude and login folders of [operator] secret_paths and the mint's
+# keys made inaccessible. It has no private network: its egress is the one rest-server address. The class must be
+# named in [classes] read_everything of site.toml, and [backup] there holds the repository, user and CA cert.
+# Shows: read_everything, ip_address_allow, a raw credential. Values are fake (RFC 5737 address).
+schema = 1
+class = "backup"
+uid = 20002
+description = "Nightly restic backup to an append-only rest-server"
+command = ["/usr/bin/python3", "-I", "/usr/local/lib/i17-fw/backup/run.py"]
+
+[helpers]
+test = ["/usr/bin/python3", "-I", "/usr/local/lib/i17-fw/backup/run.py", "--dry-run"]
+
+[schedule]
+on_calendar = ["*-*-* 03:00:00"]
+
+[sandbox]
+private_network = false
+ip_address_allow = ["192.0.2.10/32"]
+read_everything = true
+idle_priority = true
+runtime_max_sec = 14400
+
+[routes.telegram]
+chat_id = "-1001234567890"
+topic = 104
+verbs = ["sendMessage"]
+max_bytes = 600
+content = "restricted"
+words = ["backup", "test", "ok", "with", "warnings", "files", "new", "changed", "added", "took", "min", "check",
+         "passed", "failed", "uncovered", "paths", "kb", "mb", "gb"]
+
+[credentials]
+raw = ["restic"]
+
+[quota]
+requests_per_minute = 5
+max_connections = 1

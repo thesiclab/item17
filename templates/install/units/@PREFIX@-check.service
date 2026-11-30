@@ -1,0 +1,33 @@
+# The nightly check in alert mode (install/nightly_check.py): newjob --check, the session write check,
+# the close blockers. Read-only: it reads /etc, the operator's unit folders and the inventory log; its only way out is the
+# @PREFIX@-alert socket (counts only). Root: it must read root-only manifests and every job's folder.
+[Unit]
+Description=@PREFIX_TITLE@ nightly check (newjob --check, session write check, vault readers) in alert mode
+After=@PREFIX@-alert.service
+
+[Service]
+Type=oneshot
+ExecStart=@PY@ -I @FW_LIB@/install/nightly_check.py
+TimeoutStartSec=600
+Nice=10
+IOSchedulingClass=idle
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallFilter=@system-service
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH CAP_DAC_OVERRIDE
+Environment=PYTHONDONTWRITEBYTECODE=1 PYTHONNOUSERSITE=1

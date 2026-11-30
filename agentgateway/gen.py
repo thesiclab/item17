@@ -1,0 +1,354 @@
+"""agentgateway config generator.
+
+Input: the installed manifests. Output: one standalone agentgateway v1.7.0 config (the non-deprecated
+`gateways` + `routes` form), bound to 127.0.0.1 only, admin and stats off, readiness on a Unix socket.
+
+Every route:
+  - jwtAuth strict, token read from `x-i17-token` (no prefix; Authorization stays free for the
+    anthropic pass-through), issuer i17-mint/homebox, audience i17-gw, local jwks.file. agentgateway
+    removes the validated token before forwarding (preserveToken defaults to false; proven live).
+  - authorization `require`: the route is in jwt.scope AND jwt.sub is one of the classes whose
+    manifest grants the route (two independent checks: a token minted wrongly still fails here).
+  - localRateLimit keyed on jwt.sub, one conditional entry per class from its manifest quota, and a
+    1-per-minute fallback for anything else. Buckets are per route (not one per class across routes).
+    LLM token limits (`type: tokens`) are NOT generated: tested live on v1.7.0, they never charge on a
+    plain HTTP route (3 of 3 requests with 2000 reported tokens passed a 10-token bucket); they need an
+    `ai` backend, which would put agentgateway in charge of provider auth and break pass-through.
+  - backendAuth from files under the credentials dir (systemd LoadCredentialEncrypted=), except
+    anthropic, which gets NO backendAuth: Authorization and anthropic-beta pass through unchanged.
+
+Usage: python3 -m agentgateway.gen --manifests /etc/i17/jobs --out /etc/i17/agentgateway.yaml
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from dataclasses import dataclass
+from typing import Callable
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from common import paths  # noqa: E402
+from common import tokens  # noqa: E402
+from common import mcp_servers  # noqa: E402
+from manifest.schema import Manifest, load_dir  # noqa: E402
+
+from common import config  # noqa: E402
+
+
+def gateway_name() -> str:
+    """The listener name in the config: the site prefix."""
+    return config.site().prefix
+
+
+def default_upstreams() -> dict:
+    """Production upstreams, from the site config. Tests override with plain-HTTP fakes:
+    {"route": {"host": "127.0.0.1:N", "tls": False}}"""
+    ups = {
+        "anthropic": {"host": "api.anthropic.com:443", "tls": True},
+        "telegram": {"host": f"127.0.0.1:{paths.TG_SHIM_PORT}", "tls": False},
+        # fetch goes to adapt/fetch_shim.py, which resolves, validates every address and connects to the
+        # validated IP itself (no DNS-rebinding window between a check and agentgateway's own resolve)
+        "fetch": {"host": f"127.0.0.1:{paths.FETCH_SHIM_PORT}", "tls": False},
+        "adapt": {"host": f"127.0.0.1:{paths.ADAPT_PORT}", "tls": False},
+    }
+    # the site package's gateway routes name their own upstreams (common/registry.py GatewayRoute.upstreams)
+    from common import registry
+    s = config.site()
+    for g in registry.gateway_routes(s).values():
+        for k, v in (g.upstreams(s) if g.upstreams else {}).items():
+            if k in ups:
+                raise registry.RegistryError(f"gateway route {g.route}: upstream {k!r} is taken")
+            ups[k] = dict(v)
+    # site adapters with a service of their own: their upstream names a [ports] entry (common/registry.py)
+    for a in registry.adapters(s).values():
+        if a.upstream not in ups and a.upstream in s.data["ports"]:
+            ups[a.upstream] = {"host": f"127.0.0.1:{s.port(a.upstream)}", "tls": False}
+    return ups
+
+
+def agw_credstore() -> str:
+    """Where the gateway's credentials are sealed (systemd-creds)."""
+    return f"/etc/credstore.encrypted/{config.site().prefix}-agw"
+
+
+def agw_cred_dropin() -> str:
+    """The drop-in install-core writes from what is sealed there: one LoadCredentialEncrypted=<name>:<path> each."""
+    return f"/etc/systemd/system/{config.site().prefix}-agw.service.d/10-credentials.conf"
+
+
+def agw_creds_dir() -> str:
+    return f"/run/credentials/{config.site().prefix}-agw.service"
+
+
+def __getattr__(name: str):
+    lazy = {"GATEWAY": gateway_name, "DEFAULT_UPSTREAMS": default_upstreams, "AGW_CREDSTORE": agw_credstore,
+            "AGW_CRED_DROPIN": agw_cred_dropin}
+    if name in lazy:
+        return lazy[name]()
+    raise AttributeError(name)
+
+
+# Credential file names under the credentials dir (one LoadCredentialEncrypted= each); a site package's gateway routes
+# name their own (GatewayRoute.credentials)
+CRED_FILES = {
+    "telegram": "telegram-bot-token",
+}
+
+ANTHROPIC_PATHS = ["/v1/messages", "/v1/messages/count_tokens"]
+
+_CRED_SENTINEL = "/__item17_creds__"
+
+
+def _scope_cel(route: str) -> str:
+    return f'jwt.scope.matches("(^| ){route}( |$)")'
+
+
+def _subs_cel(classes: list[str]) -> str:
+    return "jwt.sub in [" + ", ".join(json.dumps(tokens.SUB_PREFIX + c) for c in sorted(classes)) + "]"
+
+
+def _jwt_policy(jwks_path: str) -> dict:
+    return {
+        "mode": "strict",
+        "location": {"header": {"name": paths.TOKEN_HEADER}},
+        "issuer": tokens.ISSUER,
+        "audiences": [tokens.AUDIENCE],
+        "jwks": {"file": jwks_path},
+    }
+
+
+def _rate_limit(ms: list[Manifest]) -> dict:
+    cond = []
+    for m in sorted(ms, key=lambda m: m.job_class):
+        rpm = max(1, m.requests_per_minute)
+        cond.append({
+            "condition": f'jwt.sub == {json.dumps(m.sub)}',
+            "maxTokens": rpm, "tokensPerFill": rpm, "fillInterval": "60s", "type": "requests", "key": "jwt.sub",
+        })
+    cond.append({"maxTokens": 1, "tokensPerFill": 1, "fillInterval": "60s", "type": "requests", "key": "jwt.sub"})
+    return {"conditional": cond}
+
+
+def _backend(up: dict, auth: dict | None = None) -> dict:
+    b: dict = {"host": up["host"]}
+    pol: dict = {}
+    if up.get("tls"):
+        pol["backendTLS"] = {}
+    if auth:
+        pol["backendAuth"] = auth
+    if pol:
+        b["policies"] = pol
+    return b
+
+
+def _key_file_auth(creds_dir: str, cred_file: str, header: str, prefix: str | None) -> dict:
+    loc: dict = {"name": header}
+    if prefix:
+        loc["prefix"] = prefix
+    return {"key": {"value": {"file": os.path.join(creds_dir, cred_file)}, "location": {"header": loc}}}
+
+
+def _key_auth(creds_dir: str, route: str, header: str, prefix: str | None) -> dict:
+    return _key_file_auth(creds_dir, CRED_FILES[route], header, prefix)
+
+
+@dataclass
+class AgwContext:
+    """What a site package's gateway route gets to add its agentgateway routes (common/registry.py GatewayRoute.agw).
+    add(name, route, manifests, matches, backend, extra_rules=(), rewrite=None) appends one route with the same JWT,
+    scope, class and rate-limit policies as every core route."""
+
+    add: Callable
+    ups: dict
+    creds_dir: str
+
+    @staticmethod
+    def backend(up: dict, auth: dict | None = None) -> dict:
+        return _backend(up, auth)
+
+    def key_auth(self, cred_file: str, header: str, prefix: str | None = None) -> dict:
+        """backendAuth from the sealed gateway credential `cred_file` into request header `header` (with `prefix`)."""
+        return _key_file_auth(self.creds_dir, cred_file, header, prefix)
+
+
+def generate(
+    manifests: dict[str, Manifest],
+    *,
+    port: int | None = None,
+    jwks_path: str | None = None,
+    creds_dir: str | None = None,
+    readiness: str | None = None,
+    upstreams: dict | None = None,
+) -> dict:
+    """creds_dir: systemd puts LoadCredentialEncrypted= files in /run/credentials/<unit>/ (the value of
+    $CREDENTIALS_DIRECTORY). agentgateway does not expand env vars in file paths, so the literal path
+    is written (ASSUMPTION: checked against the schema only, which documents no expansion)."""
+    port = paths.AGW_PORT if port is None else port
+    jwks_path = paths.JWKS_PATH if jwks_path is None else jwks_path
+    creds_dir = agw_creds_dir() if creds_dir is None else creds_dir
+    readiness = paths.AGW_READY if readiness is None else readiness
+    GATEWAY = gateway_name()
+    ups = {k: dict(v) for k, v in default_upstreams().items()}
+    for k, v in (upstreams or {}).items():
+        ups.setdefault(k, {}).update(v)
+
+    by_route: dict[str, list[Manifest]] = {}
+    for m in manifests.values():
+        for r in m.routes:
+            by_route.setdefault(r, []).append(m)
+        for a in m.adapters:
+            by_route.setdefault(a, []).append(m)
+
+    routes: list[dict] = []
+
+    def add(name: str, route: str, ms: list[Manifest], matches: list[dict], backend: dict,
+            extra_rules: list[str] = (), rewrite: dict | None = None, extra_rl: list[dict] = ()):
+        rules = [_scope_cel(route), _subs_cel([m.job_class for m in ms]), *extra_rules]
+        pol: dict = {
+            "jwtAuth": _jwt_policy(jwks_path),
+            "authorization": {"rules": [{"require": " && ".join(f"({r})" for r in rules)}]},
+            "localRateLimit": _rate_limit(ms),
+        }
+        if extra_rl:
+            pol["localRateLimit"]["conditional"] = list(extra_rl) + pol["localRateLimit"]["conditional"]
+        if rewrite:
+            pol["urlRewrite"] = rewrite
+        routes.append({"name": name, "gateways": GATEWAY, "matches": matches, "policies": pol, "backends": [backend]})
+
+    if "anthropic" in by_route:
+        ms = by_route["anthropic"]
+        for p in ANTHROPIC_PATHS:
+            name = "anthropic-" + p.strip("/").replace("/", "-")
+            add(name, "anthropic", ms,
+                [{"path": {"exact": "/anthropic" + p}, "method": "POST"}],
+                _backend(ups["anthropic"]),  # NO backendAuth: pass-through only
+                rewrite={"path": {"full": p}})
+    if "telegram" in by_route:
+        ms = by_route["telegram"]
+        for verb in ("sendMessage", "sendDocument"):
+            users = [m for m in ms if verb in m.routes["telegram"]["verbs"]]
+            if users:
+                add(f"telegram-{verb}", "telegram", users,
+                    [{"path": {"exact": f"/telegram/{verb}"}, "method": "POST"}],
+                    _backend(ups["telegram"], _key_auth(creds_dir, "telegram", "x-telegram-bot-token", None)))
+        # the Claude classes: the bot's own reaction, only for classes whose manifest lists reactions
+        users = [m for m in ms if m.routes["telegram"].get("reactions")]
+        if users:
+            add("telegram-setMessageReaction", "telegram", users,
+                [{"path": {"exact": "/telegram/setMessageReaction"}, "method": "POST"}],
+                _backend(ups["telegram"], _key_auth(creds_dir, "telegram", "x-telegram-bot-token", None)))
+    # the site package's gateway routes, in the site's order (common/registry.py GatewayRoute.agw)
+    from common import registry
+    ctx = AgwContext(add=add, ups=ups, creds_dir=creds_dir)
+    for gname, g in registry.gateway_routes().items():
+        if gname in by_route and g.agw is not None:
+            g.agw(ctx, by_route[gname])
+    if "fetch" in by_route:
+        h = paths.FETCH_HOST_HEADER
+        add("fetch", "fetch", by_route["fetch"],
+            [{"path": {"pathPrefix": "/fetch/"}, "method": "GET"}, {"path": {"pathPrefix": "/fetch/"}, "method": "HEAD"}],
+            _backend(ups["fetch"]),  # static: the fetch shim on loopback, never a dynamic target
+            extra_rules=[f'request.headers["{h}"] in jwt.tctx.fetch.hosts'],
+            rewrite={"path": {"prefix": "/"}})
+    if "mcp" in by_route:
+        # the Claude classes: one route per MCP server some class names. The gate checks the server and each tool against the
+        # token's tctx; agentgateway checks again that the class's token names this server.
+        users: dict[str, list[Manifest]] = {}
+        for m in by_route["mcp"]:
+            for srv in m.routes["mcp"]["servers"]:
+                users.setdefault(srv, []).append(m)
+        for srv in sorted(users):
+            spec = dict(mcp_servers.MCP_SERVERS[srv])
+            spec.update((upstreams or {}).get(f"mcp-{srv}", {}))
+            auth = None
+            if spec.get("cred"):
+                auth = {"key": {"value": {"file": os.path.join(creds_dir, spec["cred"])},
+                                "location": {"header": {"name": "Authorization", "prefix": "Bearer "}}}}
+            add(f"mcp-{srv}", "mcp", users[srv], [{"path": {"exact": f"/mcp/{srv}"}, "method": "POST"}],
+                _backend(spec, auth), extra_rules=[f'"{srv}" in jwt.tctx.mcp.servers'],
+                rewrite={"path": {"full": spec.get("path", "/mcp")}})
+    specs = registry.adapters()
+    gws = registry.gateway_routes()
+    for a in sorted(r for r in by_route if r not in registry.CORE_ROUTES and r not in gws):
+        # the site package's adapters (common/registry.py): the shared login-adapter port, or the adapter's own
+        # service ([ports] <upstream>). No backendAuth: the adapter holds its own login, sealed for its service,
+        # never for agentgateway.
+        spec = specs.get(a)
+        up = ups[spec.upstream] if spec is not None else ups["adapt"]
+        add(f"adapt-{a}", a, by_route[a], [{"path": {"pathPrefix": f"/{a}/"}, "method": "POST"}], _backend(up))
+
+    cfg: dict = {
+        "config": {
+            "adminAddr": "off",
+            "statsAddr": "off",
+            "readinessAddr": readiness,
+            "enableIpv6": False,
+            # Without this agentgateway generates a session key and WRITES it into the config file
+            # when the file is writable (seen live, v1.7.0). We use no agentgateway MCP sessions.
+            "session": {"key": "disabled"},
+        },
+        "gateways": {GATEWAY: {"port": port, "bindAddress": "127.0.0.1"}},
+        "routes": routes,
+    }
+    return cfg
+
+
+def _cred_files_in(cfg: dict) -> set[str]:
+    out = set()
+    for r in cfg["routes"]:
+        for b in r.get("backends", []):
+            key = b.get("policies", {}).get("backendAuth", {}).get("key", {})
+            f = key.get("value", {}).get("file") if isinstance(key, dict) else None
+            if f and f.startswith(_CRED_SENTINEL + "/"):
+                out.add(f[len(_CRED_SENTINEL) + 1:])
+    return out
+
+
+def required_credentials(manifests: dict[str, Manifest]) -> dict[str, dict[str, list[str]]]:
+    """Credential file names the generated config points backendAuth at, with the routes and classes that
+    need each: {name: {"routes": [...], "classes": [...]}}. Derived from generate() itself (one class at a
+    time), so it is exactly what agentgateway will try to open. agentgateway v1.7.0 refuses to start
+    (validate and run) when one of these files is missing."""
+    from common import registry
+    inv = {v: k for k, v in CRED_FILES.items()}
+    s = config.site()
+    for g in registry.gateway_routes(s).values():
+        inv.update(g.credentials(s) if g.credentials else {})
+    inv.update({spec["cred"]: f"mcp/{srv}" for srv, spec in mcp_servers.MCP_SERVERS.items() if spec.get("cred")})
+    out: dict[str, dict[str, set]] = {}
+    for cls, m in manifests.items():
+        for name in _cred_files_in(generate({cls: m}, creds_dir=_CRED_SENTINEL)):
+            e = out.setdefault(name, {"routes": set(), "classes": set()})
+            e["routes"].add(inv.get(name, "?"))
+            e["classes"].add(cls)
+    return {n: {"routes": sorted(e["routes"]), "classes": sorted(e["classes"])} for n, e in sorted(out.items())}
+
+
+def render(cfg: dict) -> str:
+    """JSON is valid YAML; agentgateway reads it as its YAML config."""
+    return f"# Generated by agentgateway/gen.py from {paths.MANIFEST_DIR}. Do not edit.\n" + json.dumps(cfg, indent=2) + "\n"
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(prog="agentgateway-gen")
+    ap.add_argument("--manifests", default=None)
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--port", type=int, default=None)
+    ap.add_argument("--jwks", default=None)
+    ap.add_argument("--creds-dir", default=None)
+    a = ap.parse_args(argv)
+    cfg = generate(load_dir(a.manifests or paths.MANIFEST_DIR), port=a.port, jwks_path=a.jwks, creds_dir=a.creds_dir)
+    tmp = a.out + ".tmp"
+    with open(tmp, "w") as f:
+        f.write(render(cfg))
+    os.replace(tmp, a.out)
+    print(f"wrote {a.out}: {len(cfg['routes'])} routes")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

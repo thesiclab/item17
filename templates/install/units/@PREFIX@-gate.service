@@ -1,0 +1,49 @@
+# @PREFIX@-gate: Unix socket front, uid binding, fixed verbs. Talks only to
+# agentgateway on 127.0.0.1:15100 (and the local resolver for the fetch route's DNS check).
+[Unit]
+Description=@PREFIX_TITLE@ gate (uid-bound fixed verbs in front of agentgateway)
+After=@PREFIX@-mint.service @PREFIX@-agw.service
+Wants=@PREFIX@-agw.service
+
+[Service]
+Type=simple
+User=@PREFIX@-gate
+Group=@PREFIX@-gate
+RuntimeDirectory=@PREFIX@-gate
+RuntimeDirectoryMode=0755
+# kept across restarts: job units bind this folder (not the socket file), so a restart reaches running jobs
+RuntimeDirectoryPreserve=yes
+UMask=0000
+ExecStart=@PY@ -I @FW_LIB@/gate/server.py --socket /run/@PREFIX@-gate/api.sock --jwks /var/lib/@PREFIX@-mint/pub/jwks.json --agw 127.0.0.1:@PORT_AGW@
+Restart=always
+RestartSec=2
+ReadOnlyPaths=/var/lib/@PREFIX@-mint/pub
+InaccessiblePaths=-/var/lib/@PREFIX@-mint/keys
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+IPAddressAllow=localhost
+IPAddressDeny=any
+ProtectProc=invisible
+ProcSubset=pid
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallFilter=@system-service
+SystemCallArchitectures=native
+Environment=PYTHONDONTWRITEBYTECODE=1 PYTHONNOUSERSITE=1
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,48 @@
+# @PREFIX@-alert: root-installed alert sender with its own Telegram bot.
+# Not behind the gateway: one job flooding the gate cannot silence it.
+[Unit]
+Description=@PREFIX_TITLE@ alert path (own bot, own socket)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=@PREFIX@-alert
+Group=@PREFIX@-alert
+RuntimeDirectory=@PREFIX@-alert
+RuntimeDirectoryMode=0755
+# kept across restarts: job units bind this folder (not the socket file), so a restart reaches running jobs
+RuntimeDirectoryPreserve=yes
+@CORE:alert_credential@
+ExecStart=@PY@ -I @FW_LIB@/alert/sender.py --socket /run/@PREFIX@-alert/alert.sock --config @ETC@/alert.json
+Restart=always
+RestartSec=5
+Environment=PYTHONDONTWRITEBYTECODE=1 PYTHONNOUSERSITE=1
+UMask=0022
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallFilter=@system-service
+SystemCallArchitectures=native
+# Needs DNS + HTTPS to api.telegram.org; Telegram's addresses are not fixed, so no IPAddressAllow.
+IPAddressDeny=link-local multicast
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,10 @@
+[Unit]
+Description=@PREFIX_TITLE@ agentgateway negative connect test every 10 minutes
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=10min
+AccuracySec=30s
+
+[Install]
+WantedBy=timers.target

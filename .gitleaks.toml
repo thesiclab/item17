@@ -1,0 +1,12 @@
+# gitleaks config: the default rules plus one reviewed allowlist entry.
+[extend]
+useDefault = true
+
+# tests/site/testbox.toml lists Claude Code's anthropic-beta header values (names with dates, e.g.
+# "context-management-2025-06-27"); generic-api-key reads one as a key. They are public header names.
+# Both conditions must hold: that file AND a beta-name-shaped string.
+[[allowlists]]
+description = "anthropic-beta header names in the test site"
+condition = "AND"
+paths = ['''(^|/)tests/site/testbox\.toml$''']
+regexes = ['''[a-z0-9-]+-20[0-9]{2}-[0-9]{2}-[0-9]{2}''']

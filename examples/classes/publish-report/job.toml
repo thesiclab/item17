@@ -1,0 +1,19 @@
+# Example 4: publish to the operator. The class writes only its own output folder /srv/pub/publish-report
+# (group pub-publish-report); the operator's session reads it through an ACL, and fixed code (not a model) acts on
+# it. The class has no route to the outside at all. Shows: [io] publishes and pub_readers. Values are fake.
+schema = 1
+class = "publish-report"
+uid = 20040
+description = "Nightly report of disk use under /srv, published for the operator to read"
+command = ["/usr/bin/python3", "-I", "/srv/jobs/publish-report/report.py"]
+
+[schedule]
+on_calendar = ["*-*-* 02:30:00"]
+
+[sandbox]
+runtime_max_sec = 900
+bind_read_only = ["/srv/jobs/publish-report"]
+
+[io]
+publishes = true
+pub_readers = ["operator"]

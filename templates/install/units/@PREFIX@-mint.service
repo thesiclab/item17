@@ -1,0 +1,46 @@
+# @PREFIX@-mint. Answers LoadCredential=run-token:/run/@PREFIX@-mint/mint.sock.
+# NO PrivateNetwork: systemd's executor connects from an abstract address, which is per network
+# namespace. NO ProtectProc=invisible / hidepid: the mint reads /proc/<pid>/cgroup of root executors.
+[Unit]
+Description=@PREFIX_TITLE@ token mint (systemd identity -> transaction token)
+Before=@PREFIX@-gate.service
+
+[Service]
+Type=simple
+User=@PREFIX@-mint
+Group=@PREFIX@-mint
+StateDirectory=@PREFIX@-mint
+StateDirectoryMode=0755
+RuntimeDirectory=@PREFIX@-mint
+RuntimeDirectoryMode=0755
+# kept across restarts: job units bind this folder (not the socket file), so a restart reaches running jobs
+RuntimeDirectoryPreserve=yes
+UMask=0022
+ExecStart=@PY@ -I @FW_LIB@/mint/server.py serve
+Restart=always
+RestartSec=2
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallFilter=@system-service
+SystemCallArchitectures=native
+Environment=PYTHONDONTWRITEBYTECODE=1 PYTHONNOUSERSITE=1
+
+[Install]
+WantedBy=multi-user.target

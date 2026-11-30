@@ -1,0 +1,22 @@
+# Loads the @PREFIX@_agw nft table (its own table; no other table is touched).
+# A host firewall reload (nftables.service, whose config usually starts with "flush ruleset") would drop the table
+# while agentgateway and the shims keep running. So the reload is passed on (ReloadPropagatedFrom=) and reloads this
+# table right after (After=), and a stop or restart of nftables.service stops or restarts this unit (PartOf=), which
+# takes agentgateway and the adapters with it (they are BindsTo= this unit).
+[Unit]
+Description=@PREFIX_TITLE@ nft rules for the agentgateway ports
+Before=@PREFIX@-agw.service @PREFIX@-adapt.service
+After=nftables.service
+PartOf=nftables.service
+ReloadPropagatedFrom=nftables.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f @ETC@/nft/@PREFIX@_agw.nft
+# the file deletes and recreates only this table, so loading it again is the reload
+ExecReload=/usr/sbin/nft -f @ETC@/nft/@PREFIX@_agw.nft
+ExecStop=/usr/sbin/nft delete table inet @PREFIX@_agw
+
+[Install]
+WantedBy=multi-user.target

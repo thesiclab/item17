@@ -1,0 +1,81 @@
+# Public scrub-check allowlist: shapes that are on purpose in this tree (synthetic test values, upstream lists).
+# path glob <TAB> line or * <TAB> term (or *) <TAB> reason. Run: tools/scrub-check --allow tools/scrub-allow.txt .
+# A `*` term accepts shape hits only (never a deny-list hit); entries name exact terms wherever a file is not the checker itself.
+tests/test_gate.py	*	93.184.216.34	sample public address (example.com's old address) for the fetch route's resolver fake
+tests/test_gate.py	*	1.2.3.4	sample client address in a header the gate must drop
+tests/test_gate.py	412	*	address-class test: addresses the gate must refuse
+tests/test_gate.py	*	user@scores.example.com	URL with user info the fetch route must refuse
+tests/test_gate.py	212	1	the refusal test sets a forbidden chat_id/message_thread_id of 1
+tests/test_mint.py	314	1	narrowing test: topic 1 is outside the class's grant
+tests/test_tools.py	*	93.184.216.34	sample public address for the doctor's resolver fake
+tests/test_newjob.py	*	149.154.160.0/20	a published public range (Telegram's) in an IPAddressAllow= test
+tests/test_newjob.py	*	149.154.160.0	a published public range (Telegram's) in an IPAddressAllow= test
+tests/site/testbox.toml	*	10.20.0.5	the test site's sample LAN MCP host (inside its lan_cidrs 10.20.0.0/16)
+manifest/schema.py	*	co.uk	public-suffix example in a docstring
+tools/scrub_check.py	*	*	the checker's own rule tables
+tools/scrub-allow.txt	*	*	this file
+install/agw-negtest.sh	78	-9	a regular expression, not a uid
+README.md	*	thesiclab.mabus.ai	the published write-up (the guide) this repository links
+NOTICE	1	thesiclab.mabus.ai	the credit line: the lab's site
+manifest/schema.py	*	github.io	the shared-hosting and public-suffix list the fetch route refuses
+manifest/schema.py	*	gitlab.io	the shared-hosting and public-suffix list the fetch route refuses
+manifest/schema.py	*	bitbucket.io	the shared-hosting and public-suffix list the fetch route refuses
+manifest/schema.py	*	pages.dev	the shared-hosting and public-suffix list the fetch route refuses
+manifest/schema.py	*	workers.dev	the shared-hosting and public-suffix list the fetch route refuses
+manifest/schema.py	*	netlify.app	the shared-hosting and public-suffix list the fetch route refuses
+manifest/schema.py	*	netlify.com	the shared-hosting and public-suffix list the fetch route refuses
+manifest/schema.py	*	vercel.app	the shared-hosting and public-suffix list the fetch route refuses
+manifest/schema.py	*	herokuapp.com	the shared-hosting and public-suffix list the fetch route refuses
+manifest/schema.py	*	appspot.com	the shared-hosting and public-suffix list the fetch route refuses
+manifest/schema.py	*	web.app	the shared-hosting and public-suffix list the fetch route refuses
+manifest/schema.py	*	firebaseapp.com	the shared-hosting and public-suffix list the fetch route refuses
+manifest/schema.py	*	azurewebsites.net	the shared-hosting and public-suffix list the fetch route refuses
+manifest/schema.py	*	cloudfront.net	the shared-hosting and public-suffix list the fetch route refuses
+manifest/schema.py	*	amazonaws.com	the shared-hosting and public-suffix list the fetch route refuses
+manifest/schema.py	*	blogspot.com	the shared-hosting and public-suffix list the fetch route refuses
+manifest/schema.py	*	wordpress.com	the shared-hosting and public-suffix list the fetch route refuses
+manifest/schema.py	*	medium.com	the shared-hosting and public-suffix list the fetch route refuses
+manifest/schema.py	*	substack.com	the shared-hosting and public-suffix list the fetch route refuses
+manifest/schema.py	*	tumblr.com	the shared-hosting and public-suffix list the fetch route refuses
+manifest/schema.py	*	wixsite.com	the shared-hosting and public-suffix list the fetch route refuses
+manifest/schema.py	*	weebly.com	the shared-hosting and public-suffix list the fetch route refuses
+manifest/schema.py	*	squarespace.com	the shared-hosting and public-suffix list the fetch route refuses
+manifest/schema.py	*	neocities.org	the shared-hosting and public-suffix list the fetch route refuses
+manifest/schema.py	*	glitch.me	the shared-hosting and public-suffix list the fetch route refuses
+manifest/schema.py	*	repl.co	the shared-hosting and public-suffix list the fetch route refuses
+manifest/schema.py	*	ngrok.io	the shared-hosting and public-suffix list the fetch route refuses
+manifest/schema.py	*	ngrok.app	the shared-hosting and public-suffix list the fetch route refuses
+manifest/schema.py	*	fly.dev	the shared-hosting and public-suffix list the fetch route refuses
+manifest/schema.py	*	onrender.com	the shared-hosting and public-suffix list the fetch route refuses
+manifest/schema.py	*	readthedocs.io	the shared-hosting and public-suffix list the fetch route refuses
+manifest/schema.py	*	sites.google.com	the shared-hosting and public-suffix list the fetch route refuses
+manifest/schema.py	*	googleusercontent.com	the shared-hosting and public-suffix list the fetch route refuses
+manifest/schema.py	*	carrd.co	the shared-hosting and public-suffix list the fetch route refuses
+manifest/schema.py	*	duckdns.org	the shared-hosting and public-suffix list the fetch route refuses
+manifest/schema.py	*	no-ip.org	the shared-hosting and public-suffix list the fetch route refuses
+manifest/schema.py	*	dyndns.org	the shared-hosting and public-suffix list the fetch route refuses
+manifest/schema.py	*	com.au	the shared-hosting and public-suffix list the fetch route refuses
+tests/test_fetch_shim.py	*	93.184.216.34	address-class test: a sample address the fetch shim must refuse or accept
+tests/test_fetch_shim.py	*	10.0.0.5	address-class test: a sample address the fetch shim must refuse or accept
+tests/test_fetch_shim.py	*	192.168.100.20	address-class test: a sample address the fetch shim must refuse or accept
+tests/test_fetch_shim.py	*	100.101.1.1	address-class test: a sample address the fetch shim must refuse or accept
+tests/test_fetch_shim.py	*	10.0.0.1	address-class test: a sample address the fetch shim must refuse or accept
+tests/test_fetch_shim.py	*	2600:9000:20e2:2600:0:9a02:a940:93a1	address-class test: a sample address the fetch shim must refuse or accept
+tests/test_fetch_shim.py	*	93.184.216.35	address-class test: a sample address the fetch shim must refuse or accept
+tests/test_fetch_shim.py	*	93.184.216.40	address-class test: a sample address the fetch shim must refuse or accept
+tests/test_fetch_shim.py	*	2600:9000::	address-class test: a sample address the fetch shim must refuse or accept
+tests/test_fetch_shim.py	*	2600:9000::1	address-class test: a sample address the fetch shim must refuse or accept
+tests/test_fetch_shim.py	*	fd00::5	address-class test: a sample address the fetch shim must refuse or accept
+tests/test_fetch_shim.py	*	10.1.2.3	address-class test: a sample address the fetch shim must refuse or accept
+tests/test_site_config.py	*	10.20.0.5	address-class test of [network]: a sample address
+tests/test_site_config.py	*	172.31.255.1	address-class test of [network]: a sample address
+tests/test_site_config.py	*	100.70.0.1	address-class test of [network]: a sample address
+tests/test_site_config.py	*	100.127.1.1	address-class test of [network]: a sample address
+tests/test_site_config.py	*	10.1.2.3	address-class test of [network]: a sample address
+tests/test_site_config.py	*	fd00::1/128	address-class test of [network]: a sample address
+tests/test_site_config.py	*	100.6.1.1	address-class test of [network]: a sample address
+tests/test_site_config.py	*	100.60.0.1	address-class test of [network]: a sample address
+tests/test_site_config.py	*	100.63.255.254	address-class test of [network]: a sample address
+tests/test_site_config.py	*	172.32.0.1	address-class test of [network]: a sample address
+CITATION.cff	*	thesiclab.mabus.ai	the project page in the citation metadata
+docs/design-notes.md	3	thesiclab.mabus.ai	the credit line: the lab's site

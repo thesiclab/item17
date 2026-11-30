@@ -1,0 +1,24 @@
+{
+  "$comment": "Loaded by every job class's claude -p with --settings (the client library's claude helper). Root-owned under /usr/local/lib/<prefix>-fw. NOT a managed-settings file: those apply to every Claude Code on the machine and would switch off the operator's own hooks. Deny rules here only add to each job's own --disallowedTools; WebSearch is not denied here because a class may be granted it (the gate refuses the web search server tool for every class without it).",
+  "disableAllHooks": true,
+  "disableClaudeAiConnectors": true,
+  "enableAllProjectMcpServers": false,
+  "permissions": {
+    "defaultMode": "dontAsk",
+    "disableBypassPermissionsMode": "disable",
+    "denyInsteadOfPrompting": true,
+    "deny": [
+      "Bash",
+      "Edit",
+      "Write",
+      "NotebookEdit",
+      "WebFetch",
+      "Task",
+      "Agent",
+      "Read(//run/credentials/**)",
+      "Read(//proc/**)",
+      "Read(//etc/credstore.encrypted/**)",
+      "Read(//var/lib/*-mint/**)"
+    ]
+  }
+}

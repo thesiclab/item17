@@ -1,0 +1,57 @@
+# agentgateway, pinned binary via the 'current' symlink (side-by-side upgrades).
+# Fails closed: the nft drop rules must be present before start (pre) and a connect as nobody must
+# be refused after start (post). The 10-minute timer runs `periodic`, which STOPS this unit (and the
+# adapters) when the join is open. BindsTo/PartOf: stopping @PREFIX@-nft stops agentgateway. Credentials come from 10-credentials.conf (written by the installer
+# from the files present under /etc/credstore.encrypted/@PREFIX@-agw/).
+[Unit]
+Description=@PREFIX_TITLE@ agentgateway (JWT, CEL, rate limits, credential injection)
+After=network-online.target @PREFIX@-nft.service @PREFIX@-mint.service
+Wants=network-online.target
+Requires=@PREFIX@-nft.service
+# Stopping or restarting @PREFIX@-nft (which deletes the table on stop) takes agentgateway down with it.
+BindsTo=@PREFIX@-nft.service
+PartOf=@PREFIX@-nft.service
+
+[Service]
+Type=simple
+User=@PREFIX@-agw
+Group=@PREFIX@-agw
+RuntimeDirectory=@PREFIX@-agw
+RuntimeDirectoryMode=0750
+ExecStartPre=+@FW_LIB@/install/agw-negtest.sh pre
+ExecStartPre=/usr/local/lib/@PREFIX@-agw/current/agentgateway --validate-only -f @ETC@/agentgateway/config.yaml
+ExecStart=/usr/local/lib/@PREFIX@-agw/current/agentgateway -f @ETC@/agentgateway/config.yaml
+ExecStartPost=+@FW_LIB@/install/agw-negtest.sh post
+# credentials are decrypted before each command (pre, validate, main): seconds each with several TPM2 credentials
+TimeoutStartSec=300
+Restart=on-failure
+RestartSec=5
+ReadOnlyPaths=/var/lib/@PREFIX@-mint/pub
+InaccessiblePaths=-/var/lib/@PREFIX@-mint/keys
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+IPAddressDeny=link-local multicast
+ProtectProc=invisible
+ProcSubset=pid
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallFilter=@system-service
+SystemCallArchitectures=native
+Environment=PYTHONDONTWRITEBYTECODE=1 PYTHONNOUSERSITE=1
+
+[Install]
+WantedBy=multi-user.target

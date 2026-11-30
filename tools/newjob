@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# newjob <class> | newjob --check   (see manifest/newjob.py)
+exec /usr/bin/python3 -I "$(dirname "$(readlink -f "$0")")/../manifest/newjob.py" "$@"

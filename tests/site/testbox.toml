@@ -1,0 +1,123 @@
+# The default test site (fake values only, documented fake set): a full-featured site with every optional section
+# filled, so the component tests exercise every generator. tests/site/generic.toml is the second, minimal site the
+# config tests load in the same process.
+schema = 1
+
+[site]
+name = "tbx"
+prefix = "tbx"
+job_uid_min = 20000
+job_uid_max = 29999
+timezone = "UTC"
+
+[operator]
+user = "operator"
+home = "/home/operator"
+session_units = ["session-*.scope", "tmux-spawn-*.scope"]
+# operator user units that run class code on purpose (check exceptions: exports, housekeeping)
+allowed_user_units = ["housekeeping.service", "notify-fail@.service", "report-export@.service", "requests.service"]
+# what no job user may write (walked; each root capped at 20,000 entries) and the parents checked themselves: a
+# generic set, longer than the default so the walk and the parent checks have several entries to test
+protected_paths = ["~/.claude/settings.json", "~/.claude/hooks", "~/.claude/CLAUDE.md", "~/bin", "~/.local/bin",
+    "~/.config/systemd/user", "~/.bashrc", "~/.profile", "~/.ssh/authorized_keys", "~/.ssh/config"]
+protected_parents = ["~", "~/.claude", "~/.config", "~/.config/systemd", "~/.local", "~/.ssh"]
+# class code: /srv/jobs, and read-only exports of the operator's home (~/work/<job> bound at the same path)
+job_code_dirs = ["/srv/jobs", "/home/operator"]
+host_label = "tbx"
+secret_paths = ["~/.config/vault-cli", "~/.ssh", "~/.claude/.credentials.json", "~/.config/gh", "~/.kube"]
+forbidden_bind_paths = ["~/.claude", "~/.config", "~/.ssh", "~/.local", "~/.gnupg"]
+
+[python]
+bin = "/usr/bin/python3"
+
+[gateway]
+agentgateway = "/usr/local/lib/tbx-agw/current/agentgateway"
+bridge_port = 8088
+
+[ports]
+agw = 15100
+telegram_shim = 15110
+adapt = 15120
+fetch_shim = 15130
+route = 15140
+relay = 15150
+mailmcp = 15160
+
+[network]
+ingress_cidrs = ["127.0.0.1/32", "100.64.0.0/10"]
+lan_cidrs = ["192.168.0.0/16", "10.20.0.0/16"]
+
+[fetch]
+user_agent = "tbx/1 (test)"
+
+[classes]
+read_everything = ["backup"]
+read_everything_hidden = ["/var/lib/private-example", "/root", "/srv/private"]
+edit_tool = ["research"]
+
+[claude]
+bin = "/usr/local/lib/tbx-claude/current/claude"
+betas = [
+    "oauth-2025-04-20", "claude-code-20250219", "interleaved-thinking-2025-05-14", "fine-grained-tool-streaming-2025-05-14",
+    "context-management-2025-06-27", "context-1m-2025-08-07", "effort-2025-11-24", "extended-cache-ttl-2025-04-11",
+    "prompt-caching-scope-2026-01-05", "prompt-caching-evict-2026-05-12", "cache-keepalive-2026-09-03",
+    "cache-diagnosis-2026-04-07", "token-counting-2024-11-01", "structured-outputs-2025-12-15",
+    "redact-thinking-2026-02-12", "thinking-token-count-2026-05-13", "thinking-resumption-2026-07-17",
+    "thinking-binding-controls-2026-08-01", "thinking-display-updates-2026-08-18", "tool-search-tool-2025-10-19",
+    "advanced-tool-use-2025-11-20", "inline-tools-2026-09-15", "mid-conversation-system-2026-04-07",
+    "mid-conversation-system-clear-at-2026-08-21", "mid-conversation-tool-changes-2026-07-01", "per-turn-control-2026-07-01",
+    "context-hint-2026-04-09", "task-budgets-2026-03-13", "request-tags-2026-08-21", "timing-2026-09-09",
+    "tool-provenance-2026-10-26", "program-use-case-ids-2026-09-17", "server-side-fallback-2026-06-01",
+    "server-side-fallback-2026-07-01", "fallback-credit-2026-06-01", "fast-mode-2026-02-01", "resumption-2026-10-08",
+    "claude-code-side-query-2026-09-29",
+]
+
+[alert]
+sender = "telegram"
+telegram = { chat_id = "-1001234567890", topic = 101, credential = "telegram-alert-bot" }
+
+[probe]
+schedule = "05:30"
+telegram = { chat_id = "-1001234567890", topic = 102 }
+
+[credentials.raw]
+claude-token = "per-class claude setup-token, root-sealed, only in the claude child env"
+restic = "restic password and server login (job-backup)"
+service-bot = "receive-only Telegram bot token (a long-running service class)"
+panel-password = "a web panel's non-admin password (an adapter's login)"
+
+[secret_guard]
+wrappers = ["vault-get", "secret-get"]
+
+[mcp.servers.memory]
+host = "10.20.0.5:8302"
+tls = false
+path = "/mcp"
+read_tools = ["search_nodes", "open_nodes", "read_graph"]
+
+[mcp.servers.web-search]
+host = "10.20.0.5:8303"
+tls = false
+path = "/mcp"
+read_tools = ["brave_web_search", "brave_local_search"]
+
+[mcp.servers.tracker]
+host = "mcp.example.com:443"
+tls = true
+path = "/mcp"
+credential = "tracker-mcp-acme"
+read_tools = ["list_tickets", "get_ticket", "list_comments", "whoami"]
+
+[mcp.servers.tracker-create]
+host = "mcp.example.com:443"
+tls = true
+path = "/mcp"
+credential = "tracker-create-acme"
+read_tools = ["list_tickets", "get_ticket", "list_comments", "whoami"]
+create_tools = { create_ticket = { forbid = ["id"], allow = ["project", "title", "description", "priority"] } }
+
+[mcp.servers.mailmcp]
+host = "127.0.0.1:15160"
+tls = false
+path = "/mcp"
+read_tools = ["search", "get_message", "list_folders"]

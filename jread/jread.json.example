@@ -1,0 +1,5 @@
+{
+  "readers": {
+    "operator": ["egress-proxy.service", "i17-job-*.service", "i17-job-*.timer"]
+  }
+}

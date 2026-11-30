@@ -1,0 +1,37 @@
+# A site with fake values only (documented fake set): the second site the config tests load in the same process, to prove
+# no name is frozen at import and every generated name follows the site config.
+schema = 1
+
+[site]
+name = "homebox"
+prefix = "i17"
+job_uid_min = 30000
+job_uid_max = 30999
+timezone = "UTC"
+
+[operator]
+user = "operator"
+home = "/home/operator"
+job_code_dirs = ["/srv/jobs"]
+secret_paths = ["~/.config/proton-pass"]
+
+[ports]
+agw = 16100
+telegram_shim = 16110
+adapt = 16120
+fetch_shim = 16130
+
+[network]
+ingress_cidrs = ["127.0.0.1/32"]
+lan_cidrs = ["10.20.0.0/16"]
+
+[classes]
+read_everything = ["backup"]
+
+[credentials]
+raw = ["restic", "claude-token"]
+
+[mcp.servers.example]
+url = "https://mcp.example.com/mcp"
+credential = "example-mcp"
+read_tools = ["search"]

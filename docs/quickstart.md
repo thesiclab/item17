@@ -1,0 +1,132 @@
+# Quickstart: a fresh box
+
+The fresh path end to end: the journal alert sender (no chat account needed) and one fetch class against
+`example.com`. Plan on under an hour on a fresh Ubuntu 24.04 VM. Use a throwaway VM the first time, not a box you
+care about.
+
+> Draft for v0.1. The fresh path has been run in simulation (`--simulate --root DIR`) and its pieces on one real
+> box; the end-to-end VM run of this page is the release's next test. If a step here does not match what you see,
+> that is a bug: please open an issue.
+
+## 0. What you need
+
+A Linux box that meets the requirements in the [README](../README.md#requirements), a user with sudo, `git`, and
+Python 3.11+ with `cryptography` and `PyJWT` (`sudo apt install python3-cryptography python3-jwt`).
+
+## 1. Get the code and agentgateway
+
+```sh
+git clone https://github.com/thesiclab/item17.git
+cd item17
+tools/fetch-agentgateway.sh          # downloads agentgateway v1.7.0 into vendor/ and checks the pinned sha256
+```
+
+## 2. Write the site config
+
+```sh
+tools/item17 init-site ./site.toml   # a commented copy of examples/site.toml, validated
+```
+
+Edit at least:
+
+- `[site] name`: your trust domain, e.g. `homebox` (tokens say `spiffe://homebox/job/<class>`)
+- `[site] prefix`: keep `i17` unless you have a reason (units become `i17-mint.service`, config `/etc/i17`)
+- `[operator] user` and `home`: the user your interactive session runs as
+- `[alert] sender = "journal"` (alerts go to the journal; `telegram` needs its own bot)
+
+Every key is explained in the file. Unknown keys are errors.
+
+## 3. Check the box
+
+```sh
+tools/item17 preflight --site ./site.toml
+```
+
+Read-only. Every requirement gets PASS, WARN or FAIL. Fix every FAIL before you go on.
+
+## 4. Install the core
+
+```sh
+sudo tools/item17 install-core --site ./site.toml --run
+```
+
+This builds a script under `./build/item17/` (without `--run` it stops there and prints how to run it; read it
+first if you like), prints its plan and asks `Go ahead? [y/N]`. It writes its undo first,
+then creates the service users, the layout under `/etc/i17` and `/srv`, the units, the nft tables, the mint's
+signing key and the agentgateway config, runs the negative connect test as a hard sign-off, and verifies. Nothing
+starts a job yet.
+
+To see what it would do without touching the box: add `--simulate --root /tmp/i17-sim`.
+
+With the journal sender, install-core installs no chain probe and says so (REPORT-ONLY). A probe needs an outbound
+test route; with the Telegram sender, seal the bot token (step 6) and the 05:30 probe class is installed.
+
+## 5. Declare a class
+
+Copy the quickstart class and its script:
+
+```sh
+mkdir -p jobs
+cp examples/quickstart/hello.toml jobs/hello.toml
+sudo install -d -m 0755 /srv/jobs/hello
+sudo install -m 0644 examples/quickstart/hello.py /srv/jobs/hello/hello.py
+```
+
+`hello.toml` fetches `https://example.com/` once a day and has no chat route (the journal sender needs none).
+Change `uid` if 20100 is outside your `[site] job_uid_min..job_uid_max`; if your `[site] prefix` is not `i17`,
+change the client path at the top of `hello.py`. Every path in the manifest names the class: `command` and
+`sandbox.bind_read_only` both point at `/srv/jobs/hello`. If you start from one of the bigger examples instead,
+change every path in it (its `command`, `helpers`, `sandbox.bind_read_only`), not only the class name: a bind of a
+folder that does not exist stops the unit before your command starts.
+
+A job reaches the gateway only through the bridge on its own loopback; `$I17_GW` says where (an
+`http://127.0.0.1:<port>` URL or a `unix:<path>` socket). Use the client library in `client/`, as `hello.py`
+does: `gw.fetch(url)` sends `POST /fetch` with `{"url": ...}` in a JSON body. There is no `/fetch/<url>` path.
+
+## 6. Install the class
+
+```sh
+sudo tools/item17 install-class jobs/hello.toml --site ./site.toml --run
+```
+
+Validate, user, units, gate policy, agentgateway config (restart and the negative test), one TEST run, then the
+timer. The TEST run starts the class's `helpers.test` unit (or its main unit, when it has no TEST helper) once and
+waits; nothing is enabled unless it exits 0. A long-running `[service]` class without a TEST helper has no TEST run:
+its unit is enabled and the verify checks it is active. One command per class.
+If a class needs a credential (a raw one in `[credentials]`, or a gateway one for a route), seal it first:
+
+```sh
+sudo tools/item17 seal <name> --for gateway --site ./site.toml --run   # or --for class:hello; the value from stdin
+```
+
+## 7. Look at it
+
+```sh
+sudo tools/item17 doctor --site ./site.toml   # the chain hop by hop: mint, JWKS, gate, agentgateway
+                                              # (without sudo the agentgateway hop is SKIP: its socket is in
+                                              # agentgateway's own private runtime folder)
+tools/item17 check --site ./site.toml      # installed state against the manifests (the nightly check runs the same)
+sudo tools/item17 run hello --site ./site.toml  # as root: start the class's unit once and follow it
+                                                # (without root it prints the commands instead)
+journalctl -u i17-job-hello.service -u i17-gate.service -o cat --since -10min
+```
+
+## 8. Undo
+
+```sh
+sudo tools/item17 undo list --site ./site.toml     # the undo scripts are in a root-only folder
+sudo tools/item17 undo run <id> --site ./site.toml # puts back what one root subcommand changed
+sudo tools/item17 uninstall --site ./site.toml --run   # removes exactly the files install-core wrote
+```
+
+The undo of an install-core run reverses that run only: a re-run's undo puts back the files it replaced and keeps
+the framework. Accounts and folders that existed before install-core are never removed, and `uninstall --purge`
+leaves anything under `/srv/pub` and `/srv/queue` that install-core or a class of this site did not make.
+
+## Later
+
+- More classes: [examples/](../examples/) has five, one per feature (fetch and notify, a Claude digest, a
+  long-running bot, publish to the operator, backup).
+- When every job runs as its own user: `sudo tools/item17 close` (the secret guard to enforce, the nightly check
+  strict) and, if you want the operator's own units held to the session, `sudo tools/item17 egress-lock`.
+- Read [limits.md](limits.md).
