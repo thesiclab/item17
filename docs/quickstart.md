@@ -12,7 +12,7 @@ care about.
 
 A Linux box that meets the requirements in the [README](../README.md#requirements), a user with sudo, `git`, and
 Python 3.11+ with `cryptography` and `PyJWT`, plus the TPM2 libraries `systemd-creds` loads to seal with the TPM (the
-stock Ubuntu 24.04 server image does not ship them; without them every credential is sealed with the host key only):
+stock Ubuntu 24.04 server image does not ship all of them; without them every credential is sealed with the host key only):
 
 ```sh
 sudo apt install python3-cryptography python3-jwt \
@@ -64,7 +64,9 @@ Every key is explained in the file. Unknown keys are errors.
 tools/item17 preflight --site ./site.toml
 ```
 
-Read-only. Every requirement gets PASS, WARN or FAIL. Fix every FAIL before you go on.
+Read-only. Every requirement gets PASS, WARN or FAIL. Fix every FAIL before you go on. On a fresh box two WARNs
+are expected: agentgateway is not yet under `/usr/local/lib/<prefix>-agw` (install-core installs the copy step 1
+put in `vendor/`), and linger is off for the operator (only `item17 migrate` needs it).
 
 ## 4. Install the core
 
@@ -73,12 +75,18 @@ sudo tools/item17 install-core --site ./site.toml --run
 ```
 
 This builds a script under `./build/item17/` (without `--run` it stops there and prints how to run it; read it
-first if you like), prints its plan and asks `Go ahead? [y/N]`. It writes its undo first,
+first if you like), prints its plan and asks `Go ahead? [y/N]`. The question is read from the terminal
+(`/dev/tty`), so run it in one: piping `y` in fails with "No such device or address". Every `--run` and every
+`undo run` asks the same way. It writes its undo first,
 then creates the service users, the layout under `/etc/i17` and `/srv`, the units, the nft tables, the mint's
 signing key and the agentgateway config, runs the negative connect test as a hard sign-off, and verifies. Nothing
 starts a job yet.
 
 To see what it would do without touching the box: add `--simulate --root /tmp/i17-sim`.
+
+Without the optional login adapter, the negative test prints `warn: user i17-login not created yet
+(i17-login.service not installed); nothing may listen on 15120`. That is expected; install-class and the class undo
+print it too.
 
 With the journal sender, install-core installs no chain probe and says so (REPORT-ONLY). A probe needs an outbound
 test route; with the Telegram sender, seal the bot token (step 6) and the 05:30 probe class is installed.
@@ -138,6 +146,11 @@ sudo tools/item17 run hello --site ./site.toml  # as root: start the class's uni
                                                 # (without root it prints the commands instead)
 journalctl -u i17-job-hello.service -u i17-gate.service -o cat --since -10min
 ```
+
+What to expect: `run` keeps following the journal after the job ends; stop it with Ctrl-C. doctor says `SKIP
+credentials` while no gateway credential is sealed (`hello` needs none). `check` without sudo says `NOT VISIBLE` for
+the class's own state folder (`/var/lib/hello/state` is the job user's, mode 0700); with sudo it can look. In the
+gate's journal a `refuse` line for uid 0 is doctor's own test that the gate refuses a request without a token.
 
 ## 8. Undo
 
