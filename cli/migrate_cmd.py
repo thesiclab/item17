@@ -42,6 +42,7 @@ def build_migrate(s: "config.Site", manifest: str, rec_path: str, sysv, out_dir:
                             f"helpers.test to the manifest, or set [test] use_main_unit = true in {rec_path}")
     b.var("PREFIX", s.prefix)
     b.var("ETC", s.etc)
+    klass.site_vars(b, s)
     b.var("PY", s.python)
     b.var("FW_LINK", s.fw_lib)
     b.var("CLS", m.job_class)
@@ -106,7 +107,7 @@ for i in "${!STATE_FROM[@]}"; do
 	check "state target ${STATE_TO[$i]}: no symlink or non-directory on its path below /var/lib/$CLS" plain_dst "${STATE_TO[$i]}"
 done
 check "the class bundle's payload is intact" bash -c "cd '$CLASS_BUNDLE/payload' && sed 's#  /#  #' '$CLASS_BUNDLE/SHA256SUMS' | sha256sum -c --quiet -"
-"""
+""" + klass.SITE_CHECK
     b.plan = [
         "a. install class $CLS with its timers OFF ($CLASS_BUNDLE/run.sh; its own checks run again)",
         "b. copy state (cp -a, owner $USER_NAME): ${STATE_FROM[*]:-none} -> ${STATE_TO[*]:-}",

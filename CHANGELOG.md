@@ -36,6 +36,8 @@ First public release.
 - A failed class install inside `item17 migrate` prints migrate's own message and undo (issue #24).
 - mint, bridge, gate and the agentgateway generator: per-run tokens from systemd `LoadCredential=` on a Unix
   socket, a private network per job, fixed verbs per route, credentials attached outside the job.
+- install-class and migrate refuse in their checks, before any change, when the installed `site.toml` is not the
+  file the bundle was built with, and say to run install-core again after a site edit (issue #21).
 - Core routes: `telegram`, `anthropic`, `fetch`, `mcp` (servers from site.toml).
 - Manifest schema and generator (units, timers, sysusers, tmpfiles, gate policies), long-running `[service]`
   classes, ingress listeners and forwarders.

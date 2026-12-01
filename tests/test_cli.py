@@ -765,6 +765,54 @@ class Classes(Base):
         self.sim("uninstall", env=dict(self.env, SIM_NOW="20261128T124000"))
         self.assertFalse(os.path.exists(self.p("/etc/i17/gate")))
 
+    def test_a_site_edit_after_install_core_is_refused_in_the_checks(self):
+        """#21: the checks read the manifests against the INSTALLED site.toml, which the apply uses. A raw credential
+        added to ./site.toml after install-core is refused before any change, with the way out named."""
+        self.install_core()
+        edited = os.path.join(self.d, "site-edited.toml")
+        with open(edited, "w") as f:
+            f.write(read(GENERIC_SITE).replace('raw = ["restic", "claude-token"]',
+                                               'raw = ["restic", "claude-token", "notify-token"]'))
+        m = self.manifest()
+        with open(m, "a") as f:
+            f.write('\n[credentials]\nraw = ["notify-token"]\n')
+        os.makedirs(self.p("/etc/credstore.encrypted/job-hello"))
+        open(self.p("/etc/credstore.encrypted/job-hello/notify-token"), "w").close()
+        env = dict(self.env, ITEM17_SITE=edited)
+        r = self.sim("install-class", m, env=env, ok=False)
+        self.assertIn("FAIL the installed site config /etc/i17/site.toml differs from " + edited, r.stdout)
+        self.assertIn("run item17 install-core again with it", r.stdout)
+        self.assertIn("nothing was changed", r.stderr + r.stdout)
+        self.assertFalse(os.path.exists(self.p("/etc/i17/jobs/hello.toml")))
+        self.assertFalse(os.path.exists(self.p("/etc/systemd/system/i17-job-hello.service")))
+        # install-core again with the edited site: the class installs
+        self.sim("install-core", "--agw-bin", self.agw, env=dict(env, SIM_NOW="20261128T121000"))
+        r = self.sim("install-class", m, env=dict(env, SIM_NOW="20261128T122000"))
+        self.assertIn("ok   the installed site config /etc/i17/site.toml is the one this bundle was built with", r.stdout)
+        self.assertTrue(os.path.isfile(self.p("/etc/i17/jobs/hello.toml")))
+
+    def test_a_crlf_site_passes_the_installed_site_check(self):
+        """#21 (review r2): install-core installs a CRLF site.toml with LF; the check compares what it installed."""
+        crlf = os.path.join(self.d, "site-crlf.toml")
+        with open(crlf, "wb") as f:
+            f.write(read(GENERIC_SITE).replace("\n", "\r\n").encode("utf-8"))
+        env = dict(self.env, ITEM17_SITE=crlf)
+        self.sim("install-core", "--agw-bin", self.agw, env=env)
+        r = self.sim("install-class", self.manifest(), env=env)
+        self.assertIn("ok   the installed site config /etc/i17/site.toml is the one this bundle was built with", r.stdout)
+
+    def test_migrate_refuses_a_site_edit_in_its_own_checks(self):
+        """#21 (review): migrate refuses before its plan, y/N and undo, not inside its class step."""
+        m, rec = Migrate.prepare(self)
+        edited = os.path.join(self.d, "site-edited.toml")
+        with open(edited, "w") as f:
+            f.write(read(GENERIC_SITE) + "# edited after install-core\n")
+        r = self.sim("migrate", "hello", "--manifest", m, "--record", rec,
+                     env=dict(self.env, ITEM17_SITE=edited, SIM_HHMM="12:00"), ok=False)
+        self.assertIn("FAIL the installed site config /etc/i17/site.toml differs from " + edited, r.stdout)
+        self.assertNotIn("2/5 plan", r.stdout)
+        self.assertFalse([n for n in os.listdir(self.p("/usr/local/lib/i17-fw-install")) if "migrate" in n])
+
     def test_refuses_without_core_signoff(self):
         m = self.manifest()
         r = self.sim("install-class", m, ok=False)
