@@ -1,6 +1,7 @@
 # Holds the Telegram shim's port for @PREFIX@-adapt.service (socket activation). agentgateway sends the bot
 # token to this port, so it must never be free: while the shim restarts or is down, systemd keeps the port and
-# queues connections, and no other local process can bind it and receive the token. Stopping this unit is root's.
+# queues connections, and no other local process can bind it and receive the token. ss shows the listener as uid 0 in
+# this unit's own cgroup, and agw-negtest.sh accepts exactly that holder for this port. Stopping this unit is root's.
 [Unit]
 Description=@PREFIX_TITLE@ Telegram shim port (held for @PREFIX@-adapt.service)
 Before=@PREFIX@-adapt.service

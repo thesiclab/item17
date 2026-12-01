@@ -479,6 +479,36 @@ class HeartbeatForwardJournal(unittest.TestCase):
 
 
 class Units(unittest.TestCase):
+    def test_class_mode_reads_the_unit_export_never_systemctl(self):
+        # the job unit's /run is empty (no system bus): the system scope comes from the site's export, if any
+        import tempfile, time as _t
+        d = tempfile.mkdtemp()
+        p = os.path.join(d, "u.json")
+
+        def no_systemctl(args, timeout=4):
+            if "--user" in args:
+                return False, ""
+            raise AssertionError(f"systemctl inside the class: {args}")
+        data = {"v": 1, "at": int(_t.time()), "failed": ["i17-job-x.service", "other.service"],
+                "units": {"i17-job-backup.service": {"Id": "i17-job-backup.service", "LoadState": "loaded",
+                                                     "ActiveState": "active"}},
+                "timers": [{"unit": "i17-job-backup.timer", "activates": "i17-job-backup.service", "next": 3}]}
+        with open(p, "w") as f:
+            json.dump(data, f)
+        env = {units.env_name("GW"): "http://127.0.0.1:8088", units.EXPORT_ENV: p}
+        with mock.patch.dict(os.environ, env):
+            got = units.show(["backup.service"], ["ActiveState"], runner=no_systemctl)
+            self.assertEqual(got["backup.service"]["ActiveState"], "active")
+            ok, out = units.export_runner(["systemctl", "list-units", "--state=failed", "i17-*"])
+            self.assertEqual(out, "i17-job-x.service\n")
+            data["at"] = int(_t.time()) - 600
+            with open(p, "w") as f:
+                json.dump(data, f)
+            self.assertEqual(units.show(["backup.service"], ["ActiveState"], runner=no_systemctl), {})
+        with mock.patch.dict(os.environ, {units.env_name("GW"): "x"}):
+            os.environ.pop(units.EXPORT_ENV, None)
+            self.assertEqual(units.show(["backup.service"], ["ActiveState"], runner=no_systemctl), {})
+
     def test_names_and_pick(self):
         self.assertEqual(units.system_name("backup.service"), "i17-job-backup.service")
         self.assertEqual(units.logical_name("i17-job-backup.service"), "backup.service")

@@ -145,11 +145,15 @@ class Base(unittest.TestCase):
 
 
 class Preflight(unittest.TestCase):
-    def host(self, osrel, kernel="6.8.0-49-generic", sd="systemd 255 (255.4-1ubuntu8)"):
+    def host(self, osrel, kernel="6.8.0-49-generic", sd="systemd 255 (255.4-1ubuntu8)", tpm2=None):
+        """tpm2: None = no /dev/tpmrm0; else (rc, stdout) of `systemd-creds has-tpm2` with the device present."""
         from cli import preflight
         d = TmpDir().__enter__()
         self.addCleanup(shutil.rmtree, d, True)
         os.makedirs(os.path.join(d, "etc"))
+        if tpm2 is not None:
+            os.makedirs(os.path.join(d, "dev"))
+            open(os.path.join(d, "dev/tpmrm0"), "w").close()
         os.makedirs(os.path.join(d, "sys/fs/cgroup"))
         open(os.path.join(d, "sys/fs/cgroup/cgroup.controllers"), "w").close()
         with open(os.path.join(d, "etc/os-release"), "w") as f:
@@ -168,6 +172,8 @@ class Preflight(unittest.TestCase):
                 return 1, "none\n"
             if argv[:2] == ["systemctl", "is-enabled"]:
                 return 1, "disabled\n"
+            if argv[:2] == ["systemd-creds", "has-tpm2"]:
+                return tpm2 if tpm2 is not None else (1, "no\n-firmware\n-driver\n+system\n+subsystem\n+libraries\n")
             if "-c" in argv:
                 return 0, "3.12\n"
             return 1, ""
@@ -185,6 +191,111 @@ class Preflight(unittest.TestCase):
         self.assertEqual(r["kernel >= 6.5 (SO_PEERPIDFD)"], "PASS")
         self.assertEqual(r["systemd >= 255"], "PASS")
         self.assertNotIn("FAIL", [v for k, v in r.items() if "agentgateway" not in k])
+
+    def tpm_found(self, host):
+        from cli import preflight
+        from common import config
+        for st, what, found in preflight.checks(host, config.load(GENERIC_SITE), agw_bin="/nonexistent"):
+            if what.startswith("TPM2 for systemd-creds"):
+                return st, found
+        self.fail("no TPM2 line")
+
+    def test_tpm2_missing_libraries_names_the_packages(self):
+        """Issue #12: the stock Ubuntu 24.04 cloud image has /dev/tpmrm0 but no libtss2; systemd-creds reports
+        -libraries. Preflight must not say "present": it warns and gives the exact apt line."""
+        partial = (1, "partial\n+firmware\n+driver\n+system\n+subsystem\n-libraries\n")
+        st, found = self.tpm_found(self.host('ID=ubuntu\nVERSION_ID="24.04"\n', tpm2=partial))
+        self.assertEqual(st, "WARN")
+        self.assertNotEqual(found, "present")
+        self.assertIn("sudo apt install libtss2-esys-3.0.2-0t64 libtss2-rc0t64 libtss2-mu-4.0.1-0t64 "
+                      "libtss2-tcti-device0t64", found)
+        self.assertIn("host key only", found)
+        # another OS: the library names, not an apt line that may not exist there
+        st, found = self.tpm_found(self.host('ID=fedora\nVERSION_ID="41"\n', tpm2=partial))
+        self.assertEqual(st, "WARN")
+        self.assertIn("tpm2-tss", found)
+        self.assertNotIn("apt install", found)
+
+    def test_tpm2_states(self):
+        st, found = self.tpm_found(self.host('ID=ubuntu\nVERSION_ID="24.04"\n',
+                                             tpm2=(0, "yes\n+firmware\n+driver\n+system\n+subsystem\n+libraries\n")))
+        self.assertEqual((st, found), ("PASS", "present"))
+        st, found = self.tpm_found(self.host('ID=ubuntu\nVERSION_ID="24.04"\n'))
+        self.assertEqual(st, "WARN")
+        self.assertTrue(found.startswith("absent:"), found)
+        st, found = self.tpm_found(self.host('ID=ubuntu\nVERSION_ID="24.04"\n',
+                                             tpm2=(1, "partial\n-firmware\n+driver\n+system\n+subsystem\n+libraries\n")))
+        self.assertEqual(st, "WARN")
+        self.assertIn("missing: firmware", found)
+        self.assertNotIn("apt install", found)
+
+    def test_tpm2_every_missing_part_is_named(self):
+        """Review of #12: libraries missing beside another part names both; a firmware TPM with no driver (no
+        /dev/tpmrm0) still gets the library hint; single-quoted os-release values are Ubuntu 24.04 too."""
+        both = (1, "partial\n-firmware\n+driver\n+system\n+subsystem\n-libraries\n")
+        st, found = self.tpm_found(self.host('ID=ubuntu\nVERSION_ID="24.04"\n', tpm2=both))
+        self.assertEqual(st, "WARN")
+        self.assertIn("missing: firmware, libraries", found)
+        self.assertIn("sudo apt install libtss2-esys-3.0.2-0t64", found)
+        self.assertIn("firmware is firmware or kernel setup", found)
+        h = self.host("ID=ubuntu\nVERSION_ID='24.04'\n")      # no /dev/tpmrm0
+
+        def run(argv, inner=h.runner):
+            if argv[:2] == ["systemd-creds", "has-tpm2"]:
+                return 1, "partial\n+firmware\n-driver\n+system\n+subsystem\n-libraries\n"
+            return inner(argv)
+        h.runner = run
+        st, found = self.tpm_found(h)
+        self.assertEqual(st, "WARN")
+        self.assertIn("missing: driver, libraries", found)
+        self.assertIn("sudo apt install libtss2-esys-3.0.2-0t64", found)
+
+    def core_found(self, host):
+        from cli import preflight
+        from common import config
+        for st, what, found in preflight.checks(host, config.load(GENERIC_SITE), agw_bin="/nonexistent"):
+            if what.startswith("core_pattern keeps LimitCORE=0"):
+                return st, found
+        self.fail("no core_pattern line")
+
+    def test_core_pattern(self):
+        """Issue #18: the stock Ubuntu image pipes cores to apport; `check` reports it, so preflight FAILs first and
+        says how to turn apport off. The same rule as the check: a file, |/bin/false, systemd-coredump with %c."""
+        h = self.host('ID=ubuntu\nVERSION_ID="24.04"\n')
+        st, found = self.core_found(h)
+        self.assertEqual(st, "WARN")                    # a copied tree without /proc: said, not judged
+        from cli import preflight
+        for root in ("/", "/."):                       # this host, file unreadable: a FAIL
+            live = preflight.Host(root=root, runner=h.runner, which_fn=h.which_fn)
+            live.read = lambda path: None
+            ok_, _what, _found, warn = preflight.core_pattern_check(live)
+            self.assertEqual((ok_, warn), (False, False), root)
+        os.makedirs(os.path.join(h.root, "proc/sys/kernel"))
+        pat = os.path.join(h.root, "proc/sys/kernel/core_pattern")
+        for value, want in [("|/usr/share/apport/apport -p%p -s%s -c%c -d%d -P%P -u%u -g%g -F%F -- %E\n", "FAIL"),
+                            ("|/usr/bin/some-collector %p\n", "FAIL"), ("core\n", "PASS"), ("|/bin/false\n", "PASS"),
+                            ("|/usr/lib/systemd/systemd-coredump %P %u %g %s %t %c %h\n", "PASS"),
+                            ("|/usr/lib/systemd/systemd-coredump %P %u %g %s %t 9999999 %h\n", "FAIL"),
+                            ("|/usr/lib/systemd/systemd-coredump %P %u %g %s %t 1073741824 %c\n", "FAIL")]:
+            with self.subTest(value=value):
+                with open(pat, "w") as f:
+                    f.write(value)
+                st, found = self.core_found(h)
+                self.assertEqual(st, want, found)
+                self.assertEqual("sudo systemctl disable --now apport.service" in found, "apport" in value)
+
+    def test_quickstart_turns_off_apport(self):
+        """Issue #18: the quickstart does what preflight asks for."""
+        with open(os.path.join(REPO, "docs/quickstart.md")) as f:
+            self.assertIn("sudo systemctl disable --now apport.service", f.read())
+
+    def test_quickstart_installs_the_tpm2_libraries(self):
+        """Issue #12: the quickstart's prerequisites install what preflight asks for."""
+        from cli import preflight
+        with open(os.path.join(REPO, "docs/quickstart.md")) as f:
+            qs = f.read()
+        for pkg in preflight.TPM2_LIBS_UBUNTU_2404:
+            self.assertIn(pkg, qs)
 
     def test_untested_os_is_a_warning_not_a_failure(self):
         """the operator, (open question 12): an untested OS is a WARN."""
@@ -257,6 +368,67 @@ class InstallCore(Base):
                     left.append(rel)
         self.assertEqual(left, [])
         self.assertFalse(os.path.lexists(self.p("/usr/local/lib/i17-fw")))
+
+    def test_undo_removes_the_groups_queue_and_folders_it_created(self):
+        """Issue #19: the first install's undo also removes the operator's groups and queue folder it created (a
+        group only once its folder is gone) and the folders it recorded, <etc> and /etc/sysusers.d included."""
+        self.assertFalse(os.path.exists(self.p("/etc/i17")))
+        sysusers_before = os.path.isdir(self.p("/etc/sysusers.d"))
+        r = self.install_core()
+        # tmpfiles is a stub here: make the operator's queue folder as the real one would, and note it
+        rec = self.p("/usr/local/lib/i17-fw-install")
+        run_rec = [os.path.join(rec, n) for n in os.listdir(rec) if n.startswith("install-core-") and n.endswith(".files")]
+        self.assertEqual(len(run_rec), 1)
+        text = read(run_rec[0])
+        for line in ("group pub-operator", "group q-operator", "dir /etc/i17/", "dir /srv/queue/operator/"):
+            self.assertIn(line + "\n", text)       # the queue folder: recorded before tmpfiles makes it
+        os.makedirs(self.p("/srv/queue/operator"))   # tmpfiles is a stub here
+        r = self.undo(self.undo_ids()[0])
+        self.assertIn("groupdel the operator's groups it created (pub-operator q-operator)", r.stdout)
+        for gone in ("/srv/queue/operator", "/srv/queue", "/srv/pub", "/etc/i17"):
+            self.assertFalse(os.path.exists(self.p(gone)), gone)
+        if not sysusers_before:
+            self.assertFalse(os.path.exists(self.p("/etc/sysusers.d")))
+        self.assertIn("SIM (not run): groupdel pub-operator", r.stdout)
+        self.assertIn("SIM (not run): groupdel q-operator", r.stdout)
+        for path in ("/etc/i17/", "/etc/sysusers.d/"):
+            self.assertNotIn(f"skipped {path} (not a folder", r.stdout)
+
+    def test_undo_keeps_a_group_while_its_folder_stays(self):
+        """Issue #19: a queue folder with files in it stays, and so does its group."""
+        self.install_core()
+        rec = self.p("/usr/local/lib/i17-fw-install")
+        self.assertTrue(os.path.isdir(rec))
+        os.makedirs(self.p("/srv/queue/operator"))
+        with open(self.p("/srv/queue/operator/item.json"), "w") as f:
+            f.write("{}\n")
+        r = self.undo(self.undo_ids()[0])
+        self.assertIn("left group q-operator (/srv/queue/operator is still there)", r.stdout)
+        self.assertNotIn("groupdel q-operator\n", r.stdout.replace("groupdel the", ""))
+        self.assertIn("SIM (not run): groupdel pub-operator", r.stdout)
+        self.assertTrue(os.path.isfile(self.p("/srv/queue/operator/item.json")))
+
+    def test_undo_keeps_a_group_with_another_member(self):
+        """Review of #19: a recorded group another account joined may share files elsewhere: it stays."""
+        self.install_core()
+        os.makedirs(self.p("/etc"), exist_ok=True)
+        with open(self.p("/etc/group"), "a") as f:
+            f.write("pub-operator:x:990:operator,friend\nq-operator:x:991:\n")
+        r = self.undo(self.undo_ids()[0])
+        self.assertIn("left group pub-operator (members: operator,friend)", r.stdout)
+        self.assertIn("SIM (not run): groupdel q-operator", r.stdout)
+
+    def test_uninstall_purge_keeps_the_operator_queue_and_its_group(self):
+        """Review of #19: purge never empties the operator's queue (its requests are the operator's); the group
+        stays with it. A plain uninstall removes the groups once their folders are gone."""
+        self.install_core()
+        os.makedirs(self.p("/srv/queue/operator"))
+        with open(self.p("/srv/queue/operator/item.json"), "w") as f:
+            f.write("{}\n")
+        r = self.sim("uninstall", "--purge", env=dict(self.env, SIM_NOW="20261128T140000"))
+        self.assertTrue(os.path.isfile(self.p("/srv/queue/operator/item.json")))
+        self.assertIn("left group q-operator (/srv/queue/operator is still there)", r.stdout)
+        self.assertIn("SIM (not run): groupdel pub-operator", r.stdout)
 
     def test_simulation_without_root_and_without_a_chown_stub(self):
         """--simulate as a normal user with the real chown: owners it cannot set are reported, not fatal."""
@@ -537,6 +709,33 @@ class Classes(Base):
         self.assertEqual(os.listdir(self.p("/etc/systemd/system")), [])
         self.assert_nothing_live()
         shellcheck_bundle(self, self.out)
+
+    def test_undo_of_a_new_class_removes_the_folders_it_made(self):
+        """Issue #19: the undo of install-class (new) removes the folders its install made, when empty."""
+        self.install_core()
+        self.assertIn("dir /etc/i17/gate/", read(self.p("/usr/local/lib/i17-fw-install/install-core.files")))
+        os.rmdir(self.p("/etc/i17/gate"))     # install-core makes it; here the class's install -D makes it again
+        r = self.sim("install-class", self.manifest())
+        self.assertTrue(os.path.isfile(self.p("/etc/i17/gate/hello.json")))
+        state = self.p("/usr/local/lib/i17-fw-install")
+        nd = next(os.path.join(state, n) for n in os.listdir(state) if n.endswith(".newdirs"))
+        os.makedirs(self.p("/etc/unrelated"))
+        with open(nd, "a") as f:            # a damaged record: a folder above none of the class's files
+            f.write("/etc/unrelated\n")
+        r = self.undo([i for i in self.undo_ids() if i.startswith("undo-class-hello-")][0])
+        self.assertFalse(os.path.exists(self.p("/etc/i17/gate")))
+        self.assertTrue(os.path.isdir(self.p("/etc/i17/jobs")))    # install-core's, not the class's
+        self.assertIn("skipped /etc/unrelated (not above a file of hello)", r.stdout)
+        self.assertTrue(os.path.isdir(self.p("/etc/unrelated")))
+        self.assertFalse(os.path.exists(nd))                        # used once
+
+    def test_remove_class_then_uninstall_leaves_no_gate_folder(self):
+        """Review of #19: the common teardown (remove-class, then uninstall) leaves no empty <etc>/gate."""
+        self.install_core()
+        self.sim("install-class", self.manifest())
+        self.sim("remove-class", "hello", env=dict(self.env, SIM_NOW="20261128T123000"))
+        self.sim("uninstall", env=dict(self.env, SIM_NOW="20261128T124000"))
+        self.assertFalse(os.path.exists(self.p("/etc/i17/gate")))
 
     def test_refuses_without_core_signoff(self):
         m = self.manifest()
@@ -921,6 +1120,28 @@ class SealPin(Base):
         self.undo([i for i in self.undo_ids() if i.startswith("undo-seal-")][0])
         self.assertFalse(os.path.exists(store))
         self.assertNotIn("example-mcp", read(self.p("/etc/systemd/system/i17-agw.service.d/10-credentials.conf")))
+        # issue #19: the folder this seal made goes with its undo once empty
+        self.assertFalse(os.path.exists(self.p("/etc/credstore.encrypted/i17-agw")))
+        shellcheck_bundle(self, self.out)
+
+    def test_seal_names_missing_tpm2_libraries(self):
+        """Issue #12: a TPM without its libraries seals with the host key, and the seal says what to install."""
+        self.install_core()
+        os.makedirs(self.p("/etc"), exist_ok=True)
+        with open(self.p("/etc/os-release"), "w") as f:
+            f.write('ID=ubuntu\nVERSION_ID="24.04"\n')
+        stub = os.path.join(self.d, "stubs", "systemd-creds")
+        with open(stub) as f:
+            body = f.read()
+        with open(stub, "w") as f:
+            f.write(body.replace('[[ "$1" == has-tpm2 ]] && exit 1\n',
+                                 '[[ "$1" == has-tpm2 ]] && { printf "partial\\n+firmware\\n+driver\\n+system\\n'
+                                 '+subsystem\\n-libraries\\n"; exit 1; }\n'))
+        r = self.sim("seal", "example-mcp", "--for", "gateway", input_="v\n")
+        self.assertIn("key mode: host", r.stdout)
+        self.assertNotIn("key mode: host+tpm2", r.stdout)
+        self.assertIn("WARN a TPM is present but its libraries are missing", r.stdout)
+        self.assertIn("Answer no, then: sudo apt install libtss2-esys-3.0.2-0t64 libtss2-rc0t64", r.stdout)
         shellcheck_bundle(self, self.out)
 
     def test_seal_refusals(self):
@@ -1356,7 +1577,8 @@ class Misc(unittest.TestCase):
         self.assertIn("PREFIX=i17\nPORT=16100\nFETCH_PORT=16130\n", out)
         self.assertIn("16120:i17-login:i17-login.service", out)
         out = negtest_env.env(config.load(TESTBOX_SITE))
-        self.assertIn("16110:root:init.scope", negtest_env.env(config.load(GENERIC_SITE)))   # held by i17-adapt.socket
+        self.assertIn("16110:root:/system.slice/i17-adapt.socket", negtest_env.env(config.load(GENERIC_SITE)))   # issue #11
+        self.assertNotIn("init.scope", negtest_env.env(config.load(GENERIC_SITE)))
         self.assertIn("STOP_UNITS=(tbx-agw.service tbx-adapt.socket tbx-adapt.service tbx-fetch.service tbx-login.service "
                       "tbx-route.service tbx-relay.service tbx-mailmcp.service)", out)
 

@@ -5,9 +5,10 @@ Item 17 Framework, by The SiC Lab (Dan Pittman & Mabus), https://thesiclab.mabus
 Give every scheduled job of an always-on agent its own Unix user, its own private network and one way out: a
 gateway that checks a short-lived token, builds the request from a fixed verb and attaches the real credential
 itself. A job that reads a prompt injection can then do what its class allows and nothing else: no root, no other
-job's data, no gateway credential to carry off, no network path except the chain. A class can still hold raw
-credentials of its own (a Claude class's subscription token, anything in its `credentials.raw`); see
-[docs/limits.md](docs/limits.md).
+job's data, no gateway credential to carry off. A job class reaches the outside only through the chain. The
+exception is a documented class without a private network (backup, a fixed forwarder): it uses the host network,
+held by its unit's IP rules. A class can still hold raw credentials of its own (a Claude class's subscription token,
+anything in its `credentials.raw`). See [docs/limits.md](docs/limits.md) for both.
 
 It runs on one Linux box with systemd. It is not a container platform and not a product: it is what two of us
 built to move a home agent's jobs off a user that had sudo, generalised so you can do the same.
@@ -32,8 +33,10 @@ built to move a home agent's jobs off a user that had sudo, generalised so you c
 - **agentgateway** ([agentgateway](https://github.com/agentgateway/agentgateway) v1.7.0, pinned): JWT check against a
   local JWKS, CEL policy per route, rate limits per class, the credential from a sealed file.
 
-A job class is a manifest in strict TOML (unknown keys are errors). One command installs it: the user, the units,
-the gate policy, the gateway config, a TEST run, then the timer.
+A job class is a manifest in strict TOML (unknown keys are errors). To add one today, you put its script in place,
+write its manifest, seal any credential it needs, then run `item17 install-class`. That command does the rest: the
+user, the units, the gate policy, the gateway config, a TEST run, then the timer. One manifest and one command per
+job is planned, not built (see [docs/limits.md, "Not built yet"](docs/limits.md#10-not-built-yet)).
 
 ## Status
 
@@ -47,14 +50,19 @@ and [docs/design-notes.md](docs/design-notes.md) for why it is built this way.
 - Python >= 3.11 with `cryptography` and `PyJWT` (tested: Ubuntu's python3-cryptography 41.0.7, python3-jwt 2.7.0)
 - agentgateway v1.7.0 linux-amd64 (`tools/fetch-agentgateway.sh` downloads it and checks the pinned sha256)
 - a local stub resolver (`127.0.0.53` or `127.0.0.1` in resolv.conf); not inside a container
-- TPM2 recommended (credentials are sealed with `systemd-creds`, host key + TPM2; host key only is the fallback and
-  protects against a copied credstore, not against root or a stolen disk with the host key)
+- `kernel.core_pattern` keeps a job's `LimitCORE=0`: a file pattern, `|/bin/false`, or systemd-coredump given `%c`
+  as its limit. A pipe to apport or another collector would receive a crashing job's memory, tokens included. Ubuntu
+  runs apport by default; the quickstart turns it off, and `item17 preflight` FAILs while the pattern pipes to it.
+- TPM2 strongly recommended. Credentials are sealed with `systemd-creds`, host key plus TPM2. Without a TPM the
+  host key alone is the fallback, and `item17 preflight` warns. `systemd-creds` needs the TPM2 libraries (libtss2)
+  to use the TPM; on Ubuntu 24.04 the quickstart installs them, and preflight names them when missing. The host key
+  protects against a copied credstore, not against root or a stolen disk that holds the host key too. See [docs/limits.md](docs/limits.md#2-secrets-and-the-tpm).
 - Ubuntu 24.04 is the tested OS. Debian 13 and Fedora 41+ likely work and get a WARN from `item17 preflight`.
 
 ## Two ways in
 
-- **Fresh box**: [docs/quickstart.md](docs/quickstart.md). Write `site.toml`, `install-core`, then one
-  `install-class` per job.
+- **Fresh box**: [docs/quickstart.md](docs/quickstart.md). Get the code, write `site.toml`, run `install-core`.
+  Then for each job: copy its script in, write its manifest, seal any credential, and run `install-class`.
 - **Existing setup** (many jobs under one user with sudo): `item17 inventory` first (read-only, names only, never a
   secret), decide per job, then `item17 migrate` one job at a time: TEST against the old job's last run, cutover,
   undo ready. Then `item17 close` and, optionally, `item17 egress-lock`.
@@ -69,14 +77,15 @@ after. `--simulate --root DIR` runs the same script against a temp root.
 | `mint/` `bridge/` `gate/` `agentgateway/` | the chain |
 | `manifest/` | the manifest schema and the generator (units, timers, sysusers, tmpfiles, gate policies) |
 | `common/config.py` | the site config: every site value (prefix, operator, ports, networks, routes) comes from `site.toml` |
-| `common/registry.py`, `examples/site-package/` | the site package interface and a sample adapter (Zabbix) |
+| `common/registry.py`, `examples/site-package/` | the site package interface and a sample adapter (Zabbix). The release ships two adapters: this sample and the AWS EBS adapter below |
 | `cli/`, `tools/item17` | the `item17` command |
 | `client/` | the job-side library (gateway calls, alerts, heartbeat, journal reads) |
 | `alert/` `jread/` `install/` `backup/` `inventory/` `migrate/` | alerts, journal reader, checks, backup class, inventory, migration |
 | `templates/` | unit, nft, sysusers and tmpfiles templates (`@PREFIX@` and friends) |
+| `adapt/aws_ebs.py`, `docs/aws-ebs.md` | an optional AWS login adapter: grow a cloud data volume and its filesystem through fixed verbs, with an identity the session never holds |
 | `examples/` | a commented `site.toml` and five example classes |
 | `tests/` | component tests with fakes; no test reads the host it runs on |
-| `tools/scrub-check` | the privacy check this repository runs on itself |
+| `tools/scrub-check --allow tools/scrub-allow.txt .` | the privacy check this repository runs on itself (the command CI runs; the tool needs a tree or `--text FILE`) |
 
 Tests: `python3 -m unittest discover -s tests -t .` (the agentgateway live tests skip without `vendor/`; run
 `tools/fetch-agentgateway.sh` to include them).

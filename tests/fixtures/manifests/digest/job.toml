@@ -36,3 +36,7 @@ raw = ["claude-token"]
 # A helper unit in the same class (shape only). Started on demand, no timer.
 [helpers]
 recover = ["/usr/bin/python3", "-I", "/srv/jobs/digest/digest.py", "--recover"]
+
+# the default hardening this class drops, each with its reason (newjob --check lists them)
+[sandbox.hardening_opt_out]
+MemoryDenyWriteExecute = "Claude Code (a Bun/JavaScriptCore binary) maps writable+executable memory at startup for its JIT; MemoryDenyWriteExecute would kill it"

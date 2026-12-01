@@ -320,6 +320,8 @@ class Manifest:
     # so the mint gives it its own token; an ExecStopPost= behind the bridge gets none (the mint is asked only while a
     # unit is starting) and fails every run with 78/CONFIG.
     after_run: str = ""
+    # [sandbox.hardening_opt_out] name -> reason; names from HARDENING_OPT_OUTS (generate.EXTRA_HARDENING)
+    hardening_opt_out: dict = field(default_factory=dict)
     source: str = ""
     raw: dict = field(default_factory=dict, repr=False)
 
@@ -612,7 +614,12 @@ TOP_KEYS = {"schema", "class", "uid", "description", "command", "helpers", "enab
             "sandbox", "io", "routes", "adapters", "quota", "credentials", "environment", "stop_post", "service",
             "after_run"}
 SANDBOX_KEYS = {"private_network", "ip_address_allow", "bind_read_only", "bind_read_write", "runtime_max_sec",
-                "read_everything", "idle_priority", "forward"}
+                "read_everything", "idle_priority", "forward", "hardening_opt_out"}
+# The default hardening a manifest may drop, each only with a reason ([sandbox.hardening_opt_out]); the generator's
+# base list (generate.HARDENING) can never be dropped. Kept equal to generate.EXTRA_HARDENING (a test).
+HARDENING_OPT_OUTS = ("PrivateIPC", "MemoryDenyWriteExecute", "SystemCallFilterPrivileged", "SystemCallFilterResources",
+                      "LimitCORE", "NoExecPaths", "IPAddressDeny")
+OPT_OUT_REASON_MIN, OPT_OUT_REASON_MAX = 20, 300
 SERVICE_KEYS = {"restart_sec", "heartbeat_sec", "start_limit_burst", "start_limit_interval_sec", "stop_timeout_sec",
                 "recycle_grace_sec", "ingress"}
 # long-running services: names of ingress listeners and egress forwarders (unit names i17-job-<class>-in-<name> / -fwd-<name>)
@@ -849,6 +856,17 @@ def parse(data: dict, source: str = "") -> Manifest:
 
     sb = data.get("sandbox", {})
     _check_keys(sb, SANDBOX_KEYS.union(*[set(getattr(e, "sandbox_keys", ())) for e in exts]), f"{w}.sandbox")
+    opt_in = sb.get("hardening_opt_out", {})
+    if not isinstance(opt_in, dict):
+        raise ManifestError(f"{w}.sandbox.hardening_opt_out: a table of name = \"reason\"")
+    hardening_opt_out = {}
+    for k, why in opt_in.items():
+        if k not in HARDENING_OPT_OUTS:
+            raise ManifestError(f"{w}.sandbox.hardening_opt_out: {k!r} cannot be dropped (only {', '.join(HARDENING_OPT_OUTS)})")
+        if not isinstance(why, str) or not OPT_OUT_REASON_MIN <= len(why.strip()) <= OPT_OUT_REASON_MAX:
+            raise ManifestError(f"{w}.sandbox.hardening_opt_out.{k}: needs a reason of {OPT_OUT_REASON_MIN} to "
+                                f"{OPT_OUT_REASON_MAX} characters")
+        hardening_opt_out[k] = why.strip()
     forward = _forward(sb.get("forward", {}), f"{w}.sandbox.forward")
     private_network = _opt(sb, "private_network", bool, True, f"{w}.sandbox")
     ip_allow = _strlist(sb, "ip_address_allow", f"{w}.sandbox", re.compile(r"^[0-9a-fA-F:.]+(/[0-9]{1,3})?$|^localhost$"))
@@ -1024,9 +1042,17 @@ def parse(data: dict, source: str = "") -> Manifest:
             raise ManifestError(f"{w}.schedule.queue_trigger: needs io.consumes_queue = true (its own queue)")
         if service is not None or exclusive:
             raise ManifestError(f"{w}.schedule.queue_trigger: not for a [service] or [{(exclusive or ['service'])[0]}] class")
+    if "anthropic" in routes and "MemoryDenyWriteExecute" not in hardening_opt_out:
+        # measured: Claude Code maps writable+executable memory at startup (its JIT); the unit would kill it.
+        # Said here, not silently dropped, so the opt-out is visible in the manifest and in --check.
+        raise ManifestError(f"{w}: routes.anthropic runs Claude Code (a JIT runtime): add [sandbox.hardening_opt_out] "
+                            f"MemoryDenyWriteExecute = \"<reason>\"")
+    if "IPAddressDeny" in hardening_opt_out and not private_network:
+        raise ManifestError(f"{w}.sandbox.hardening_opt_out.IPAddressDeny: only PrivateNetwork classes get the "
+                            f"loopback-only rule (this class keeps its ip_address_allow list)")
     if "anthropic" in routes and routes["anthropic"].get("edit_tool") and cls not in _v('EDIT_TOOL_CLASSES'):
         raise ManifestError(f"{w}.routes.anthropic.edit_tool: only class(es) {', '.join(_v('EDIT_TOOL_CLASSES'))}")
-    return Manifest(
+    m = Manifest(
         job_class=cls, uid=uid, description=_opt(data, "description", str, "", w), command=list(command),
         helpers=helpers, on_calendar=on_cal, persistent=persistent, accuracy_sec=accuracy,
         on_boot_sec=tf["on_boot_sec"], on_unit_active_sec=tf["on_unit_active_sec"],
@@ -1041,8 +1067,58 @@ def parse(data: dict, source: str = "") -> Manifest:
         llm_tokens_per_hour=_opt(q, "llm_tokens_per_hour", int, 0, f"{w}.quota"), raw_credentials=raw,
         environment=dict(env), stop_post=list(stop_post), service=service, forward=forward, source=source, raw=data,
         ext=ext, path_changed=path_changed, test_without=list(test_without),
-        queue_trigger=queue_trigger, after_run=after_run,
+        queue_trigger=queue_trigger, after_run=after_run, hardening_opt_out=hardening_opt_out,
     )
+    if not own_unit(m):
+        _check_entry_points(m, w)
+    return m
+
+
+def own_unit(m: "Manifest") -> bool:
+    """A class whose plugin writes its whole unit with its own short hardening list and no mount namespace (an
+    always-on display; plugin.Plugin.own_unit)."""
+    if not m.ext:
+        return False
+    from common import registry
+    return any(getattr(e, "own_unit", False) for e in registry.extensions() if e.name in m.ext)
+
+
+INTERPRETER_RE = re.compile(r"^(python[0-9.]*|bash|sh|dash|zsh|node|nodejs|bun|deno|perl|ruby|env)$")
+
+
+def entry_point(argv: list[str]) -> tuple[str, ...]:
+    """The part of a command that decides what runs: the executable alone, or for an interpreter (python, bash,
+    node, env, ...) every argument up to and including its script (the first absolute path), or the whole command
+    when it names no script (python -c, node -e)."""
+    if not INTERPRETER_RE.fullmatch(os.path.basename(argv[0])):
+        return (argv[0],)
+    for i, a in enumerate(argv[1:], 1):
+        if a.startswith("/"):
+            return tuple(argv[:i + 1])
+    return tuple(argv)
+
+
+def _check_entry_points(m: "Manifest", w: str) -> None:
+    """The install TEST must prove the class can start under NoExecPaths=. (1) No command the unit executes (the
+    main command, a helper, stop_post; the bridge execs the same argv[0]) lives under a path NoExecPaths= covers:
+    execve there fails. (2) The TEST helper runs the class's own entry point, so the TEST unit (which gets the main
+    unit's hardening lines, NoExecPaths= included) loads the same program and code."""
+    from manifest import generate
+    if "NoExecPaths" not in m.hardening_opt_out:
+        noexec = generate.writable_paths(m)
+        runs = [("command", m.command)] + [(f"helpers.{h}", c) for h, c in m.helpers.items()] + \
+            ([("stop_post", m.stop_post)] if m.stop_post else [])
+        for what, argv in runs:
+            exe = os.path.normpath(argv[0])      # the spelling the kernel resolves (//, /./, ..); links: the TEST
+            hit = next((p for p in noexec if exe == p or exe.startswith(p.rstrip("/") + "/")), None)
+            if hit:
+                raise ManifestError(f"{w}.{what}: {argv[0]} is under {hit}, which NoExecPaths= makes non-executable "
+                                    f"for this class (install it under /usr/local or /srv/jobs, read-only)")
+    want = entry_point(m.command)
+    if "test" in m.helpers and tuple(m.helpers["test"][:len(want)]) != want:
+        raise ManifestError(f"{w}.helpers.test: runs {' '.join(m.helpers['test'])}, the class runs "
+                            f"{' '.join(want)}: the TEST must start with the class's own entry point "
+                            f"(with a test flag) so it proves that entry point runs under the unit's hardening")
 
 
 def load(path: str) -> Manifest:

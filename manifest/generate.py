@@ -85,7 +85,76 @@ HARDENING = [
     ("SystemCallArchitectures", "native"),  # (+)
     ("KeyringMode", "private"),  # (+)
     ("RemoveIPC", "yes"),  # (+)
+    ("PrivateMounts", "yes"),  # (+) implied by the mount options above; written for the reader
 ]
+
+# The rest of systemd's hardening, ON for every class by default. A manifest may drop one only through
+# [sandbox.hardening_opt_out] with a reason (schema.HARDENING_OPT_OUTS, listed by newjob --check); the HARDENING list
+# above can never be dropped. Measured on systemd 255 / kernel 6.8: docs/hardening.md.
+#   PrivateIPC                  own System V IPC and POSIX message queue namespace
+#   MemoryDenyWriteExecute      no writable+executable memory; breaks JIT runtimes (Claude Code maps W+X at startup,
+#                               so Claude classes opt out)
+#   SystemCallFilterPrivileged  ~@privileged (chown, setuid, chroot, ...) answered EPERM instead of killing the job;
+#                               capset then plain-denied (killed), so systemd drops the bounding set before the
+#                               filter (issue #17); a call outside @system-service still kills the job
+#   SystemCallFilterResources   ~@resources (nice, ioprio, sched_set*, mbind, setrlimit) answered EPERM;
+#                               these lines narrow @system-service, and a call in either group that
+#                               @system-service leaves out (chroot) answers EPERM too instead of killing the job
+#   LimitCORE                   no core file (a core holds tokens)
+#   NoExecPaths                 nothing the job can WRITE can be executed; code it reads is untouched
+#   IPAddressDeny               PrivateNetwork classes: loopback only, a second wall behind the empty namespace
+EXTRA_HARDENING = ("PrivateIPC", "MemoryDenyWriteExecute", "SystemCallFilterPrivileged", "SystemCallFilterResources",
+                   "LimitCORE", "NoExecPaths", "IPAddressDeny")
+
+
+def writable_paths(m: Manifest) -> list[str]:
+    """Every path the class's unit can write: what NoExecPaths= covers. The same list for the main unit and its
+    helpers (so a TEST helper runs under the main unit's NoExecPaths=); the ingress RuntimeDirectory carries "-", so
+    systemd skips it where it is absent."""
+    rw = ["/tmp", "/var/tmp", "/dev/shm", f"/var/lib/{m.job_class}"]
+    if m.publishes:
+        rw.append(f"/srv/pub/{m.job_class}")
+    if m.consumes_queue:
+        rw.append(f"/srv/queue/{m.queue_name}")
+    rw += [f"/srv/queue/{t}" for t in m.submits_to if t != m.queue_name or not m.consumes_queue]
+    rw += list(m.bind_read_write)
+    if m.service and m.service.get("ingress"):
+        rw.append(ingress_dir(m))     # its own RuntimeDirectory (BindPaths=, run_binds): it writes its sockets there
+    return sorted(set(rw))
+
+
+def extra_hardening(m: Manifest) -> list[str]:
+    """The default extra lines for one class, minus its opt-outs."""
+    off = set(m.hardening_opt_out)
+    L = []
+    if "PrivateIPC" not in off:
+        L.append("PrivateIPC=yes")
+    if "MemoryDenyWriteExecute" not in off:
+        L.append("MemoryDenyWriteExecute=yes")
+    deny = [g for k, g in (("SystemCallFilterPrivileged", "@privileged"), ("SystemCallFilterResources", "@resources"))
+            if k not in off]
+    if deny:
+        L.append("SystemCallFilter=~" + " ".join(f"{g}:EPERM" for g in deny))
+    if "SystemCallFilterPrivileged" not in off:
+        # capset plain-denied after the errno line (issue #17). systemd 255 drops a non-root unit's bounding set with
+        # capset: before loading the filter when the filter would kill capset, after it otherwise. The errno entry
+        # from "~@privileged:EPERM" made it the late drop, which the filter then refused (218/CAPABILITIES, the job
+        # never ran). The plain "~capset" removes that entry: the drop runs early, and a job that calls capset is
+        # killed like any call outside @system-service (measured on 255.4: the unit starts, the payload's capset is
+        # SIGSYS, chown/setuid/nice still answer EPERM).
+        L.append("SystemCallFilter=~capset")
+    if "LimitCORE" not in off:
+        L.append("LimitCORE=0")
+    if "NoExecPaths" not in off:
+        L.append("NoExecPaths=" + " ".join(p if p in ("/tmp", "/var/tmp", "/dev/shm") else "-" + p
+                                           for p in writable_paths(m)))
+    return L
+
+
+def job_inaccessible() -> list[str]:
+    """World-readable host folders no job needs, hidden from every class but the read_everything one (it backs them
+    up): the install records (credential drop-in copies, kept units, TEST outputs). Found by install/read_sweep.py."""
+    return [f"-/usr/local/lib/{config.site().prefix}-fw-install"]
 
 
 # the design: what the read_everything class (job-backup) must never see, even with CAP_DAC_READ_SEARCH.
@@ -324,6 +393,9 @@ def service(m: Manifest, helper: str | None = None) -> str:
         L.append(f"RuntimeMaxSec={m.runtime_max_sec}")
     if m.private_network:
         L.append("PrivateNetwork=yes")
+        if "IPAddressDeny" not in m.hardening_opt_out:
+            # numeric, never "localhost": systemd-run 255 does not parse the word through -p (shells, TESTs)
+            L += ["IPAddressDeny=any", "IPAddressAllow=127.0.0.0/8 ::1/128"]
     else:
         L.append("IPAddressDeny=any")
         L.append("IPAddressAllow=" + " ".join(m.ip_address_allow))
@@ -331,8 +403,11 @@ def service(m: Manifest, helper: str | None = None) -> str:
         if m.read_everything and k in READ_EVERYTHING_OVERRIDES:
             v = READ_EVERYTHING_OVERRIDES[k]
         L.append(f"{k}={v}")
+    L += extra_hardening(m)
     if m.read_everything:
         L.append("InaccessiblePaths=" + " ".join(read_everything_inaccessible()))
+    else:
+        L.append("InaccessiblePaths=" + " ".join(job_inaccessible()))
     if m.idle_priority:
         L.append("Nice=10")
         L.append("IOSchedulingClass=idle")

@@ -34,7 +34,7 @@ sys.path.insert(0, os.path.dirname(HERE))
 
 from alert.sender import send_alert  # noqa: E402
 from common import config, paths  # noqa: E402
-from install import item16_check, operator_units, secret_guard, stage8  # noqa: E402
+from install import item16_check, operator_units, read_sweep, secret_guard, stage8  # noqa: E402
 from install.egress import operator_egress  # noqa: E402
 from manifest import newjob  # noqa: E402
 
@@ -214,7 +214,7 @@ def export_findings(root: str | None = None, classes=None, acl=item16_check._acl
 
 
 def run(send=send_alert, check=None, session_write=None, scan=None, guard=None, exports=None, operator=None,
-        refusals=None) -> int:
+        refusals=None, reads=None) -> int:
     res = (check or (lambda: newjob.check(paths.MANIFEST_DIR, newjob.System("/"))))()
     found16, seen16, _missing = (session_write or item16_check.check)()
     sc = (scan or (lambda: stage8.scan(enabled=operator_enabled())))()
@@ -222,16 +222,20 @@ def run(send=send_alert, check=None, session_write=None, scan=None, guard=None, 
     ef = (exports or export_findings)()
     of = (operator or operator_findings)()
     nref = (refusals or egress_refusals)()
+    # the read sweep (install/read_sweep.py): what each job class can read beyond its manifest and the allow file
+    rf = (reads or (lambda: read_sweep.sweep(paths.MANIFEST_DIR, read_sweep.allow_file(), out=lambda _x: None)))()
+    notes = rf.get("notes", [])      # what the sweep did not enter (site skips, the backup class's limits): printed
+    rf = rf["findings"]
     counts = {"mismatch": len(res["mismatch"]), "not_visible": len(res["not_visible"]), "session_write": len(found16),
               "blockers": len(sc["blockers"]), "guard": len(gf), "exports": len(ef), "operator": len(of),
-              "egress_refused": nref}
+              "egress_refused": nref, "reads": len(rf)}
     for x in res["mismatch"]:
         print(f"MISMATCH {x}")
     for x in found16:
         print(x)
     for b in sc["blockers"]:
         print(f"BLOCKER {b['kind']} {b['unit']}: {b['why']}")
-    for x in gf + ef + of:
+    for x in gf + ef + of + rf + notes:
         print(x)
     print("check summary: " + " ".join(f"{k}={v}" for k, v in counts.items()) + f" session_write_paths={seen16}")
     bad = {k: v for k, v in counts.items() if v and k not in ("not_visible", "egress_refused")}

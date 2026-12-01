@@ -8,6 +8,28 @@ change only with a migration note.
 
 First public release.
 
+- Hardening defaults: every generated job unit also gets PrivateIPC, MemoryDenyWriteExecute,
+  `SystemCallFilter=~@privileged:EPERM @resources:EPERM` then a plain `~capset` (so systemd 255 drops a
+  non-root unit's bounding set before the filter; issue #17), LimitCORE=0, NoExecPaths on every path the job can write,
+  loopback-only IPAddressDeny for PrivateNetwork classes and InaccessiblePaths for the install records. A manifest
+  drops one only in `[sandbox.hardening_opt_out]` with a reason; `newjob --check` lists them; Claude classes must
+  drop MemoryDenyWriteExecute (a JIT). `install/hardening_plan.py` previews the change for installed classes.
+- The read sweep (`install/read_sweep.py`, also in the nightly check): what each job class can READ (secrets, the
+  framework's files, other classes' folders, secret-shaped names in home binds), with a site allow file
+  (`"skip": true` entries are never entered). It searches the tmpfs folders systemd makes above a bind as the unit
+  sees them, adds Group= and SupplementaryGroups= to the identity, checks the read_everything class's home
+  credential folders and bind aliases of its hidden secrets, judges secret-named links at their target, skips no
+  folder by name, and reports anything it cannot inspect. `docs/hardening.md`.
+- NoExecPaths also covers a service's ingress RuntimeDirectory; the schema refuses an executable under a NoExecPaths
+  path and a TEST helper that does not run the class's own entry point. `newjob --check` reports a core_pattern that
+  pipes to a handler other than systemd-coredump (the kernel ignores LimitCORE for pipes) and package-folder drop-ins
+  that touch a class.
+- `item17 preflight` FAILs on the same core_pattern rule and names the way out for apport, which the stock Ubuntu
+  image runs; the quickstart turns apport off in step 0 (issue #18).
+- Undo: install-core's undo and uninstall remove the operator's groups it recorded as created once their folders are
+  gone and only the operator is a member (purge no longer removes them by name, and never empties the operator's
+  queue), and the folders it recorded, `<etc>` and `/etc/sysusers.d` included; install-class and seal undos remove
+  the folders their runs created, when empty (issue #19).
 - mint, bridge, gate and the agentgateway generator: per-run tokens from systemd `LoadCredential=` on a Unix
   socket, a private network per job, fixed verbs per route, credentials attached outside the job.
 - Core routes: `telegram`, `anthropic`, `fetch`, `mcp` (servers from site.toml).
@@ -24,9 +46,24 @@ First public release.
 - After the close: nothing runs as the operator outside the interactive session. `newjob --check` and the nightly
   check refuse every operator user unit, drop-in, enable link and transient unit except the distribution's plumbing
   and `[operator] allowed_user_units`, and report operator processes and manager cgroups outside the session.
+- An optional AWS login adapter (`adapt/aws_ebs.py`, `docs/aws-ebs.md`): fixed EBS verbs (describe, status,
+  snapshot, grow) with an IAM Roles Anywhere identity the operator session never holds (a TPM-bound key sealed for
+  the adapter, one-hour sessions), every rule IAM cannot express (size only, larger only, a cap, windows, no grow
+  while a modification runs, a recent tagged snapshot first) checked before any AWS write, and two forced-command
+  SSH verbs per host (free space, grow the filesystem). The session calls it with `tools/ebs.py` through a Unix
+  socket checked by SO_PEERCRED. Not installed by install-core; `examples/aws-ebs/` holds a placeholder config, an
+  example unit and the host's gate. The adapter sends the volume id to the host's gate, which finds the device by the
+  id's NVMe serial path, checks the mount is ext4 on it and resizes that path. The filesystem grow runs only on
+  evidence: the volume's newest modification is the one the adapter started (recorded from ModifyVolume's answer) or
+  a completed grow to the cap the operator adopts explicitly, an in-policy grow that reached optimizing, and the host
+  sees the new device size; afterwards the filesystem must have grown. Writes refuse unless timedatectl says
+  NTPSynchronized=yes and check windows again immediately before the HTTPS send or ssh dispatch, with a margin for
+  the request; rate limits are saved before the call and fail closed on any malformed record; EC2 errors pass as
+  codes only; the door checks the peer uid before reading, caps open requests, bounds the whole request and never
+  waits on the journal; no core dumps.
 - The egress lock (`item17 egress-lock`): an nft table that refuses network sockets from the operator's user-manager
   unit cgroups, a loader tied to the user manager and a 15-minute check that reloads it on a stale cgroup id.
 - The secret guard matches the caller's whole cgroup path; the close allows only the session's scopes.
 - Manifests: `after_run` (a helper started after every run of the main unit, with its own token); `[classes]
   queue_names` and `state_binds` in site.toml; migrate records name operator units that moved to a system unit.
-- `tools/scrub-check`, the privacy check this repository runs on itself.
+- `tools/scrub-check --allow tools/scrub-allow.txt .`, the privacy check this repository runs on itself.

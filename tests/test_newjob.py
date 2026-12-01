@@ -83,7 +83,10 @@ class TestGenerate(unittest.TestCase):
                      "Environment=HOME=/var/lib/scores/home", "WorkingDirectory=/var/lib/scores/state",
                      "ReadWritePaths=/srv/pub/scores", "UMask=0027"]:
             self.assertIn(line + "\n", u, line)
-        self.assertNotIn("MemoryDenyWriteExecute", u)
+        # the rest of systemd's hardening by default (this class drops nothing)
+        for line in ["PrivateIPC=yes", "MemoryDenyWriteExecute=yes", "SystemCallFilter=~@privileged:EPERM @resources:EPERM",
+                     "LimitCORE=0", "IPAddressDeny=any", "IPAddressAllow=127.0.0.0/8 ::1/128", "PrivateMounts=yes"]:
+            self.assertIn(line + "\n", u, line)
         self.assertIn("AssertPathExists=/etc/tbx/stage1-signoff\n", u)
         self.assertIn("bridge/bridge.py -- /usr/bin/python3 -I /srv/jobs/scores/scores.py", u)
 

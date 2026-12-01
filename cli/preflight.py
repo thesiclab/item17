@@ -24,6 +24,43 @@ MIN_PYTHON = (3, 11)
 AGW_SHA256 = "1b2fc01a2de29ca113bbb6258b5cae7b1eb3c724071c09d687a449132f2f42f8"   # v1.7.0 linux-amd64 (VENDOR.md)
 TOOLS = ("nft", "setpriv", "runuser", "ss", "systemd-sysusers", "systemd-tmpfiles", "systemd-creds", "sha256sum")
 STUB_RESOLVERS = {"127.0.0.53", "127.0.0.1", "::1"}
+# The TPM2 libraries systemd 255 loads at run time (dlopen) for `systemd-creds --with-key=host+tpm2`. Not installed on
+# the stock Ubuntu 24.04 server cloud image. Names from the noble archive (source tpm2-tss 4.0.1-7.1ubuntu5.1,
+# pool/main/t/tpm2-tss); they are the t64 packages that provide what systemd 255.4-1ubuntu8 lists under Suggests
+# (libtss2-esys-3.0.2-0, libtss2-mu-4.0.1-0, libtss2-rc0, libtss2-tcti-device0).
+TPM2_LIBS_UBUNTU_2404 = ("libtss2-esys-3.0.2-0t64", "libtss2-rc0t64", "libtss2-mu-4.0.1-0t64", "libtss2-tcti-device0t64")
+TPM2_LIBS_OTHER = ("install your distribution's tpm2-tss libraries (libtss2-esys, libtss2-rc, libtss2-mu, "
+                   "libtss2-tcti-device)")
+TPM2_FALLBACK = "credentials sealed with the host key only (protects a copied credstore, not a stolen disk)"
+
+
+def tpm2_libs_hint(os_name: str) -> str:
+    """How to install the TPM2 libraries on this OS: the exact apt line on the tested OS, the library names elsewhere."""
+    if os_name == "ubuntu-24.04":
+        return "sudo apt install " + " ".join(TPM2_LIBS_UBUNTU_2404)
+    return TPM2_LIBS_OTHER
+
+
+def tpm2_check(host: "Host", os_name: str) -> tuple[bool, str]:
+    """(usable, found) for systemd-creds' TPM2. `systemd-creds has-tpm2` exits 0 only when every part is there and
+    prints one +/- line per part (firmware, driver, system, subsystem, libraries). Every missing part is named, and a
+    missing `libraries` part also names the packages to install. No TPM at all (no /dev/tpmrm0 and no firmware TPM)
+    is reported as absent."""
+    rc, out = host.run(["systemd-creds", "has-tpm2"])
+    if rc == 0:
+        return True, "present"
+    parts = {w[1:]: w[0] == "+" for w in out.split() if w[:1] in "+-" and len(w) > 1}
+    missing = [k for k, have in parts.items() if not have]
+    if not host.exists("/dev/tpmrm0") and parts.get("firmware") is not True:
+        return False, "absent: " + TPM2_FALLBACK
+    detail = f"missing: {', '.join(missing)}" if missing else f"has-tpm2 exited {rc}"
+    found = f"a TPM is there but systemd-creds cannot use it ({detail})"
+    if "libraries" in missing:
+        found += f"; for the libraries: {tpm2_libs_hint(os_name)}"
+    others = [m for m in missing if m != "libraries"]
+    if others:
+        found += f"; {', '.join(others)} is firmware or kernel setup, not a package"
+    return False, found + "; until then " + TPM2_FALLBACK
 
 
 def version_tuple(v: str) -> tuple[int, ...]:
@@ -78,7 +115,7 @@ def os_id(host: Host) -> str:
     for line in txt.splitlines():
         if "=" in line:
             k, v = line.split("=", 1)
-            kv[k.strip()] = v.strip().strip('"')
+            kv[k.strip()] = v.strip().strip('"').strip("'")   # os-release allows either quote
     return f"{kv.get('ID', 'unknown')}-{kv.get('VERSION_ID', '')}"
 
 
@@ -158,10 +195,10 @@ def checks(host: Host | None = None, site: "config.Site | None" = None, agw_bin:
     res(se != "1", "SELinux not enforcing (untested)", {"1": "enforcing", "0": "permissive"}.get(se, "absent"),
         warn=True)
     # TPM2: recommended; without it systemd-creds uses the host key alone
-    tpm = host.exists("/dev/tpmrm0")
-    res(tpm, "TPM2 for systemd-creds (host key + TPM2)", "present" if tpm else
-        "absent: credentials sealed with the host key only (protects a copied credstore, not a stolen disk)",
-        warn=True)
+    tpm, found = tpm2_check(host, oid)
+    res(tpm, "TPM2 for systemd-creds (host key + TPM2)", found, warn=True)
+    # core_pattern: LimitCORE=0 means nothing when cores are piped to a collector (issue #18; apport on stock Ubuntu)
+    res(*core_pattern_check(host))
     # the existing-setup path: the operator's user manager must run for migrate's cutover
     op = s.operator
     linger = host.exists(f"/var/lib/systemd/linger/{op}")
@@ -185,6 +222,26 @@ def _uid_block(host: Host, s) -> tuple:
                 if a <= hi and a + n - 1 >= lo:
                     clash.append(f"{os.path.basename(f)} range of {parts[0]} ({a}-{a + n - 1})")
     return (not clash, f"job uid block {lo}-{hi} free (only job-* users)", "; ".join(clash) or "free")
+
+
+APPORT_HINT = ("apport: sudo systemctl disable --now apport.service (its stop sets core_pattern to the file "
+               "pattern core); if the pipe stays, a sysctl file or another service sets it: grep -rs core_pattern "
+               "/etc/sysctl.d /run/sysctl.d /usr/local/lib/sysctl.d /usr/lib/sysctl.d /etc/sysctl.conf")
+
+
+def core_pattern_check(host: Host) -> tuple:
+    """(ok, what, found[, warn]) for res(): the rule `check` and the nightly check apply (newjob.judge_core_pattern).
+    A FAIL, because every job's crash would hand its memory, tokens included, to the collector."""
+    from manifest.newjob import CORE_PATTERN, judge_core_pattern
+    what = "core_pattern keeps LimitCORE=0 (no collector that ignores the limit receives a job's memory)"
+    pat = host.read(CORE_PATTERN)
+    if pat is None:
+        # this host: the file is world-readable, so not reading it is a failure; a copied tree may not have /proc
+        return False, what, f"{CORE_PATTERN} not readable", os.path.realpath(host.root or "/") != "/"
+    verdict, text = judge_core_pattern(pat)
+    if verdict == "ok":
+        return True, what, pat.strip()
+    return False, what, text + ("; " + APPORT_HINT if "apport" in pat else "")
 
 
 def report(results: list[tuple]) -> str:

@@ -725,8 +725,10 @@ UNIT_DIRS_BELOW_ETC = ["/etc/systemd/system.attached", "/run/systemd/system", "/
                        "/run/systemd/generator", "/usr/local/lib/systemd/system", "/usr/lib/systemd/system",
                        "/lib/systemd/system", "/run/systemd/generator.late"]
 # where the distribution's packages put drop-ins for every unit of a type (Ubuntu ships service.d/10-timeout-abort.conf):
-# type-wide drop-ins are reported only outside these
+# a type-wide drop-in in these is reported when it sets any key but PACKAGE_BENIGN_KEYS; a prefix one (<prefix>-job-...)
+# always (no package ships those)
 PACKAGE_UNIT_DIRS = ("/usr/lib/systemd/system", "/lib/systemd/system")
+PACKAGE_BENIGN_KEYS = {"TimeoutStopFailureMode"}     # Ubuntu's service.d/10-timeout-abort.conf
 
 
 def dropin_dirs(unit: str) -> list[str]:
@@ -744,15 +746,15 @@ def override_findings(m, sysv: System) -> tuple[list[str], list[str]]:
     /etc/systemd/system. The base files can match byte for byte while a drop-in turns PrivateNetwork off.
     Returns (mismatch, not_visible)."""
     bad, hidden = [], []
-    expected = set(generate.files_for(m))
+    files = generate.files_for(m)
+    expected = set(files)
     for unit in class_units(m):
         for d in UNIT_DIRS_ABOVE_ETC:
             if sysv.presence(f"{d}/{unit}") == "present":
                 bad.append(f"{m.job_class}: {d}/{unit} replaces the installed {unit}")
+        names = dropin_dirs(unit)
         for d in [*UNIT_DIRS_ABOVE_ETC, SYSTEM_UNIT_DIR.rstrip("/"), *UNIT_DIRS_BELOW_ETC]:
-            for i, name in enumerate(dropin_dirs(unit)):
-                if i > 0 and d in PACKAGE_UNIT_DIRS:
-                    continue
+            for name in names:
                 folder = f"{d}/{name}"
                 try:
                     entries = sysv.listdir(folder)
@@ -761,15 +763,80 @@ def override_findings(m, sysv: System) -> tuple[list[str], list[str]]:
                     continue
                 for e in entries or []:
                     path = f"{folder}/{e}"
-                    if e.endswith(".conf") and path not in expected:
-                        bad.append(f"{m.job_class}: drop-in {path} changes {unit}")
+                    if not e.endswith(".conf") or path in expected:
+                        continue
+                    if d in PACKAGE_UNIT_DIRS and name == names[-1]:
+                        # a package's type-wide drop-in (Ubuntu's timeout default) is expected;
+                        # anything else in one changes the class: reported
+                        try:
+                            txt = sysv.read(path) or ""
+                        except PermissionError:
+                            hidden.append(f"{m.job_class}: {path} (permission)")
+                            continue
+                        # any key but the distribution's timeout default: a key our unit also sets replaces it, and
+                        # one it does not set ADDS to it (ReadWritePaths=/, ExecStartPre=+...)
+                        clash = sorted(_unit_keys(txt) - PACKAGE_BENIGN_KEYS)
+                        if clash:
+                            bad.append(f"{m.job_class}: drop-in {path} sets {', '.join(clash)} for {unit}")
+                        continue
+                    bad.append(f"{m.job_class}: drop-in {path} changes {unit}")
     return sorted(set(bad)), sorted(set(hidden))
+
+
+def _unit_keys(text: str) -> set[str]:
+    """The directive names a unit file or drop-in sets (any section)."""
+    out = set()
+    for line in text.splitlines():
+        line = line.strip()
+        if line and not line.startswith(("#", ";", "[")) and "=" in line:
+            out.add(line.split("=", 1)[0].strip())
+    return out
+
+
+CORE_PATTERN = "/proc/sys/kernel/core_pattern"
+COREDUMP_HANDLERS = ("/usr/lib/systemd/systemd-coredump", "/lib/systemd/systemd-coredump")
+
+
+def core_pattern_finding(sysv: System) -> tuple[str, str]:
+    """LimitCORE=0 stops a core FILE, but the kernel does not apply RLIMIT_CORE to a
+    core_pattern that pipes to a program (fs/coredump.c: "core limits are irrelevant to pipes"), and systemd has no
+    directive that makes a job non-dumpable. So the pattern itself is checked: a file pattern (the kernel enforces the
+    limit), |/bin/false, or systemd-coredump given %c (it skips storing a dump when that is under a page)
+    keep LimitCORE=0 meaningful; any other handler (apport, a custom collector) receives the job's memory.
+    Returns ("ok" | "bad" | "hidden", text)."""
+    try:
+        pat = sysv.read(CORE_PATTERN)
+    except PermissionError:
+        return "hidden", f"{CORE_PATTERN} (permission)"
+    if pat is None:
+        if sysv.root != "/":
+            return "ok", "core_pattern: not simulated (test root)"
+        return "hidden", f"{CORE_PATTERN} missing"
+    return judge_core_pattern(pat)
+
+
+def judge_core_pattern(pat: str) -> tuple[str, str]:
+    """The rule of core_pattern_finding for one pattern (also preflight's): ("ok" | "bad", text)."""
+    pat = pat.strip()
+    if not pat.startswith("|"):
+        return "ok", f"core_pattern {pat!r}: a file, which LimitCORE=0 stops"
+    args = pat[1:].split()
+    prog = (args or [""])[0]
+    if prog == "/bin/false":
+        return "ok", f"core_pattern {pat!r}: LimitCORE=0 holds"
+    if prog in COREDUMP_HANDLERS and len(args) > 6 and args[6] == "%c":
+        # systemd-coredump stores nothing when the limit it is GIVEN in its sixth argument (%c, the crashing
+        # process's RLIMIT_CORE) is under a page; a constant there, or %c in another slot, hides the job's LimitCORE=0
+        return "ok", f"core_pattern {pat!r}: systemd-coredump with %c as its limit, LimitCORE=0 holds"
+    return "bad", (f"core_pattern {pat!r} pipes core dumps to {prog}: the kernel ignores LimitCORE=0 for a pipe, so a "
+                   f"crashing job's memory (its tokens) reaches that handler (set it to |/bin/false, or systemd-coredump "
+                   f"with %c as its sixth argument)")
 
 
 def check(jobs_dir: str, sysv: System, operator_user_units: str | None = None) -> dict:
     """Read-only comparison of installed state against manifests. Returns
     {"ok": [...], "mismatch": [...], "not_visible": [...]}."""
-    res = {"ok": [], "mismatch": [], "not_visible": []}
+    res = {"ok": [], "mismatch": [], "not_visible": [], "opt_out": []}
     if operator_user_units is None:
         operator_user_units = config.site().operator_home.rstrip("/") + "/.config/systemd/user"
 
@@ -801,6 +868,10 @@ def check(jobs_dir: str, sysv: System, operator_user_units: str | None = None) -
     for x in c_hidden:
         hidden(x)
     for cls, m in sorted(ms.items()):
+        # every default hardening line a class drops, with the manifest's reason (never a mismatch: the schema
+        # refused the manifest if a reason were missing)
+        for k, why in sorted(m.hardening_opt_out.items()):
+            res["opt_out"].append(f"{cls}: {k}: {why}")
         u = sysv.user(m.user)
         if not u:
             bad(f"{cls}: user {m.user} missing")
@@ -890,6 +961,14 @@ def check(jobs_dir: str, sysv: System, operator_user_units: str | None = None) -
             ok("jread policy: job entries match the manifests")
     elif any(m.journal_units for m in ms.values()):
         bad(f"jread policy: {_E()}/jread.json missing but a manifest lists journal_units")
+    if any("LimitCORE" not in m.hardening_opt_out for m in ms.values()):     # a plugin's own unit may set it too
+        x, why = core_pattern_finding(sysv)
+        if x == "bad":
+            bad(why)
+        elif x == "hidden":
+            hidden(why)
+        else:
+            ok(why)
     for name, uid in sorted(sysv.users_in_block().items()):
         if name not in known_users:
             bad(f"user {name} (uid {uid}) is in the job block but has no manifest")
@@ -935,11 +1014,13 @@ def main(argv=None) -> int:
         if a.json:
             print(json.dumps(res, indent=2))
         else:
-            for k, label in (("mismatch", "MISMATCH"), ("not_visible", "NOT VISIBLE"), ("ok", "ok")):
+            for k, label in (("mismatch", "MISMATCH"), ("not_visible", "NOT VISIBLE"), ("opt_out", "OPT-OUT"),
+                             ("ok", "ok")):
                 for x in res[k]:
                     print(f"{label:12} {x}")
             print(f"summary: {len(res['ok'])} ok, {len(res['mismatch'])} mismatch, {len(res['not_visible'])} not visible"
-                  + (" (run as root for those)" if res["not_visible"] else ""))
+                  + (" (run as root for those)" if res["not_visible"] else "")
+                  + f"; {len(res['opt_out'])} hardening opt-out(s)")
         return 1 if res["mismatch"] else 0
     if not a.cls:
         ap.error("class required")

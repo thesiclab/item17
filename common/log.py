@@ -17,12 +17,13 @@ class Log:
 
     def event(self, kind: str, **fields) -> None:
         rec = {"t": round(time.time(), 3), "svc": self.name, "ev": kind, **fields}
-        with self._lock:
+        line = json.dumps(rec, default=str) + "\n"
+        with self._lock:   # the in-memory list only: no journal I/O under the shared lock
             self.events.append(rec)
             if len(self.events) > 1000:
                 del self.events[:500]
-            try:
-                self.stream.write(json.dumps(rec, default=str) + "\n")
-                self.stream.flush()
-            except (OSError, ValueError):
-                pass
+        try:   # one write of one whole line; a stalled journal blocks only the thread that is logging
+            self.stream.write(line)
+            self.stream.flush()
+        except (OSError, ValueError):
+            pass

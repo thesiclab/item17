@@ -267,6 +267,18 @@ else
 	echo "      enable ${OLD_ACTIVE[*]:-nothing}."
 fi
 confirm
+remove_newdirs() { # the folders this run's install -D created, deepest first, each only if empty now (#19); only
+	# folders above one of this class's files count (a damaged record reaches nothing else); then the record goes
+	local nd="$STATE/class-$CLS-$TS.newdirs" d f mine
+	[[ -f "$nd" ]] || return 0
+	while IFS= read -r d; do
+		[[ "$d" == /?* && "$d" != */../* ]] || continue
+		mine=0
+		for f in "${CLASS_FILES[@]}"; do [[ "$f" == "$d"/* ]] && mine=1; done
+		if ((mine == 1)); then rmdir -- "$ROOT$d" 2>/dev/null || true; else echo "    skipped $d (not above a file of $CLS)"; fi
+	done < <(sort -ru "$nd")
+	rm -f "$nd"
+}
 if [[ "$MODE" == new ]]; then
 	for u in "${ACTIVATE[@]}"; do root_cmd systemctl disable --now "$u" || true; done
 	if [[ "${#UNITS[@]}" -gt 0 ]]; then root_cmd systemctl stop "${UNITS[@]}" || true; fi
@@ -291,9 +303,11 @@ restart_chain
 if [[ "$MODE" == new ]]; then
 	root_cmd userdel "$USER_NAME" || true
 	for g in "${GROUPS_NEW[@]}"; do root_cmd groupdel "$g" || true; done
+	remove_newdirs
 	echo "Undone; left for a hand check: /var/lib/$CLS /srv/pub/$CLS /srv/queue/$QUEUE"
 else
 	for u in "${OLD_ACTIVE[@]}"; do root_cmd systemctl enable --now "$u" || true; done
+	remove_newdirs
 	echo "Undone: $CLS's previous files are back."
 fi
 """
@@ -307,7 +321,11 @@ fi
 	if [[ "${#OBSOLETE_UNITS[@]}" -gt 0 ]]; then root_cmd systemctl stop "${OBSOLETE_UNITS[@]}" || true; fi
 	for f in "${OBSOLETE_FILES[@]}"; do rm -f "$ROOT$f"; done
 fi
+# the folders install -D creates for these files, recorded so the undo can remove them again when empty (#19)
+NEWDIRS="$STATE/class-$CLS-$TS.newdirs"
 while read -r _sum path; do
+	d="$(dirname "$path")"
+	while [[ "$d" == /?* && ! -e "$ROOT$d" ]]; do echo "$d" >>"$NEWDIRS"; d="$(dirname "$d")"; done
 	install -D -m 0644 "$HERE/payload$path" "$ROOT$path"
 done <"$HERE/SHA256SUMS"
 root_cmd systemd-sysusers "/etc/sysusers.d/$PREFIX-job-$CLS.conf"

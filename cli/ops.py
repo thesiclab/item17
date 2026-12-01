@@ -28,6 +28,7 @@ import json
 import os
 import re
 
+from cli import preflight
 from cli.script import Bundle, state_dir
 from common import config
 
@@ -82,9 +83,16 @@ def build_seal(s: "config.Site", name: str, target: str, pcrs: str | None = None
     b.var("DROPIN_DIR", t["dropin_dir"])
     b.var("PCRS", "" if pcrs is None else pcrs)
     b.var("PCRS_SET", "0" if pcrs is None else "1")
+    b.var("TPM_LIBS_UBUNTU", "sudo apt install " + " ".join(preflight.TPM2_LIBS_UBUNTU_2404))
+    b.var("TPM_LIBS_OTHER", preflight.TPM2_LIBS_OTHER)
     b.checks = r"""check "systemd-creds present" command -v systemd-creds
 KEY=host
-if systemd-creds has-tpm2 >/dev/null 2>&1; then KEY=host+tpm2; fi
+if TPM_PARTS="$(systemd-creds has-tpm2 2>/dev/null)"; then KEY=host+tpm2
+elif grep -qx -- '+firmware' <<<"$TPM_PARTS" && grep -qx -- '-libraries' <<<"$TPM_PARTS"; then
+	tpm_os="$(awk -F= '$1=="ID"{gsub(/["\047]/,"",$2);i=$2} $1=="VERSION_ID"{gsub(/["\047]/,"",$2);v=$2} END{print i"-"v}' "$ROOT/etc/os-release" 2>/dev/null || true)"
+	if [[ "$tpm_os" == ubuntu-24.04 ]]; then tpm_hint="$TPM_LIBS_UBUNTU"; else tpm_hint="$TPM_LIBS_OTHER"; fi
+	warn "a TPM is present but its libraries are missing, so this seal would use the host key only. Answer no, then: $tpm_hint, and run this seal again. A host-key seal confirmed now stays in the undo copy after a later TPM seal, so a stolen disk could still open it: rotate the value if you go on"
+fi
 ok "key mode: $KEY$( [[ "$PCRS_SET" == 1 ]] && echo " (tpm2 pcrs: '${PCRS}')" )"
 if [[ -e "$ROOT$CRED" ]]; then info "note $CRED exists and will be replaced (the old sealed file is kept for the undo)"; fi
 if [[ -n "$SERVICE" ]]; then
@@ -104,6 +112,11 @@ fi
     b.undo = r"""echo "Will: put back the sealed file $CRED as it was before $TS (or remove it), rewrite the drop-in, restart."
 confirm
 if [[ -e "$STATE/sealed-$NAME-$TS" ]]; then install -m 0600 "$STATE/sealed-$NAME-$TS" "$ROOT$CRED"; else rm -f "$ROOT$CRED"; fi
+# the folder this seal created, when it is empty again (#19)
+if [[ -e "$STATE/sealed-$NAME-$TS.newdir" ]]; then
+	rmdir -- "$(dirname "$ROOT$CRED")" 2>/dev/null || true
+	rm -f "$STATE/sealed-$NAME-$TS.newdir"
+fi
 """ + DROPIN + r"""if [[ -n "$DROPIN_DIR" ]]; then write_dropin; fi
 if [[ -n "$SERVICE" ]]; then root_cmd systemctl daemon-reload; root_cmd systemctl restart "$SERVICE.service" || true; fi
 echo "Undone."
@@ -115,6 +128,7 @@ else
 	VALUE="$(cat)"
 fi
 [[ -n "$VALUE" ]] || die "empty value; nothing sealed (undo not needed)"
+if [[ ! -d "$(dirname "$ROOT$CRED")" ]]; then : >"$STATE/sealed-$NAME-$TS.newdir"; fi
 install -d -m 0700 "$(dirname "$ROOT$CRED")"
 pcr_args=()
 if [[ "$PCRS_SET" == 1 ]]; then pcr_args=("--tpm2-pcrs=$PCRS"); fi
