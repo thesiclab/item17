@@ -4,9 +4,8 @@ The fresh path end to end: the journal alert sender (no chat account needed) and
 `example.com`. Plan on under an hour on a fresh Ubuntu 24.04 VM. Use a throwaway VM the first time, not a box you
 care about.
 
-> Draft for v0.1. The fresh path has been run in simulation (`--simulate --root DIR`) and its pieces on one real
-> box; the end-to-end VM run of this page is the release's next test. If a step here does not match what you see,
-> that is a bug: please open an issue.
+> v0.1. This page has been run end to end, step 0 to step 8, on a fresh Ubuntu 24.04 server cloud image in a VM with
+> Secure Boot and a TPM 2.0. If a step here does not match what you see, that is a bug: please open an issue.
 
 ## 0. What you need
 
