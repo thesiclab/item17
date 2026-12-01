@@ -30,11 +30,13 @@ First public release.
   gone and only the operator is a member (purge no longer removes them by name, and never empties the operator's
   queue), and the folders it recorded, `<etc>` and `/etc/sysusers.d` included; install-class and seal undos remove
   the folders their runs created, when empty (issue #19).
-- `item17 migrate` records the old units it moved in `<etc>/migrated/<class>.units`, so the close removes them
-  and blocks on a second copy without a site package (issue #22).
+- install-core's apply defines the group helpers it calls, so it records only the operator's groups it creates
+  (issue #32).
 - mint, bridge, gate and the agentgateway generator: per-run tokens from systemd `LoadCredential=` on a Unix
   socket, a private network per job, fixed verbs per route, credentials attached outside the job.
 - Core routes: `telegram`, `anthropic`, `fetch`, `mcp` (servers from site.toml).
+- `item17 migrate` records the old units it moved in `<etc>/migrated/<class>.units`, so the close removes them
+  and blocks on a second copy without a site package (issue #22).
 - Manifest schema and generator (units, timers, sysusers, tmpfiles, gate policies), long-running `[service]`
   classes, ingress listeners and forwarders.
 - Site config (`site.toml`) with a prefix setting (default `i17`), a site package interface (adapters, compare

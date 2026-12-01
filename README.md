@@ -102,6 +102,11 @@ The parts of this repository that upstream features would delete, listed as a ro
 agentgateway that exposes the peer uid to policy; workload identity federation for the Anthropic provider; an
 `actorToken` read from a file; systemd `LoadCredential=` as a per-run token minter.
 
+## Contributing
+
+Every change starts as an issue, and the pull request that makes it says `Closes #N`. See
+[CONTRIBUTING.md](CONTRIBUTING.md) for labels, signed commits and how reviews work.
+
 ## License
 
 Apache-2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE). Security reports: [SECURITY.md](SECURITY.md).

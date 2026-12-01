@@ -394,6 +394,19 @@ class InstallCore(Base):
         for path in ("/etc/i17/", "/etc/sysusers.d/"):
             self.assertNotIn(f"skipped {path} (not a folder", r.stdout)
 
+    def test_install_core_records_only_the_groups_it_creates(self):
+        """#32: the apply can call group_exists (no "command not found"), so groups that existed are not recorded."""
+        os.makedirs(self.p("/etc"), exist_ok=True)
+        with open(self.p("/etc/group"), "a") as f:
+            f.write("pub-operator:x:990:operator\nq-operator:x:991:operator\n")
+        r = self.install_core()
+        self.assertNotIn("command not found", r.stdout + r.stderr)
+        rec = self.p("/usr/local/lib/i17-fw-install")
+        run_rec = [os.path.join(rec, n) for n in os.listdir(rec) if n.startswith("install-core-") and n.endswith(".files")]
+        text = read(run_rec[0])
+        self.assertNotIn("group pub-operator\n", text)
+        self.assertNotIn("group q-operator\n", text)
+
     def test_undo_keeps_a_group_while_its_folder_stays(self):
         """Issue #19: a queue folder with files in it stays, and so does its group."""
         self.install_core()
