@@ -147,11 +147,28 @@ sudo tools/item17 undo run <id> --site ./site.toml # puts back what one root sub
 sudo tools/item17 uninstall --site ./site.toml --run   # removes exactly the files install-core wrote
 ```
 
+To take everything off, newest first: `undo run` each class (and each seal) you added, then either the first
+install-core run's undo or `uninstall --run` (it refuses while a class is still installed). Add `--purge` to
+`uninstall` to remove the framework's state too (the mint's keys, `/etc/<prefix>`, the sealed gateway credentials);
+it prints the list and asks first.
+
 The undo of an install-core run reverses that run only: a re-run's undo puts back the files it replaced and keeps
 the framework. The first install's undo also removes the operator's groups and queue folder it made (a group once its
 folder is empty and gone). Accounts and folders that existed before install-core are never removed, and
 `uninstall --purge` leaves anything under `/srv/pub` and `/srv/queue` that install-core or a class of this site did
 not make.
+
+What the undos leave on purpose (the fresh-machine VM test finds exactly these after step 8):
+
+- `/usr/local/lib/<prefix>-fw-install/`: the undo scripts and run records (root only). No undo removes them; delete
+  the folder by hand once you are done.
+- `/var/lib/<class>/` for each class you undid (its home and state), and `/srv/pub/<class>` or `/srv/queue/<class>`
+  if it had them. The class undo names them as "left for a hand check".
+- `/var/lib/<prefix>-mint/` (the mint's private signing key and JWKS). The install-core undo names it; `uninstall
+  --purge` removes it. Do remove it: its owner account is gone, and a later account can get the same uid.
+- systemd's own files: `/var/lib/systemd/credential.secret` (the host key `systemd-creds` made at the first seal;
+  other software may use it) and `/var/lib/systemd/timers/stamp-<prefix>-*.timer`.
+- Your own job scripts under `/srv/jobs` (step 5).
 
 ## Later
 
