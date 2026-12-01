@@ -260,7 +260,7 @@ fi
     ]
     b.undo = REGEN + r"""if [[ "$MODE" == new ]]; then
 	echo "Will: stop $CLS (${UNITS[*]}), remove its files, regenerate the agentgateway config from the"
-	echo "      manifests that remain, restart the chain, userdel $USER_NAME, groupdel ${GROUPS_NEW[*]:-}."
+	echo "      manifests that remain, restart the chain, userdel $USER_NAME${GROUPS_NEW[*]:+, groupdel ${GROUPS_NEW[*]}}."
 	echo "      Left for a hand check: /var/lib/$CLS /srv/pub/$CLS /srv/queue/$QUEUE"
 else
 	echo "Will: put back $CLS's previous files from $STATE/class-$CLS-$TS/, regenerate the agentgateway config, restart,"

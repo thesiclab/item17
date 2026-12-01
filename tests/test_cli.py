@@ -729,6 +729,21 @@ class Classes(Base):
         self.assertTrue(os.path.isdir(self.p("/etc/unrelated")))
         self.assertFalse(os.path.exists(nd))                        # used once
 
+    def test_undo_of_a_class_without_groups_names_no_groupdel(self):
+        """#23: the undo of a new class that made no groups of its own says userdel only, never "groupdel ."."""
+        self.install_core()
+        self.sim("install-class", self.manifest())
+        r = self.undo([i for i in self.undo_ids() if i.startswith("undo-class-hello-")][0])
+        self.assertIn("restart the chain, userdel job-hello.\n", r.stdout)
+        self.assertNotIn("groupdel", r.stdout)
+        # a class that made its own group still names it
+        m = self.manifest()
+        with open(m, "a") as f:
+            f.write("\n[io]\npublishes = true\n")
+        self.sim("install-class", m, env=dict(self.env, SIM_NOW="20261128T121000"))
+        r = self.undo("undo-class-hello-20261128T121000")
+        self.assertIn("userdel job-hello, groupdel pub-hello.\n", r.stdout)
+
     def test_remove_class_then_uninstall_leaves_no_gate_folder(self):
         """Review of #19: the common teardown (remove-class, then uninstall) leaves no empty <etc>/gate."""
         self.install_core()
