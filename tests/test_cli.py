@@ -407,6 +407,16 @@ class InstallCore(Base):
         self.assertNotIn("group pub-operator\n", text)
         self.assertNotIn("group q-operator\n", text)
 
+    def test_undo_stops_the_adapt_socket_before_its_service(self):
+        """The VM test's undo printed systemd's "Disabling 'i17-adapt.service', but its triggering units are still
+        active": the socket that starts the shim must stop first."""
+        self.install_core()
+        r = self.undo(self.undo_ids()[0])
+        sims = [l.strip() for l in r.stdout.splitlines() if "SIM (not run): systemctl" in l]
+        stop = sims.index("SIM (not run): systemctl stop i17-adapt.socket")
+        disable = next(i for i, l in enumerate(sims) if l.startswith("SIM (not run): systemctl disable --now i17-nft"))
+        self.assertLess(stop, disable)
+
     def test_undo_keeps_a_group_while_its_folder_stays(self):
         """Issue #19: a queue folder with files in it stays, and so does its group."""
         self.install_core()
