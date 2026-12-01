@@ -16,6 +16,7 @@ regenerates the config from the manifests present at that moment, validates it, 
 from __future__ import annotations
 
 import difflib
+import hashlib
 import os
 
 from cli import preflight
@@ -110,6 +111,31 @@ sync_groups() { # systemd-sysusers only adds memberships: drop every group the c
 """
 
 
+# The apply reads the INSTALLED site.toml (the agentgateway config, the policies), not the file a bundle was built
+# with: a site edit made after install-core must stop in the checks, before any change (#21). install-core installs
+# the site file byte for byte, so the two must be the same file.
+SITE_CHECK = r"""if [[ ! -f "$ROOT$ETC/site.toml" ]]; then
+	bad "no installed site config $ETC/site.toml: run item17 install-core first"
+elif [[ "$(sha256sum <"$ROOT$ETC/site.toml" | cut -d' ' -f1)" == "$SITE_SHA" ]]; then
+	ok "the installed site config $ETC/site.toml is the one this bundle was built with"
+else
+	bad "the installed site config $ETC/site.toml differs from $SITE_SRC, which this bundle was built with: after a site edit, run item17 install-core again with it (or build with --site $ETC/site.toml)"
+fi
+"""
+
+
+def site_vars(b: Bundle, s: "config.Site") -> None:
+    """SITE_SHA and SITE_SRC for SITE_CHECK: the site file this bundle is built from, read the way install-core reads it
+    when it installs the copy (text, UTF-8, universal newlines: a CRLF file is installed with LF)."""
+    try:
+        with open(s.source, encoding="utf-8") as f:
+            sha = hashlib.sha256(f.read().encode("utf-8")).hexdigest()
+    except (OSError, UnicodeDecodeError):
+        sha = "unreadable"
+    b.var("SITE_SHA", sha)
+    b.var("SITE_SRC", s.source)
+
+
 def _common_vars(b: Bundle, s: "config.Site") -> None:
     b.var("PREFIX", s.prefix)
     b.var("ETC", s.etc)
@@ -185,6 +211,7 @@ def build_install_class(s: "config.Site", manifest: str, sysv: "newjob.System", 
     for path, text in sorted(files.items()):
         b.add(path, text)
     _common_vars(b, s)
+    site_vars(b, s)
     b.var("CLS", cls)
     b.var("USER_NAME", m.user)
     b.var("UID_WANT", m.uid)
@@ -243,7 +270,7 @@ if [[ -f "$ROOT$ETC/stage1-signoff" ]]; then ok "core signed off (nft negative t
 for svc in "$PREFIX-mint.service" "$PREFIX-gate.service" "$PREFIX-agw.service"; do
 	if [[ -e "$ROOT/etc/systemd/system/$svc" ]]; then ok "$svc installed"; else bad "$svc missing: run item17 install-core first"; fi
 done
-if command -v systemd-analyze >/dev/null && [[ "$SIMULATE" != 1 ]]; then
+""" + SITE_CHECK + r"""if command -v systemd-analyze >/dev/null && [[ "$SIMULATE" != 1 ]]; then
 	if systemd-analyze verify "$HERE/payload/etc/systemd/system/"*.service >/dev/null 2>&1; then ok "systemd-analyze verify"; else warn "systemd-analyze verify reported problems (the user may not exist yet)"; fi
 fi
 """
