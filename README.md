@@ -65,7 +65,8 @@ and [docs/design-notes.md](docs/design-notes.md) for why it is built this way.
   Then for each job: copy its script in, write its manifest, seal any credential, and run `install-class`.
 - **Existing setup** (many jobs under one user with sudo): `item17 inventory` first (read-only, names only, never a
   secret), decide per job, then `item17 migrate` one job at a time: TEST against the old job's last run, cutover,
-  undo ready. Then `item17 close` and, optionally, `item17 egress-lock`.
+  undo ready. Then `item17 close` and, optionally, `item17 egress-lock`. Step by step:
+  [docs/existing-setup.md](docs/existing-setup.md).
 
 Every root subcommand writes a script, prints its plan, asks `Go ahead? [y/N]`, writes its undo first and verifies
 after. `--simulate --root DIR` runs the same script against a temp root.
