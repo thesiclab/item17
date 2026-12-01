@@ -11,6 +11,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 from alert import notify_fail, probe
 from alert.sender import AlertService, Limiter, Rejected, TelegramSender, render, sanitize, send_alert, serve
+from tests import fakes
 from tests.helpers import TmpDir, quiet_log
 
 # fake, built at runtime so it is obviously not a real credential
@@ -44,10 +45,7 @@ class FakeTelegram:
 
 
 def wait_for(path):
-    for _ in range(100):
-        if os.path.exists(path):
-            return
-        time.sleep(0.02)
+    fakes.wait_for(path, timeout=2.0)
 
 
 class TestSanitize(unittest.TestCase):

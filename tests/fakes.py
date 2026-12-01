@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import socket
+import stat
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -80,11 +81,37 @@ def sse_responder(events: list[bytes], delay=0.01):
     return respond
 
 
+def _unix_listening(path: str) -> bool | None:
+    """True when a socket bound at `path` is listening, False when it is bound but not yet listening, None when
+    /proc/net/unix cannot tell (not Linux, not readable)."""
+    try:
+        with open("/proc/net/unix", encoding="utf-8", errors="replace") as f:
+            next(f)
+            found = False
+            for line in f:
+                parts = line.split(None, 7)
+                if len(parts) == 8 and parts[7].rstrip("\n") == path:
+                    found = True
+                    if int(parts[3], 16) & 0x10000:  # __SO_ACCEPTCON: listen() was called
+                        return True
+            return False if found else None
+    except (OSError, ValueError, StopIteration):
+        return None
+
+
 def wait_for(path, timeout=3.0):
+    """Wait until `path` exists and, when it is a Unix socket, until its server listens on it. A server binds the
+    path (the file appears), sets its mode, then calls listen(); a client that connects in between gets
+    ConnectionRefusedError, so the file alone is not enough (this made test_doctor_chain flaky in CI)."""
     end = time.time() + timeout
     while time.time() < end:
         if os.path.exists(path):
-            return True
+            try:
+                is_sock = stat.S_ISSOCK(os.stat(path).st_mode)
+            except FileNotFoundError:
+                is_sock = False
+            if not is_sock or _unix_listening(os.path.abspath(path)) is not False:
+                return True
         time.sleep(0.01)
     return False
 
