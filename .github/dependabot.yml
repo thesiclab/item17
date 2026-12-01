@@ -1,5 +1,6 @@
 # Dependabot for item17.
-# cryptography and PyJWT in requirements-ci.txt are pinned on purpose to the Ubuntu 24.04 distro
+# cryptography and PyJWT in requirements-ci.txt (and cffi and pycparser, cryptography's build
+# dependencies pinned with it) are pinned on purpose to the Ubuntu 24.04 distro
 # versions the framework is tested against; on a real machine Item 17 uses Ubuntu's own packages,
 # not pip. So Dependabot must not bump those two pins. The newest versions are covered by the
 # informational "Newest Python" CI job.
@@ -12,6 +13,8 @@ updates:
     ignore:
       - dependency-name: "cryptography"
       - dependency-name: "pyjwt"
+      - dependency-name: "cffi"
+      - dependency-name: "pycparser"
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
