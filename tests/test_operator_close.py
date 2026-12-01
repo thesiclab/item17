@@ -30,6 +30,26 @@ def touch(path, text=""):
         f.write(text)
 
 
+def write_policy(path, text):
+    """A guard policy file as root writes it: owner-only (0600) whatever the umask, since the guard rightly refuses a
+    group or world writable policy (issue #13: a stock Ubuntu login's umask 002 made touch() group-writable)."""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    os.fchmod(fd, 0o600)          # an existing file keeps its old mode through O_CREAT
+    with os.fdopen(fd, "w") as f:
+        f.write(text)
+
+
+class Umask002:
+    """Run the class's tests under a stock Ubuntu login's umask (002), so a file written without an explicit mode
+    shows up as group-writable here and not only on someone else's box (issue #13)."""
+
+    def setUp(self):
+        super().setUp()
+        self._umask = os.umask(0o002)
+        self.addCleanup(os.umask, self._umask)
+
+
 def user_dir(root):
     return os.path.join(root, "home/operator/.config/systemd/user")
 
@@ -165,7 +185,7 @@ class NewjobStrict(unittest.TestCase):
             parse(data)
 
 
-class GuardByPath(unittest.TestCase):
+class GuardByPath(Umask002, unittest.TestCase):
     POL = {"mode": "enforce", "allow": [f"/{M}/tmux-spawn-*.scope", f"/user.slice/user-{UID}.slice/session-*.scope"]}
 
     def test_path_match(self):
@@ -202,8 +222,18 @@ class GuardByPath(unittest.TestCase):
     def test_policy_file_accepts_paths(self):
         with TmpDir() as d:
             pol = os.path.join(d, "p.json")
-            touch(pol, json.dumps(self.POL))
+            write_policy(pol, json.dumps(self.POL))
             self.assertEqual(secret_guard.load_policy(pol, require_root=False)["allow"], self.POL["allow"])
+
+    def test_group_writable_policy_still_refused(self):
+        """The test fix for issue #13 changes the tests' files, not the guard: 0620 or 0602 is still refused."""
+        for mode in (0o620, 0o602):
+            with self.subTest(mode=oct(mode)), TmpDir() as d:
+                pol = os.path.join(d, "p.json")
+                write_policy(pol, json.dumps(self.POL))
+                os.chmod(pol, mode)
+                with self.assertRaises(secret_guard.PolicyError):
+                    secret_guard.load_policy(pol, require_root=False)
 
     def test_default_allow_is_the_session(self):
         with mock.patch("install.operator_units.pwd.getpwnam") as gp:
@@ -266,13 +296,13 @@ class OperatorManager(unittest.TestCase):
         self.assertEqual(res, {"old-job.timer": stage8.UNKNOWN})
 
 
-class NightlyOperator(unittest.TestCase):
+class NightlyOperator(Umask002, unittest.TestCase):
     def test_guard_strict(self):
         with TmpDir() as d:
             closed, pol = os.path.join(d, "closed"), os.path.join(d, "pol.json")
             allow = GuardByPath.POL["allow"]
             touch(closed)
-            touch(pol, json.dumps({"mode": "enforce", "allow": allow}))
+            write_policy(pol, json.dumps({"mode": "enforce", "allow": allow}))
             real = secret_guard.load_policy
             with mock.patch.object(secret_guard, "load_policy", lambda p: real(p, require_root=False)), \
                     mock.patch.object(stage8, "default_allow", lambda: list(allow)):
@@ -315,7 +345,7 @@ class NightlyOperator(unittest.TestCase):
     def test_run_counts(self):
         sent = []
         base = dict(check=lambda: {"ok": [], "mismatch": [], "not_visible": []}, session_write=lambda: ([], 1, 0),
-                    scan=lambda: {"blockers": []}, guard=lambda: [], exports=lambda: [])
+                    scan=lambda: {"blockers": []}, guard=lambda: [], exports=lambda: [], reads=lambda: {"findings": []})
         with mock.patch("builtins.print"):
             # refusals alone are a number, not an alert
             self.assertEqual(nightly_check.run(send=sent.append, operator=lambda: [], refusals=lambda: 3, **base), 0)

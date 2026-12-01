@@ -1,0 +1,41 @@
+{
+ "comment": "Example site config for the aws-ebs adapter (docs/aws-ebs.md). Every value here is a placeholder: the account is the AWS documentation account, the address is from TEST-NET-3. A real site keeps its file root-owned at /etc/<prefix>/aws-ebs/config.json.",
+ "caller_uids": [1000],
+ "region": "us-east-1",
+ "account_id": "123456789012",
+ "identity": {
+  "signing_helper": "/usr/local/bin/aws_signing_helper",
+  "certificate": "/etc/i17/aws-ebs/identity.pem",
+  "private_key_credential": "aws-ra-key",
+  "tpm_key": true,
+  "trust_anchor_arn": "arn:aws:rolesanywhere:us-east-1:123456789012:trust-anchor/00000000-0000-4000-8000-000000000001",
+  "profile_arn": "arn:aws:rolesanywhere:us-east-1:123456789012:profile/00000000-0000-4000-8000-000000000002",
+  "role_arn": "arn:aws:iam::123456789012:role/example-ebs-ops",
+  "session_seconds": 3600
+ },
+ "volumes": [
+  {
+   "name": "data",
+   "volume_id": "vol-0123456789abcdef0",
+   "max_gib": 1024,
+   "min_gap_s": 21600,
+   "window_lead_s": 900,
+   "windows": [
+    {"daily_utc": "02:00-03:00", "why": "nightly backup copy"},
+    {"from": "2030-01-01T12:00:00Z", "to": "2030-01-01T16:00:00Z", "why": "planned software upgrade"}
+   ],
+   "snapshot": {"tags": {"Purpose": "before-resize", "Change": "CHG-1"}, "required_within_s": 86400, "min_gap_s": 3600},
+   "host": "db"
+  }
+ ],
+ "hosts": [
+  {
+   "name": "db",
+   "user": "ebs-ops",
+   "address": "203.0.113.10",
+   "port": 22,
+   "key_credential": "host-ops-key",
+   "known_hosts": "/etc/i17/aws-ebs/known_hosts"
+  }
+ ]
+}

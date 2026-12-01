@@ -67,24 +67,35 @@ listening() {
 # owner_ok PORT USER UNIT...: every listener on PORT belongs to USER's uid AND to one of the UNITs'
 # cgroups (ss -e prints uid: only when non-zero, so a missing uid means root). A job squatting the port
 # while the real service is down (review re-review) fails here. Returns 2 when nothing listens.
+# A UNIT that starts with / is a whole cgroup path and must match exactly, and then the port must have exactly one
+# listener (the telegram shim's socket unit, issue #11: /system.slice/<prefix>-adapt.socket and nowhere else).
 owner_ok() {
 	local port="$1" user="$2"; shift 2
-	local want lines line uid cg u okunit
+	local want lines line uid cg u okunit exact=0 n=0
 	want="$(id -u "$user" 2>/dev/null)" || { say "FAIL: user $user unknown"; return 1; }
 	lines="$(ss -Hltne "sport = :$port" 2>/dev/null)" || true
 	[[ -n "$lines" ]] || return 2
+	for u in "$@"; do [[ "$u" == /* ]] && exact=1; done
 	while IFS= read -r line; do
 		[[ -n "$line" ]] || continue
+		n=$((n + 1))
 		uid="$(grep -o 'uid:[0-9]*' <<<"$line" | head -1 | cut -d: -f2)"
 		uid="${uid:-0}"
 		cg="$(grep -o 'cgroup:[^ ]*' <<<"$line" | head -1 | cut -d: -f2-)"
 		okunit=0
-		for u in "$@"; do [[ "$cg" == */"$u" ]] && okunit=1; done
+		for u in "$@"; do
+			if [[ "$u" == /* ]]; then [[ "$cg" == "$u" ]] && okunit=1
+			else [[ "$cg" == */"$u" ]] && okunit=1; fi
+		done
 		if [[ "$uid" != "$want" || "$okunit" != 1 ]]; then
 			say "FAIL: port $port is held by uid $uid cgroup ${cg:-?}, not $user ($want) in $*"
 			return 1
 		fi
 	done <<<"$lines"
+	if [[ "$exact" == 1 && "$n" != 1 ]]; then
+		say "FAIL: port $port has $n listeners; exactly one ($*) may hold it"
+		return 1
+	fi
 	return 0
 }
 

@@ -120,8 +120,9 @@ FW_COPY_SH = r"""	(cd "$SRC" && printf '%s\0' "${FW_FILES[@]}" | tar --null --no
 # stopped half way) and keeps a copy of every file it replaces; at the end its lines join the cumulative record that
 # uninstall reads. Run record lines: "first" (this run was the first install), "new <path>" (a file or link it
 # created), "old <path>" (one it replaced; the copy is under <state>/install-core-<TS>.before), "tree <path>/" (a
-# folder tree it created whole), "dir <path>/" (a folder it created), "user <name>" (an account it created).
-# Cumulative lines: "file <path>", "tree <path>/", "dir <path>/", "user <name>".
+# folder tree it created whole), "dir <path>/" (a folder it created), "user <name>" (an account it created),
+# "group <name>" (one of the operator's groups it created: pub-<operator>, q-<operator>).
+# Cumulative lines: "file <path>", "tree <path>/", "dir <path>/", "user <name>", "group <name>".
 RECORD_SH = r"""recorded_ok() { # a recorded file must be one of the framework's own paths (a damaged record never reaches others)
 	case "$1" in
 	*/../* | */.. | /usr/local/lib/"$PREFIX"-fw-install | /usr/local/lib/"$PREFIX"-fw-install/*) return 1 ;;
@@ -139,6 +140,7 @@ tree_ok() { # a tree removed whole: a framework version folder or a pinned Claud
 dir_ok() { # a folder install-core created; removed only when empty
 	case "$1" in
 	/srv/ | /srv/pub/ | /srv/queue/ | /srv/pub/?*/ | /srv/queue/?*/) [[ "$1" != */../* ]] ;;
+	"$ETC"/ | /etc/sysusers.d/ | /etc/tmpfiles.d/) return 0 ;;   # recorded as created by this run, removed only empty
 	*) recorded_ok "${1%/}" ;;
 	esac
 }
@@ -153,6 +155,28 @@ remove_dirs() { # remove_dirs <record> <kind>: the recorded folders of that kind
 	done < <(awk -v k="$2" '$1 == k {print substr($0, length(k) + 2)}' "$1" | sort -r)
 }
 recorded_users() { awk '$1 == "user" {print $2}' "$1"; }
+group_line() { # group_line <name>: its /etc/group line; under SIMULATE=1 from $ROOT/etc/group, otherwise getent
+	if [[ "$SIMULATE" == 1 ]]; then grep "^$1:" "$ROOT/etc/group" 2>/dev/null; else getent group "$1"; fi
+}
+group_exists() { group_line "$1" >/dev/null; }
+REMOVED_GROUPS=()
+remove_groups() { # remove_groups <record>: the operator's groups the record says install-core created, once their
+	# folder is gone and nobody but the operator is a member (another member may share files through it)
+	local g d members
+	REMOVED_GROUPS=()
+	while IFS= read -r g; do
+		case "$g" in
+		"pub-$OPERATOR") d="/srv/pub/$OPERATOR" ;;
+		"q-$OPERATOR") d="/srv/queue/$OPERATOR" ;;
+		*) echo "    skipped group $g (not one of the operator's groups)"; continue ;;
+		esac
+		if [[ -e "$ROOT$d" ]]; then echo "    left group $g ($d is still there)"; continue; fi
+		members="$(group_line "$g" | cut -d: -f4 || true)"
+		if [[ -n "$members" && "$members" != "$OPERATOR" ]]; then echo "    left group $g (members: $members)"; continue; fi
+		root_cmd groupdel "$g" 2>/dev/null || true
+		REMOVED_GROUPS+=("$g")
+	done < <(awk '$1 == "group" {print $2}' "$1" | sort -u)
+}
 """
 
 APPLY_RECORD_SH = r"""RECORD="$STATE/install-core.files"
@@ -185,7 +209,7 @@ before_write() { # before_write <path>: record that this run creates <path>, or 
 publish_record() { # this run's lines join the cumulative record that uninstall reads
 	{
 		if [[ -f "$RECORD" ]]; then cat "$RECORD"; fi
-		awk '{k = $1; p = substr($0, length(k) + 2)} k == "new" || k == "old" {print "file " p} k == "tree" || k == "dir" || k == "user" {print k " " p}' "$RUNREC"
+		awk '{k = $1; p = substr($0, length(k) + 2)} k == "new" || k == "old" {print "file " p} k == "tree" || k == "dir" || k == "user" || k == "group" {print k " " p}' "$RUNREC"
 	} | sort -u >"$RECORD.tmp"
 	mv "$RECORD.tmp" "$RECORD"
 	chmod 0600 "$RECORD"
@@ -307,6 +331,8 @@ def build_install_core(s: "config.Site", fw_src: str, site_toml: str, agw_bin: s
     b.var("AGW_DIR", f"/usr/local/lib/{p}-agw")
     b.var("SENDER", sender)
     b.var("OPERATOR", s.operator)
+    # install-core's tmpfiles make the operator's queue folder unless a class took it over (render.core_snippets)
+    b.var("OPERATOR_QUEUE_LINE", "" if s.operator in s.v("classes", "queue_names").values() else "1")
     b.var("PROBE_CLASS", probe_cls)
     b.var("PROBE_USER", f"job-{probe_cls}")
     b.var("PROBE_UID", s.uid_min + 1)
@@ -424,6 +450,8 @@ info "a. service users"
 for f in "${SYSUSERS[@]}"; do install_payload "$f"; done
 # only the accounts this run creates are its to remove (an existing system user is kept, and kept by the undo too)
 for u in "${SERVICE_USERS[@]}"; do getent passwd "$u" >/dev/null || rec "user $u"; done
+# the operator's groups (sysusers "g" lines): the undo removes the ones this run created (issue #19)
+for g in "pub-$OPERATOR" "q-$OPERATOR"; do group_exists "$g" || rec "group $g"; done
 root_cmd systemd-sysusers "${SYSUSERS[@]}"
 
 info "b. /srv layout"
@@ -438,6 +466,9 @@ if ! chmod 2750 "$ROOT/srv/pub/$OPERATOR"; then
 	echo "$ROOT/srv/pub/$OPERATOR 2750" >>"$ROOT/.sim-setgid-not-set"
 fi
 for f in "${TMPFILES[@]}"; do install_payload "$f"; done
+# the operator's queue folder comes from tmpfiles: recorded before it is made, like a folder this run made (#19);
+# the undo removes it only when empty, and uninstall --purge never empties it (its requests are the operator's)
+if [[ -n "$OPERATOR_QUEUE_LINE" && ! -e "$ROOT/srv/queue/$OPERATOR" ]]; then rec "dir /srv/queue/$OPERATOR/"; fi
 if [[ "${#TMPFILES[@]}" -gt 0 ]]; then root_cmd systemd-tmpfiles --create "${TMPFILES[@]}"; fi
 
 info "c. framework $FW_VERSION -> $FW_DIR"
@@ -475,7 +506,8 @@ ln -sfn "$AGW_VERSION" "$ROOT$AGW_DIR/current"
 chown -h root:root "$ROOT$AGW_DIR/$AGW_VERSION/agentgateway" "$ROOT$AGW_DIR/current"
 
 info "e. config"
-for d in "$ETC/jobs" "$ETC/agentgateway" "$ETC/nft"; do mkdirs_rec "$d"; done
+# <etc>/gate too (the class policies): made and recorded here, so undo and uninstall remove it once empty (#19)
+for d in "$ETC/jobs" "$ETC/gate" "$ETC/agentgateway" "$ETC/nft"; do mkdirs_rec "$d"; done
 chmod 0755 "$ROOT$ETC" "$ROOT$ETC/jobs" "$ROOT$ETC/agentgateway" "$ROOT$ETC/nft"
 while read -r _sum path; do
 	case "$path" in
@@ -639,7 +671,8 @@ if ((FIRST == 1)); then
 	echo "Will: this run was the first install. Stop and disable ${UNITS[*]} and the chain probe; remove what"
 	echo "      it created (listed in $RUNREC; never a glob); put back what it replaced; restore the flat framework"
 	echo "      folder if it turned it into a link; delete nft table inet ${PREFIX}_agw; userdel the accounts it"
-	echo "      created: ${MADE_USERS[*]:-none}. Left for item17 uninstall --purge: /var/lib/$PREFIX-mint, $ETC/jobs."
+	echo "      created: ${MADE_USERS[*]:-none}; groupdel the operator's groups it created ($(awk '$1 == "group" {printf "%s%s", sep, $2; sep = " "}' "$RUNREC")) once"
+	echo "      their folders are gone. Left for item17 uninstall --purge: /var/lib/$PREFIX-mint, $ETC/jobs."
 else
 	echo "Will: undo only the install-core run of $TS (a re-run): put back the $(grep -c '^old ' "$RUNREC") file(s) it"
 	echo "      replaced, remove the $(grep -c -e '^new ' -e '^tree ' "$RUNREC") path(s) it created, userdel the accounts it"
@@ -690,6 +723,12 @@ fi
 for u in "${MADE_USERS[@]}"; do
 	if user_ok "$u"; then root_cmd userdel "$u" 2>/dev/null || true; else echo "    skipped account $u (not a framework account)"; fi
 done
+remove_groups "$RUNREC"
+if ((FIRST == 0)) && [[ -f "$RECORD" && "${#REMOVED_GROUPS[@]}" -gt 0 ]]; then
+	# a group this re-run removed leaves the cumulative record; one it left stays recorded for uninstall
+	grep -vxF -f <(printf 'group %s\n' "${REMOVED_GROUPS[@]}") "$RECORD" >"$RECORD.tmp" || true
+	mv "$RECORD.tmp" "$RECORD"
+fi
 rm -rf "$BEFORE"
 rm -f "$RUNREC"
 echo "Undone. Left for a hand check (or item17 uninstall --purge): /var/lib/$PREFIX-mint"
@@ -715,7 +754,7 @@ def build_uninstall(s: "config.Site", purge: bool = False) -> Bundle:
     # there, and folders a class of this site's uid block left, are purged (PURGE_SRV, found by the checks)
     b.array("PURGE_PATHS", [f"/var/lib/{p}-mint", etc, f"/etc/credstore.encrypted/{p}-agw",
                             f"/etc/credstore.encrypted/{p}-alert-bot", f"{s.fw_lib}.d", state_dir(s)])
-    b.array("PURGE_GROUPS", [f"pub-{s.operator}", f"q-{s.operator}"])
+    b.var("OPERATOR", s.operator)
     b.checks = r"""RECORD="$STATE/install-core.files"
 check "install record present ($RECORD)" test -s "$RECORD"
 JOBS=()
@@ -730,7 +769,10 @@ if [[ "$PURGE" == 1 ]]; then
 	# the per-operator folders install-core created, then folders a removed class of this site left (owned by a uid of
 	# the job block). Anything else under /srv/pub and /srv/queue belongs to someone else and stays.
 	while IFS= read -r d; do
-		case "$d" in /srv/pub/?*/ | /srv/queue/?*/) [[ -d "$ROOT$d" ]] && PURGE_SRV+=("${d%/}") ;; esac
+		case "$d" in
+		"/srv/queue/$OPERATOR/") ;;   # the operator's own queue: its requests are the operator's (removed only empty)
+		/srv/pub/?*/ | /srv/queue/?*/) [[ -d "$ROOT$d" ]] && PURGE_SRV+=("${d%/}") ;;
+		esac
 	done < <(awk '$1 == "dir" {print substr($0, 5)}' "$RECORD" 2>/dev/null)
 	for d in "$ROOT"/srv/pub/* "$ROOT"/srv/queue/*; do
 		[[ -d "$d" && ! -L "$d" ]] || continue
@@ -745,11 +787,12 @@ fi
     b.plan = [
         "stop and disable ${UNITS[*]} and the chain probe",
         "remove exactly the $(wc -l <\"$RECORD\") paths listed in $RECORD (never a glob)",
-        "delete nft table inet ${PREFIX}_agw; userdel the accounts install-core created: ${MADE_USERS[*]:-none}",
+        "delete nft table inet ${PREFIX}_agw; userdel the accounts install-core created: ${MADE_USERS[*]:-none};",
+        "groupdel the operator's groups it created, once their folders are gone and only the operator is a member",
     ]
     if purge:
         b.plan += [
-            "PURGE also (state, not restorable): ${PURGE_PATHS[*]}; groupdel ${PURGE_GROUPS[*]}",
+            "PURGE also (state, not restorable): ${PURGE_PATHS[*]}",
             "PURGE under /srv: ${PURGE_SRV[*]:-nothing}; /srv/pub and /srv/queue themselves only if install-core made",
             "     them and they are then empty (anything else there is left alone)",
             "NOTE /var/lib/systemd/credential.secret (the host key systemd-creds seals with) is NOT removed: other",
@@ -765,7 +808,7 @@ while IFS=' ' read -r kind path; do
 	case "$kind" in
 	file) if [[ "$path" == /* ]] && recorded_ok "$path"; then rm -f -- "$ROOT$path"; n=$((n + 1)); else echo "    skipped $path (outside the framework's own paths)"; fi ;;
 	tree) if tree_ok "$path"; then rm -rf -- "$ROOT$path"; n=$((n + 1)); else echo "    skipped $path (not a version folder)"; fi ;;
-	dir | user) ;;
+	dir | user | group) ;;
 	*) echo "    skipped record line: $kind $path" ;;
 	esac
 done <"$RECORD"
@@ -777,16 +820,15 @@ if [[ "$PURGE" == 1 ]]; then
 fi
 # folders install-core created, deepest first, each only if it is empty now
 remove_dirs "$RECORD_COPY" dir
-rm -f "$RECORD_COPY"
 root_cmd systemctl daemon-reload
 root_cmd nft delete table inet "${PREFIX}_agw" 2>/dev/null || true
 for u in "${MADE_USERS[@]}"; do
 	if user_ok "$u"; then root_cmd userdel "$u" 2>/dev/null || true; else echo "    skipped account $u (not a framework account)"; fi
 done
+# the operator's groups install-core recorded as created, once their folders are gone (#19)
+remove_groups "$RECORD_COPY"
+rm -f "$RECORD_COPY"
 rm -f "$RECORD"
-if [[ "$PURGE" == 1 ]]; then
-	for g in "${PURGE_GROUPS[@]}"; do root_cmd groupdel "$g" 2>/dev/null || true; done
-fi
 """
     b.verify = r"""v "$FW_LINK gone" test ! -e "$ROOT$FW_LINK"
 for unit in "${UNITS[@]}"; do v "$unit file gone" test ! -e "$ROOT/etc/systemd/system/$unit"; done

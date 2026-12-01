@@ -40,3 +40,7 @@ max_connections = 4
 
 [credentials]
 raw = ["claude-token"]
+
+# the default hardening this class drops, each with its reason (newjob --check lists them)
+[sandbox.hardening_opt_out]
+MemoryDenyWriteExecute = "Claude Code (a Bun/JavaScriptCore binary) maps writable+executable memory at startup for its JIT; MemoryDenyWriteExecute would kill it"

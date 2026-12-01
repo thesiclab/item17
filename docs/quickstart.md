@@ -11,7 +11,29 @@ care about.
 ## 0. What you need
 
 A Linux box that meets the requirements in the [README](../README.md#requirements), a user with sudo, `git`, and
-Python 3.11+ with `cryptography` and `PyJWT` (`sudo apt install python3-cryptography python3-jwt`).
+Python 3.11+ with `cryptography` and `PyJWT`, plus the TPM2 libraries `systemd-creds` loads to seal with the TPM (the
+stock Ubuntu 24.04 server image does not ship them; without them every credential is sealed with the host key only):
+
+```sh
+sudo apt install python3-cryptography python3-jwt \
+    libtss2-esys-3.0.2-0t64 libtss2-rc0t64 libtss2-mu-4.0.1-0t64 libtss2-tcti-device0t64
+systemd-creds has-tpm2               # on a box with a TPM: "yes", every line "+"
+```
+
+`item17 preflight` (step 3) names any TPM2 part that is still missing.
+
+Turn off apport, Ubuntu's crash collector. It pipes every core dump to itself, and the kernel ignores a job's
+`LimitCORE=0` for a pipe, so a crashing job's memory (its tokens) would reach it. Stopping it sets
+`kernel.core_pattern` back to the file pattern `core`, which `LimitCORE=0` stops:
+
+```sh
+sudo systemctl disable --now apport.service    # where apport is installed (stock Ubuntu)
+cat /proc/sys/kernel/core_pattern     # core or |/bin/false; preflight FAILs on a pipe to apport or a like collector
+```
+
+If it still shows a pipe, a sysctl file or another service sets it (`grep -rs core_pattern /etc/sysctl.d
+/run/sysctl.d /usr/local/lib/sysctl.d /usr/lib/sysctl.d /etc/sysctl.conf`). systemd-coredump is fine too when `%c`
+is its sixth argument (its core limit).
 
 ## 1. Get the code and agentgateway
 
@@ -92,8 +114,14 @@ sudo tools/item17 install-class jobs/hello.toml --site ./site.toml --run
 Validate, user, units, gate policy, agentgateway config (restart and the negative test), one TEST run, then the
 timer. The TEST run starts the class's `helpers.test` unit (or its main unit, when it has no TEST helper) once and
 waits; nothing is enabled unless it exits 0. A long-running `[service]` class without a TEST helper has no TEST run:
-its unit is enabled and the verify checks it is active. One command per class.
-If a class needs a credential (a raw one in `[credentials]`, or a gateway one for a route), seal it first:
+its unit is enabled and the verify checks it is active.
+
+So a class takes these steps today: copy its script in (step 5), write its manifest (step 5), seal any credential
+(below), then run `install-class`. One manifest and one command per job is planned, not built (see
+[limits.md, "Not built yet"](limits.md#10-not-built-yet)).
+
+If a class needs a credential (a raw one in `[credentials]`, or a gateway one for a route), seal it before
+`install-class`:
 
 ```sh
 sudo tools/item17 seal <name> --for gateway --site ./site.toml --run   # or --for class:hello; the value from stdin
@@ -120,8 +148,10 @@ sudo tools/item17 uninstall --site ./site.toml --run   # removes exactly the fil
 ```
 
 The undo of an install-core run reverses that run only: a re-run's undo puts back the files it replaced and keeps
-the framework. Accounts and folders that existed before install-core are never removed, and `uninstall --purge`
-leaves anything under `/srv/pub` and `/srv/queue` that install-core or a class of this site did not make.
+the framework. The first install's undo also removes the operator's groups and queue folder it made (a group once its
+folder is empty and gone). Accounts and folders that existed before install-core are never removed, and
+`uninstall --purge` leaves anything under `/srv/pub` and `/srv/queue` that install-core or a class of this site did
+not make.
 
 ## Later
 

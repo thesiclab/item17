@@ -37,8 +37,9 @@ NUMERIC_TABLE = table(gate_owner=992, agw_owner=990)
 
 AGW_LINE = "LISTEN 0 1024 127.0.0.1:15100 0.0.0.0:* uid:990 ino:1 sk:1 cgroup:/system.slice/tbx-agw.service <->"
 SHIM_LINES = {
-    # held by systemd for tbx-adapt.service (tbx-adapt.socket): root's socket, in init.scope
-    15110: "LISTEN 0 4096 127.0.0.1:15110 0.0.0.0:* ino:2 sk:2 cgroup:/init.scope <->",
+    # held by systemd for tbx-adapt.service (tbx-adapt.socket): root's socket, in the socket unit's own cgroup (what
+    # systemd 255 on Ubuntu 24.04 really shows; issue #11)
+    15110: "LISTEN 0 4096 127.0.0.1:15110 0.0.0.0:* ino:2 sk:2 cgroup:/system.slice/tbx-adapt.socket <->",
     15130: "LISTEN 0 5 127.0.0.1:15130 0.0.0.0:* uid:991 ino:3 sk:3 cgroup:/system.slice/tbx-fetch.service <->",
     15120: "LISTEN 0 5 127.0.0.1:15120 0.0.0.0:* uid:993 ino:4 sk:4 cgroup:/system.slice/tbx-login.service <->",
 }
@@ -234,7 +235,41 @@ class TestNegtest(unittest.TestCase):
             self.assertIn(STOP, calls)
         with TmpDir() as d:
             r, _ = run(d, "periodic")
-            self.assertIn("ok: 15110 owned by root (init.scope)", r.stdout)
+            self.assertIn("ok: 15110 owned by root (/system.slice/tbx-adapt.socket)", r.stdout)
+
+    def test_telegram_shim_port_only_the_frameworks_socket_unit(self):
+        """Issue #11: root's listener in tbx-adapt.socket passes; root in init.scope, in another socket unit, in a
+        look-alike unit name, or a non-root uid in tbx-adapt.socket's cgroup all fail and stop the gateway."""
+        bad = [
+            "LISTEN 0 4096 127.0.0.1:15110 0.0.0.0:* ino:2 sk:2 cgroup:/init.scope <->",
+            "LISTEN 0 4096 127.0.0.1:15110 0.0.0.0:* ino:2 sk:2 cgroup:/system.slice/other.socket <->",
+            "LISTEN 0 4096 127.0.0.1:15110 0.0.0.0:* ino:2 sk:2 cgroup:/system.slice/xtbx-adapt.socket <->",
+            "LISTEN 0 4096 127.0.0.1:15110 0.0.0.0:* ino:2 sk:2 cgroup:/system.slice/tbx-adapt.socket.d <->",
+            "LISTEN 0 4096 127.0.0.1:15110 0.0.0.0:* uid:991 ino:2 sk:2 cgroup:/system.slice/tbx-adapt.socket <->",
+            "LISTEN 0 4096 127.0.0.1:15110 0.0.0.0:* ino:2 sk:2 <->",
+            # the right unit name under another parent: root's user manager, a delegated subtree
+            "LISTEN 0 4096 127.0.0.1:15110 0.0.0.0:* ino:2 sk:2 cgroup:/user.slice/user-0.slice/user@0.service/"
+            "app.slice/tbx-adapt.socket <->",
+            "LISTEN 0 4096 127.0.0.1:15110 0.0.0.0:* ino:2 sk:2 cgroup:/system.slice/x.service/tbx-adapt.socket <->",
+        ]
+        for line in bad:
+            with self.subTest(line=line), TmpDir() as d:
+                r, calls = run(d, "periodic", listeners={15110: line})
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn("FAIL: port 15110 is held by", r.stdout)
+                self.assertIn(STOP, calls)
+        # a second listener beside the right one fails: a squatter on another address, and even a second listener
+        # with the right owner and cgroup (a drop-in adding a ListenStream); exactly one may hold the port
+        for second in (bad[0].replace("127.0.0.1", "127.0.0.2"), SHIM_LINES[15110].replace("127.0.0.1", "127.0.0.2")):
+            with self.subTest(second=second), TmpDir() as d:
+                r, calls = run(d, "periodic", listeners={15110: SHIM_LINES[15110] + "\n" + second})
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn("FAIL: port 15110", r.stdout)
+                self.assertIn(STOP, calls)
+        with TmpDir() as d:
+            r, calls = run(d, "post", listeners={15110: SHIM_LINES[15110]})
+            self.assertEqual(r.returncode, 0, r.stdout)
+            self.assertNotIn("FAIL", r.stdout)
 
     def test_post_fails_without_stopping(self):
         with TmpDir() as d:

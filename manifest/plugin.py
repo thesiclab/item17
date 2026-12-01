@@ -9,6 +9,9 @@ listed in EXTENSIONS of the site package's generators entry point (common/regist
                     data, cls, uid, command, helpers, sandbox, private_network, where and parts (which capabilities
                     the manifest asks for). Refuse with manifest.schema.ManifestError.
   class_kind        True when a class it parses is a kind of its own (no queue trigger, like a [service] class)
+  own_unit          True when service() writes the whole unit of a class it parses with its own short hardening list
+                    and no mount namespace (an always-on display): the core's NoExecPaths, LimitCORE and entry-point
+                    rules do not apply to it, and the read sweep models it with the host's view (manifest.schema.own_unit)
   home_dir(m)       the class's HOME, or None for the default
   groups(m)         more supplementary groups of the class's units
   sysusers_lines(m) more lines for the class's sysusers file (before the membership lines)
@@ -32,6 +35,7 @@ class Plugin:
     manifest_keys: tuple[str, ...] = ()
     sandbox_keys: tuple[str, ...] = ()
     class_kind = False
+    own_unit = False
 
     def parse(self, ctx: dict):
         return None

@@ -4,6 +4,8 @@ hides a deny-list hit. Probe values are built at run time, so this file itself s
 from __future__ import annotations
 
 import os
+import re
+import shlex
 import sys
 import tempfile
 import unittest
@@ -81,6 +83,58 @@ class TestAllow(unittest.TestCase):
         self.assertTrue(sc.allowed(allow, "t.txt", 2, "denyprobe", "deny:people"))
         self.assertFalse(sc.allowed([("t.txt", "*", "*")], "t.txt", 2, "denyprobe", "deny:people"))
 
+
+
+class TestDocumentedCommands(unittest.TestCase):
+    """Issue #14: the README told the reader to run `tools/scrub-check` with no tree, which the tool refuses. Every
+    scrub-check command shown in a Markdown file of the repository must be one the tool accepts: it scans, exiting 0
+    (clean) or 1 (hits), and never stops on a usage or input error."""
+
+    REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    CMD = re.compile(r"`((?:\./)?tools/scrub-check(?:\s[^`]*)?)`|^[ \t]*((?:\./)?tools/scrub-check(?:[ \t][^\n]*)?)$", re.M)
+
+    def commands(self):
+        out = []
+        for d, dirs, files in os.walk(self.REPO):
+            dirs[:] = sorted(x for x in dirs if x not in sc.SKIP_DIRS and not x.startswith("."))
+            for name in sorted(files):
+                if not name.endswith(".md"):
+                    continue
+                path = os.path.join(d, name)
+                with open(path, encoding="utf-8") as f:
+                    text = f.read()
+                for m in self.CMD.finditer(text):
+                    cmd = (m.group(1) or m.group(2)).split("#", 1)[0].strip()
+                    out.append((os.path.relpath(path, self.REPO), shlex.split(cmd)[1:]))
+        return out
+
+    def test_pattern_finds_bare_and_dotted_and_not_lookalikes(self):
+        found = [(m.group(1) or m.group(2)) for m in self.CMD.finditer(
+            "run `tools/scrub-check` or `./tools/scrub-check .` but not `tools/scrub-checker .`\n"
+            "    tools/scrub-check --text x\n")]
+        self.assertEqual(found, ["tools/scrub-check", "./tools/scrub-check .", "tools/scrub-check --text x"])
+
+    def test_documented_commands_parse(self):
+        cmds = self.commands()
+        self.assertTrue(any(rel == "README.md" for rel, _a in cmds), "the README shows no scrub-check command")
+        for rel, args in cmds:
+            with self.subTest(doc=rel, args=args):
+                cwd = os.getcwd()
+                os.chdir(self.REPO)
+                code = None
+                try:
+                    with open(os.devnull, "w") as null:
+                        old_out, old_err = sys.stdout, sys.stderr
+                        sys.stdout = sys.stderr = null
+                        try:
+                            code = sc.main(list(args))
+                        except SystemExit as e:
+                            code = e.code
+                        finally:
+                            sys.stdout, sys.stderr = old_out, old_err
+                finally:
+                    os.chdir(cwd)
+                self.assertIn(code, (0, 1), f"{rel}: `tools/scrub-check {' '.join(args)}` stops with {code!r}")
 
 if __name__ == "__main__":
     unittest.main()
