@@ -1439,6 +1439,20 @@ class Migrate(Base):
         self.assertIn("No cutover", r.stdout)
         self.assertNotIn("disable --now hello.timer", r.stdout)
 
+    def test_a_failed_class_install_prints_migrates_own_message(self):
+        """#24: under pipefail the class script's failure must reach migrate's own message and undo, not end the run."""
+        m, rec = self.prepare()
+        os.makedirs(self.p("/etc"), exist_ok=True)
+        with open(self.p("/etc/passwd"), "a") as f:     # the class's checks refuse: its user exists already
+            f.write("job-hello:x:31999:31999::/nonexistent:/usr/sbin/nologin\n")
+        r = self.sim("migrate", "hello", "--manifest", m, "--record", rec, env=dict(self.env, SIM_HHMM="12:00"),
+                     ok=False)
+        self.assertIn("user job-hello exists", r.stdout)
+        # the message itself names migrate's own undo (not the class's, which leaves the old timers alone)
+        self.assertRegex(r.stdout + r.stderr, r"the class install failed; the old job is untouched \(undo: sudo bash "
+                                              r"\S*/undo-migrate-hello-20261128T120000\.sh\)")
+        self.assertNotIn("disable --now hello.timer", r.stdout)
+
     def test_refused_window(self):
         m, rec = self.prepare()
         r = self.sim("migrate", "hello", "--manifest", m, "--record", rec, env=dict(self.env, SIM_HHMM="06:00"),

@@ -30,6 +30,7 @@ First public release.
   gone and only the operator is a member (purge no longer removes them by name, and never empties the operator's
   queue), and the folders it recorded, `<etc>` and `/etc/sysusers.d` included; install-class and seal undos remove
   the folders their runs created, when empty (issue #19).
+- A failed class install inside `item17 migrate` prints migrate's own message and undo (issue #24).
 - mint, bridge, gate and the agentgateway generator: per-run tokens from systemd `LoadCredential=` on a Unix
   socket, a private network per job, fixed verbs per route, credentials attached outside the job.
 - Core routes: `telegram`, `anthropic`, `fetch`, `mcp` (servers from site.toml).
