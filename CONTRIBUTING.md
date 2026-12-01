@@ -4,6 +4,11 @@ Thanks for looking. The organisation's contribution rules apply: changes come as
 and a maintainer reviews and merges every pull request. AI-assisted contributions are fine if you stand behind them.
 Contributions are accepted under this repository's license (Apache-2.0).
 
+Every change starts as an issue: a feature, an upgrade, a fix or a docs change. Open it with one of the issue forms,
+a maintainer labels it (`type: ...`, `status: planned`, an `area: ...`), and the pull request that makes the change
+says `Closes #N`. The organisation's [CONTRIBUTING.md](https://github.com/thesiclab/.github/blob/main/CONTRIBUTING.md)
+has the label list and the full flow.
+
 For this repository in particular:
 
 - A change to the mint, the gate, the nft rules, the unit hardening or the secret guard needs a test that fails

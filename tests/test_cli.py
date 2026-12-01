@@ -394,6 +394,19 @@ class InstallCore(Base):
         for path in ("/etc/i17/", "/etc/sysusers.d/"):
             self.assertNotIn(f"skipped {path} (not a folder", r.stdout)
 
+    def test_install_core_records_only_the_groups_it_creates(self):
+        """#32: the apply can call group_exists (no "command not found"), so groups that existed are not recorded."""
+        os.makedirs(self.p("/etc"), exist_ok=True)
+        with open(self.p("/etc/group"), "a") as f:
+            f.write("pub-operator:x:990:operator\nq-operator:x:991:operator\n")
+        r = self.install_core()
+        self.assertNotIn("command not found", r.stdout + r.stderr)
+        rec = self.p("/usr/local/lib/i17-fw-install")
+        run_rec = [os.path.join(rec, n) for n in os.listdir(rec) if n.startswith("install-core-") and n.endswith(".files")]
+        text = read(run_rec[0])
+        self.assertNotIn("group pub-operator\n", text)
+        self.assertNotIn("group q-operator\n", text)
+
     def test_undo_keeps_a_group_while_its_folder_stays(self):
         """Issue #19: a queue folder with files in it stays, and so does its group."""
         self.install_core()
@@ -729,6 +742,14 @@ class Classes(Base):
         self.assertTrue(os.path.isdir(self.p("/etc/unrelated")))
         self.assertFalse(os.path.exists(nd))                        # used once
 
+    def test_remove_class_then_uninstall_leaves_no_gate_folder(self):
+        """Review of #19: the common teardown (remove-class, then uninstall) leaves no empty <etc>/gate."""
+        self.install_core()
+        self.sim("install-class", self.manifest())
+        self.sim("remove-class", "hello", env=dict(self.env, SIM_NOW="20261128T123000"))
+        self.sim("uninstall", env=dict(self.env, SIM_NOW="20261128T124000"))
+        self.assertFalse(os.path.exists(self.p("/etc/i17/gate")))
+
     def test_a_site_edit_after_install_core_is_refused_in_the_checks(self):
         """#21: the checks read the manifests against the INSTALLED site.toml, which the apply uses. A raw credential
         added to ./site.toml after install-core is refused before any change, with the way out named."""
@@ -776,14 +797,6 @@ class Classes(Base):
         self.assertIn("FAIL the installed site config /etc/i17/site.toml differs from " + edited, r.stdout)
         self.assertNotIn("2/5 plan", r.stdout)
         self.assertFalse([n for n in os.listdir(self.p("/usr/local/lib/i17-fw-install")) if "migrate" in n])
-
-    def test_remove_class_then_uninstall_leaves_no_gate_folder(self):
-        """Review of #19: the common teardown (remove-class, then uninstall) leaves no empty <etc>/gate."""
-        self.install_core()
-        self.sim("install-class", self.manifest())
-        self.sim("remove-class", "hello", env=dict(self.env, SIM_NOW="20261128T123000"))
-        self.sim("uninstall", env=dict(self.env, SIM_NOW="20261128T124000"))
-        self.assertFalse(os.path.exists(self.p("/etc/i17/gate")))
 
     def test_refuses_without_core_signoff(self):
         m = self.manifest()
