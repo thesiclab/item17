@@ -118,7 +118,8 @@ check "the class bundle's payload is intact" bash -c "cd '$CLASS_BUNDLE/payload'
         b.plan.append("   NOTE: no helpers.test ([test] use_main_unit = true): the TEST is a PRODUCTION run with the "
                       "class's full scope while the old job is still live")
     b.plan += [
-        "d. cutover: the old $KIND off (${OLD_TIMERS[*]:-${OLD_SERVICES[*]:-the cron line}}), then enable ${NEW_TIMERS[*]:-no timers}",
+        "d. cutover: the old $KIND off (${OLD_TIMERS[*]:-${OLD_SERVICES[*]:-the cron line}}), then enable ${NEW_TIMERS[*]:-no timers};",
+        "   (just before: the old units are recorded in $ETC/migrated/$CLS.units for the close; not for cron)",
         "e. verify: new timers enabled, old ones disabled",
     ]
     b.undo = r"""MARK="# moved to item17 class: $CRON_LINE"
@@ -147,6 +148,23 @@ cron)
 	MARK="$MARK" LINE="$CRON_LINE" awk '$0 == ENVIRON["MARK"] {print ENVIRON["LINE"]; next} {print}' <<<"$CUR" >"$NEW"
 	if [[ "$SIMULATE" == 1 ]]; then cp "$NEW" "$TAB"; else crontab -u "$OPERATOR" "$NEW"; fi ;;
 esac
+# the close's record (#22): only when this run wrote it; an earlier migration's record comes back. Never fatal: the old
+# job is already back on.
+if [[ -e "$STATE/migrate-$CLS-$TS.units.written" ]]; then
+	rec_ok=1
+	if [[ -f "$STATE/migrate-$CLS-$TS.units.prev" ]]; then
+		cp -p "$STATE/migrate-$CLS-$TS.units.prev" "$ROOT$ETC/migrated/$CLS.units" || rec_ok=0
+	else
+		rm -f "$ROOT$ETC/migrated/$CLS.units" || rec_ok=0
+		rmdir "$ROOT$ETC/migrated" 2>/dev/null || true
+	fi
+	# the marker and the copy go only when the record is back as it was: a failed step can be run again
+	if [[ "$rec_ok" == 1 ]]; then
+		rm -f "$STATE/migrate-$CLS-$TS.units.written" "$STATE/migrate-$CLS-$TS.units.prev" || true
+	else
+		echo "WARN could not put $ETC/migrated/$CLS.units back; run this undo again (its copy stays in $STATE)"
+	fi
+fi
 echo "Undone: the old job is live again; class $CLS removed. Left: /var/lib/$CLS for a hand check."
 """
     b.apply = r"""info "a. class $CLS (timers off)"
@@ -200,6 +218,26 @@ elif [[ "$RC" != 0 ]]; then
 	exit 1
 else
 	info "   TEST exit code 0 (no compare rule for this class)"
+fi
+
+# what the close needs to know (install/stage8.py reads <etc>/migrated/, #22): the old units this class replaces,
+# "user <unit>" or "system <unit>", written BEFORE the cutover so a failure here leaves the old job live. A record an
+# earlier migration of this class wrote is kept for this run's undo, which puts it back.
+MIG=()
+for u in "${OLD_UNITS[@]}"; do
+	[[ "$u" == *.service || "$u" == *.timer || "$u" == *.path ]] || continue
+	case "$KIND" in user-timer) MIG+=("user $u") ;; system-unit) MIG+=("system $u") ;; esac
+done
+if [[ "${#MIG[@]}" -gt 0 ]]; then
+	REC_F="$ROOT$ETC/migrated/$CLS.units"
+	install -d -m 0755 "$ROOT$ETC/migrated"
+	if [[ -f "$REC_F" ]]; then cp -p "$REC_F" "$STATE/migrate-$CLS-$TS.units.prev"; fi
+	# the marker first: an undo after an interruption from here on puts the record back
+	: >"$STATE/migrate-$CLS-$TS.units.written"
+	printf '%s\n' "${MIG[@]}" >"$REC_F.new"
+	chmod 0644 "$REC_F.new"
+	mv -f "$REC_F.new" "$REC_F"
+	info "   recorded for the close: $ETC/migrated/$CLS.units"
 fi
 
 info "d. cutover"

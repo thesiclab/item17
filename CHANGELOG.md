@@ -39,6 +39,8 @@ First public release.
 - install-class and migrate refuse in their checks, before any change, when the installed `site.toml` is not the
   file the bundle was built with, and say to run install-core again after a site edit (issue #21).
 - Core routes: `telegram`, `anthropic`, `fetch`, `mcp` (servers from site.toml).
+- `item17 migrate` records the old units it moved in `<etc>/migrated/<class>.units`, so the close removes them
+  and blocks on a second copy without a site package (issue #22).
 - Manifest schema and generator (units, timers, sysusers, tmpfiles, gate policies), long-running `[service]`
   classes, ingress listeners and forwarders.
 - Site config (`site.toml`) with a prefix setting (default `i17`), a site package interface (adapters, compare
