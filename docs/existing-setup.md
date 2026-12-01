@@ -24,7 +24,8 @@ For each job, one of:
 
 - **a class**: it moves (the rest of this page);
 - **stays as the operator**: list its units in `[operator] allowed_user_units` (a job whose work is the operator's
-  own files, such as a tidy of a folder in the home: a class cannot write the operator's home);
+  own files, such as a tidy of a folder in the home: a class cannot write the operator's home), then run install-core
+  again with the edited `site.toml` (the close and the nightly check read the installed copy);
 - **removed**.
 
 ## 3. Rewrite the job for its class
@@ -43,7 +44,9 @@ A class is not the old job under a new user. Its code changes:
 
 1. Add the credential's name to `[credentials] raw` in `site.toml`.
 2. Run install-core again with the edited file (`sudo tools/item17 install-core --site ./site.toml --run`). The
-   framework reads the site config from `/etc/<prefix>/site.toml`, which only install-core writes.
+   framework reads the site config from `/etc/<prefix>/site.toml`, which only install-core writes. Skip this and
+   migrate stops in its checks, before any change: `FAIL the installed site config /etc/<prefix>/site.toml differs
+   from ./site.toml ...: after a site edit, run item17 install-core again with it`.
 3. Seal the value from the file (stdin), for the class: `sudo tools/item17 seal <name> --for class:<class> --site
 ./site.toml --run < <token file>`.
 4. In the manifest: `[credentials] raw = ["<name>"]`. The job reads it from `$CREDENTIALS_DIRECTORY/<name>`.
