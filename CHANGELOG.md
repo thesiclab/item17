@@ -33,6 +33,7 @@ First public release.
 - A class undo no longer prints "groupdel ." for a class without groups of its own (issue #23).
 - install-core's apply defines the group helpers it calls, so it records only the operator's groups it creates
   (issue #32).
+- A failed class install inside `item17 migrate` prints migrate's own message and undo (issue #24).
 - mint, bridge, gate and the agentgateway generator: per-run tokens from systemd `LoadCredential=` on a Unix
   socket, a private network per job, fixed verbs per route, credentials attached outside the job.
 - Core routes: `telegram`, `anthropic`, `fetch`, `mcp` (servers from site.toml).

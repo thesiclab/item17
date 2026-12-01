@@ -149,8 +149,10 @@ esac
 echo "Undone: the old job is live again; class $CLS removed. Left: /var/lib/$CLS for a hand check."
 """
     b.apply = r"""info "a. class $CLS (timers off)"
-ITEM17_CONFIRMED=1 ITEM17_NO_ENABLE=1 ITEM17_TS="$TS" bash "$CLASS_BUNDLE/run.sh" --yes | sed 's/^/    | /'
-[[ "${PIPESTATUS[0]}" == 0 ]] || die "the class install failed; the old job is untouched (undo: sudo bash $UNDO)"
+# in an if: under set -e and pipefail a failed pipe would end the script before this message and migrate's undo (#24)
+if ! ITEM17_CONFIRMED=1 ITEM17_NO_ENABLE=1 ITEM17_TS="$TS" bash "$CLASS_BUNDLE/run.sh" --yes | sed 's/^/    | /'; then
+	die "the class install failed; the old job is untouched (undo: sudo bash $UNDO)"
+fi
 
 info "b. state"
 for i in "${!STATE_FROM[@]}"; do
