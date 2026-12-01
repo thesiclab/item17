@@ -123,7 +123,15 @@ FW_COPY_SH = r"""	(cd "$SRC" && printf '%s\0' "${FW_FILES[@]}" | tar --null --no
 # folder tree it created whole), "dir <path>/" (a folder it created), "user <name>" (an account it created),
 # "group <name>" (one of the operator's groups it created: pub-<operator>, q-<operator>).
 # Cumulative lines: "file <path>", "tree <path>/", "dir <path>/", "user <name>", "group <name>".
-RECORD_SH = r"""recorded_ok() { # a recorded file must be one of the framework's own paths (a damaged record never reaches others)
+# group helpers for the apply, the undo and uninstall: install-core's apply records only the operator's groups it creates
+# (#19), so it needs them too (#32)
+GROUP_SH = r"""group_line() { # group_line <name>: its /etc/group line; under SIMULATE=1 from $ROOT/etc/group, otherwise getent
+	if [[ "$SIMULATE" == 1 ]]; then grep "^$1:" "$ROOT/etc/group" 2>/dev/null; else getent group "$1"; fi
+}
+group_exists() { group_line "$1" >/dev/null; }
+"""
+
+RECORD_SH = GROUP_SH + r"""recorded_ok() { # a recorded file must be one of the framework's own paths (a damaged record never reaches others)
 	case "$1" in
 	*/../* | */.. | /usr/local/lib/"$PREFIX"-fw-install | /usr/local/lib/"$PREFIX"-fw-install/*) return 1 ;;
 	"$ETC"/* | /etc/systemd/system/"$PREFIX"-* | /etc/sysusers.d/"$PREFIX"-* | /etc/tmpfiles.d/"$PREFIX"-* | /usr/local/lib/"$PREFIX"-*) return 0 ;;
@@ -155,10 +163,6 @@ remove_dirs() { # remove_dirs <record> <kind>: the recorded folders of that kind
 	done < <(awk -v k="$2" '$1 == k {print substr($0, length(k) + 2)}' "$1" | sort -r)
 }
 recorded_users() { awk '$1 == "user" {print $2}' "$1"; }
-group_line() { # group_line <name>: its /etc/group line; under SIMULATE=1 from $ROOT/etc/group, otherwise getent
-	if [[ "$SIMULATE" == 1 ]]; then grep "^$1:" "$ROOT/etc/group" 2>/dev/null; else getent group "$1"; fi
-}
-group_exists() { group_line "$1" >/dev/null; }
 REMOVED_GROUPS=()
 remove_groups() { # remove_groups <record>: the operator's groups the record says install-core created, once their
 	# folder is gone and nobody but the operator is a member (another member may share files through it)
@@ -179,7 +183,7 @@ remove_groups() { # remove_groups <record>: the operator's groups the record say
 }
 """
 
-APPLY_RECORD_SH = r"""RECORD="$STATE/install-core.files"
+APPLY_RECORD_SH = GROUP_SH + r"""RECORD="$STATE/install-core.files"
 RUNREC="$STATE/install-core-$TS.files"
 BEFORE="$STATE/install-core-$TS.before"
 FIRST=1
