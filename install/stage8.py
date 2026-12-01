@@ -27,6 +27,7 @@ import fnmatch
 import json
 import os
 import pwd
+import re
 import subprocess
 import sys
 
@@ -38,7 +39,8 @@ from manifest.schema import ManifestError, load_dir  # noqa: E402
 LOG_HOURS = 48
 # What the close knows about the operator's old units is site data: the migrate entry point of the site package
 # (common/registry.py migrate_records) holds RECORDS = {"default_allow", "quieted", "class_units", "vault_units",
-# "starters", "system_moves"}. Without a site package every table is empty (nothing to close).
+# "starters", "system_moves"}. Without a site package every table is empty, except class_units: `item17 migrate`
+# records the old units it moved in <etc>/migrated/<class>.units, and the close adds those (migrated_class_units).
 #   default_allow  vault callers allowed after the close BESIDES the session's scopes (default_allow() adds those by
 #                  their whole cgroup path, install/operator_units.py Operator.session_allow)
 #   system_moves   name -> {"service": the old operator service, "starters": its old timer/path/service units,
@@ -51,6 +53,65 @@ LOG_HOURS = 48
 def _rec(key: str):
     from common import registry
     return registry.migrate_records().get(key, [] if key in ("default_allow", "quieted") else {})
+
+
+UNIT_NAME_RE = re.compile(r"^[A-Za-z0-9@._-][A-Za-z0-9@._:-]{0,127}\.(service|timer|path)$")
+CLASS_NAME_RE = re.compile(r"^[a-z][a-z0-9-]{0,62}$")
+
+
+def migrated_class_units(root: str = "/") -> tuple[dict[str, list[str]], list[str]]:
+    """(class -> the old units `item17 migrate` moved into it, problems). <etc>/migrated/<class>.units holds one line per
+    unit, "user <unit>" or "system <unit>", written just before the cutover and removed by the migrate undo (#22). A site
+    without a site package learns its old units here. A record that cannot be read, or holds a line that is not one of
+    those, is a problem: the close must not pass it as "no migration"."""
+    d = os.path.join(root, config.site().etc.lstrip("/"), "migrated")
+    out: dict[str, list[str]] = {}
+    problems: list[str] = []
+    if not os.path.lexists(d):
+        return out, problems
+    if os.path.islink(d) or not os.path.isdir(d):
+        return out, [f"{d} is not a plain folder"]
+    try:
+        names = sorted(os.listdir(d))
+    except OSError as e:
+        return out, [f"{d}: cannot list ({e.__class__.__name__})"]
+    for n in names:
+        cls = n[:-len(".units")]
+        if not n.endswith(".units"):
+            continue
+        p = os.path.join(d, n)
+        if not CLASS_NAME_RE.fullmatch(cls) or os.path.islink(p) or not os.path.isfile(p):
+            problems.append(f"{p}: not a migrate record")
+            continue
+        try:
+            with open(p, encoding="utf-8") as f:
+                lines = f.read().splitlines()
+        except (OSError, UnicodeDecodeError) as e:
+            problems.append(f"{p}: unreadable ({e.__class__.__name__})")
+            continue
+        if not lines:
+            problems.append(f"{p}: empty")
+            continue
+        units = []
+        for ln in lines:
+            scope, _, unit = ln.partition(" ")
+            # a user unit spelled "system:..." would read as a system unit in class_units: refused, never guessed
+            if scope not in ("user", "system") or not UNIT_NAME_RE.fullmatch(unit) or unit.startswith("system:"):
+                problems.append(f"{p}: bad line {ln[:80]!r}")
+                continue
+            units.append(f"system:{unit}" if scope == "system" else unit)
+        out[cls] = units
+    return out, problems
+
+
+def class_units(root: str = "/") -> tuple[dict[str, list[str]], list[str]]:
+    """The site package's class_units plus what `item17 migrate` recorded, and the records' problems."""
+    out = {c: list(us) for c, us in _rec("class_units").items()}
+    migrated, problems = migrated_class_units(root)
+    for c, us in migrated.items():
+        have = out.setdefault(c, [])
+        have += [u for u in us if u not in have]
+    return out, problems
 
 
 def default_allow() -> list[str]:
@@ -211,7 +272,8 @@ def scan(root: str = "/", user_units: str | None = None, manifests: str | None =
     d = _defaults()
     user_units, manifests, calls = user_units or d["user_units"], manifests or d["manifests"], calls or d["calls"]
     allow = default_allow() if allow is None else allow
-    VAULT_UNITS, CLASS_UNITS, QUIETED = _rec("vault_units"), _rec("class_units"), _rec("quieted")
+    VAULT_UNITS, QUIETED = _rec("vault_units"), _rec("quieted")
+    CLASS_UNITS, record_problems = class_units(root or "/")
 
     def p(x):
         return x if root in ("", "/") else os.path.join(root, x.lstrip("/"))
@@ -227,6 +289,8 @@ def scan(root: str = "/", user_units: str | None = None, manifests: str | None =
                     | set(system_move_units()))
     en = enabled if enabled is not None else systemctl_enabled([u for u in wanted if u in present])
     blockers, removable = [], []
+    for why in record_problems:
+        blockers.append({"kind": "unknown", "unit": "", "why": f"migrate record: {why}"})
     for unit, cls in sorted(VAULT_UNITS.items()):
         if unit not in present or cls in classes:
             continue
@@ -318,6 +382,9 @@ def scan(root: str = "/", user_units: str | None = None, manifests: str | None =
             starters = [s for s in _starters(unit) if s in present]
             if moved and not any(_live(en, s, starters) or _state(en, s) == UNKNOWN for s in starters):
                 continue      # an old run before its cutover; the job has its class and the operator's copy is disabled
+            if any(f"system:{unit}" in CLASS_UNITS.get(c, []) for c in classes) and \
+                    system_state(unit)[0] not in DIRECT_LIVE + (UNKNOWN,):
+                continue      # the same for a migrated system unit (recorded as system:<unit>), once it is off
             blockers.append({"kind": "vault-read", "unit": unit,
                              "why": (f"{n} refused vault read attempt(s) in the last {LOG_HOURS} h from a unit whose code no longer "
                                     f"reads a vault" if allowed(unit, QUIETED) else

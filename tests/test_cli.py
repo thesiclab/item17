@@ -1432,6 +1432,81 @@ class Migrate(Base):
         self.assertFalse(os.path.exists(self.p("/etc/systemd/system/i17-job-hello.service")))
         shellcheck_bundle(self, self.out)
 
+    def test_the_close_knows_what_migrate_moved(self):
+        """#22: without a site package the close learns the old units from migrate itself (<etc>/migrated/<class>.units):
+        disabled they are removable, enabled again they block. The migrate undo forgets them."""
+        from common import config
+        from install import stage8
+        m, rec = self.prepare()
+        self.sim("migrate", "hello", "--manifest", m, "--record", rec, env=dict(self.env, SIM_HHMM="12:00"))
+        self.assertEqual(read(self.p("/etc/i17/migrated/hello.units")), "user hello.service\nuser hello.timer\n")
+        with config.using(config.load(GENERIC_SITE)):
+            res = stage8.scan(self.root, enabled={"hello.service": "disabled", "hello.timer": "disabled"}, allow=[],
+                              calls=os.path.join(self.d, "none.tsv"))
+            self.assertEqual(res["blockers"], [])
+            self.assertEqual(sorted(r["unit"] for r in res["removable"]), ["hello.service", "hello.timer"])
+            res = stage8.scan(self.root, enabled={"hello.service": "disabled", "hello.timer": "enabled"}, allow=[],
+                              calls=os.path.join(self.d, "none.tsv"))
+            self.assertEqual([(b["kind"], b["unit"]) for b in res["blockers"]], [("two-copies", "hello.timer")])
+        self.undo("undo-migrate-hello-20261128T120000")
+        self.assertFalse(os.path.exists(self.p("/etc/i17/migrated/hello.units")))
+
+    def test_the_close_knows_a_migrated_system_unit(self):
+        from common import config
+        from install import stage8
+        m, rec = self.prepare("system-unit")
+        self.sim("migrate", "hello", "--manifest", m, "--record", rec, env=dict(self.env, SIM_HHMM="12:00"))
+        self.assertEqual(read(self.p("/etc/i17/migrated/hello.units")), "system hello.service\nsystem hello.timer\n")
+        with config.using(config.load(GENERIC_SITE)):
+            res = stage8.scan(self.root, enabled={}, allow=[], calls=os.path.join(self.d, "none.tsv"),
+                              system_state=lambda u: ("disabled", "inactive"))
+            self.assertEqual(sorted((r["scope"], r["unit"]) for r in res["removable"]),
+                             [("system", "hello.service"), ("system", "hello.timer")])
+
+    def test_a_bad_migrate_record_blocks_the_close(self):
+        """#22 (review): a record the close cannot read is a blocker, never "no migration"."""
+        from common import config
+        from install import stage8
+        m, rec = self.prepare()
+        self.sim("migrate", "hello", "--manifest", m, "--record", rec, env=dict(self.env, SIM_HHMM="12:00"))
+        with open(self.p("/etc/i17/migrated/hello.units"), "wb") as f:
+            f.write(b"user hello.timer\n\xff\xfe\n")
+        with config.using(config.load(GENERIC_SITE)):
+            res = stage8.scan(self.root, enabled={"hello.service": "disabled", "hello.timer": "disabled"}, allow=[],
+                              calls=os.path.join(self.d, "none.tsv"))
+            self.assertEqual([b["kind"] for b in res["blockers"]], ["unknown"])
+            self.assertIn("migrate record", res["blockers"][0]["why"])
+            with open(self.p("/etc/i17/migrated/hello.units"), "w") as f:
+                f.write("user system:hello.timer\n")      # a name that would read as a system unit
+            res = stage8.scan(self.root, enabled={}, allow=[], calls=os.path.join(self.d, "none.tsv"))
+            self.assertEqual([b["kind"] for b in res["blockers"]], ["unknown"])
+            open(self.p("/etc/i17/migrated/hello.units"), "w").close()      # emptied: not "no migration"
+            res = stage8.scan(self.root, enabled={}, allow=[], calls=os.path.join(self.d, "none.tsv"))
+            self.assertEqual([b["kind"] for b in res["blockers"]], ["unknown"])
+
+    def test_a_retried_migration_undo_keeps_the_earlier_record(self):
+        """#22 (review): the undo of a second migration of the same class puts the first one's record back."""
+        m, rec = self.prepare()
+        self.sim("migrate", "hello", "--manifest", m, "--record", rec, env=dict(self.env, SIM_HHMM="12:00"))
+        with open(self.p("/etc/i17/migrated/hello.units"), "w") as f:
+            f.write("user earlier.timer\n")
+        self.sim("migrate", "hello", "--manifest", m, "--record", rec,
+                 env=dict(self.env, SIM_HHMM="12:00", SIM_NOW="20261128T130000"))
+        self.assertEqual(read(self.p("/etc/i17/migrated/hello.units")), "user hello.service\nuser hello.timer\n")
+        self.undo("undo-migrate-hello-20261128T130000")
+        self.assertEqual(read(self.p("/etc/i17/migrated/hello.units")), "user earlier.timer\n")
+
+    def test_a_failed_test_writes_no_record(self):
+        m, rec = self.prepare()
+        self.sim("migrate", "hello", "--manifest", m, "--record", rec,
+                 env=dict(self.env, SIM_HHMM="12:00", SIM_TEST_RC="1"), ok=False)
+        self.assertFalse(os.path.exists(self.p("/etc/i17/migrated/hello.units")))
+
+    def test_a_cron_migration_records_no_units(self):
+        m, rec = self.prepare("cron")
+        self.sim("migrate", "hello", "--manifest", m, "--record", rec, env=dict(self.env, SIM_HHMM="12:00"))
+        self.assertFalse(os.path.exists(self.p("/etc/i17/migrated/hello.units")))
+
     def test_failed_test_leaves_the_old_job_live(self):
         m, rec = self.prepare()
         env = dict(self.env, SIM_HHMM="12:00", SIM_TEST_RC="1")
