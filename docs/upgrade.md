@@ -123,5 +123,13 @@ and an exit code that must go with the outcome:
 | 4    | `test-failed-undo-failed` | the TEST failed and the undo failed                 |
 | 5    | `test-failed-stopped`     | the TEST failed and the gate stopped (no auto undo) |
 
-`parse_result()` refuses output whose last non-empty line is not a RESULT line, output with more than one RESULT
-line, an exit code that does not go with the outcome, and a run-id other than `-` or the one sent.
+`parse_result(stdout, exit_code, run_id)` refuses output whose last non-empty line is not a RESULT line, output
+with more than one RESULT line, an exit code that does not go with the outcome, and a run-id other than `-` or the
+one sent. The exit code and the run-id sent are required arguments, so neither check can be left out; after
+`status`, which sends no run-id, the caller passes `-`:
+
+```python
+res = upgrade_verbs.parse_result(proc.stdout, proc.returncode, "r20300102190000-1a2b3c4d")
+# -> {"run": "r20300102190000-1a2b3c4d", "outcome": "ok", "test": "pass", "undo": "none", "exit": 0, "meaning": "ok"}
+upgrade_verbs.parse_result(proc.stdout, proc.returncode, "-")     # after status
+```

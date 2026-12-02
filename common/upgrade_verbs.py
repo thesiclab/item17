@@ -371,10 +371,15 @@ EXIT: dict[int, tuple[str, str]] = {
 }
 
 
-def parse_result(stdout: str, exit_code: int | None = None, run_id: str | None = None) -> dict:
-    """The gate's RESULT line, checked. Returns {"run", "outcome", "test", "undo", "exit", "meaning"}; raises
-    VerbError when the last non-empty line is not a RESULT line, when the exit code does not go with the outcome,
-    or when the run-id is neither `-` nor the one sent."""
+def parse_result(stdout: str, exit_code: int, run_id: str) -> dict:
+    """The gate's RESULT line, checked. `exit_code` is the gate's exit code and `run_id` the run-id sent (`-` for
+    `status`, which sends none); both are required, so neither check can be skipped. Returns {"run", "outcome",
+    "test", "undo", "exit", "meaning"}; raises VerbError when the last non-empty line is not a RESULT line, when
+    the exit code does not go with the outcome, or when the run-id is neither `-` nor the one sent."""
+    if not isinstance(exit_code, int) or isinstance(exit_code, bool):
+        raise VerbError("exit code: an int is required")
+    if not isinstance(run_id, str) or not (run_id == "-" or RUN_ID_RE.fullmatch(run_id)):
+        raise VerbError("run id: the run-id sent, or - when none was sent, is required")
     lines = [ln for ln in (stdout or "").splitlines() if ln.strip()]
     if not lines:
         raise VerbError("no output, so no RESULT line")
@@ -384,12 +389,9 @@ def parse_result(stdout: str, exit_code: int | None = None, run_id: str | None =
     if sum(1 for ln in lines if ln.startswith("RESULT ")) != 1:
         raise VerbError("more than one RESULT line")
     run, outcome, test, undo = m.groups()
-    if run_id is not None and run not in ("-", run_id):
+    if run not in ("-", run_id):
         raise VerbError("the RESULT line names another run")
-    out = {"run": run, "outcome": outcome, "test": test, "undo": undo, "exit": exit_code, "meaning": None}
-    if exit_code is not None:
-        want = EXIT.get(exit_code)
-        if want is None or want[0] != outcome:
-            raise VerbError(f"exit code {exit_code} does not go with outcome {outcome}")
-        out["meaning"] = want[1]
-    return out
+    want = EXIT.get(exit_code)
+    if want is None or want[0] != outcome:
+        raise VerbError(f"exit code {exit_code} does not go with outcome {outcome}")
+    return {"run": run, "outcome": outcome, "test": test, "undo": undo, "exit": exit_code, "meaning": want[1]}

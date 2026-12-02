@@ -335,8 +335,10 @@ class TestResult(unittest.TestCase):
         self.assertEqual(r["run"], "-")
         r = uv.parse_result(f"RESULT {RID} test-failed-stopped test=fail undo=manual\r\n", 5, RID)
         self.assertIn("no automatic undo", r["meaning"])
-        r = uv.parse_result(f"RESULT {RID} ok test=skip undo=none")
-        self.assertIsNone(r["meaning"])
+        self.assertEqual(uv.parse_result("status: 3 verbs\nRESULT - ok test=skip undo=none", 0, "-"),
+                         {"run": "-", "outcome": "ok", "test": "skip", "undo": "none", "exit": 0, "meaning": "ok"})
+        self.assertEqual(uv.parse_result(f"RESULT {RID} failed test=skip undo=none", 2, RID)["meaning"],
+                         "failed while acting")
         for out, rc in ((f"RESULT {RID} ok test=pass undo=none\nmore", 0),              # not last
                         ("", 0), ("nothing", 0), (None, 0),
                         (f"RESULT {RID} ok test=pass undo=none", 2),                     # exit does not fit
@@ -347,6 +349,25 @@ class TestResult(unittest.TestCase):
                         (f"RESULT {RID} ok test=maybe undo=none", 0)):
             with self.assertRaises(uv.VerbError, msg=out):
                 uv.parse_result(out, rc, RID)
+
+    def test_result_checks_are_required(self):
+        ok = f"RESULT {RID} ok test=pass undo=none"
+        with self.assertRaises(TypeError):                                   # Codex F7: no way to leave them out
+            uv.parse_result(ok)
+        with self.assertRaises(TypeError):
+            uv.parse_result(ok, 0)
+        for rc, rid in ((None, RID), (True, RID), ("0", RID), (0, None), (0, ""), (0, "r1"), (0, RID.upper())):
+            with self.assertRaises(uv.VerbError, msg=(rc, rid)):
+                uv.parse_result(ok, rc, rid)
+        # the reviewer example: exit 2 with an ok line for another run is refused on both counts
+        with self.assertRaises(uv.VerbError):
+            uv.parse_result("RESULT r20300102190000-ffffffff ok test=pass undo=none", 2, RID)
+        with self.assertRaises(uv.VerbError):
+            uv.parse_result("RESULT r20300102190000-ffffffff ok test=pass undo=none", 0, RID)
+        with self.assertRaises(uv.VerbError):
+            uv.parse_result(ok, 2, RID)
+        with self.assertRaises(uv.VerbError):                                # status sent no run-id
+            uv.parse_result(ok, 0, "-")
 
 
 if __name__ == "__main__":
