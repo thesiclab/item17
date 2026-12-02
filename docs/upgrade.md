@@ -73,8 +73,9 @@ deny check on the resolved name (see "What a gate must do with the words").
 
 Built in (a site cannot remove these):
 
-- packages (`apt-upgrade`): the kernel (`linux-*`), cluster tools (`kube*`), container runtimes (`containerd*`,
-  `docker-ce*`, `docker.io`), GPU drivers (`nvidia-*`), ssh (`openssh-*`, `ssh`), `sudo`, `auditd`;
+- packages (`apt-upgrade`), exactly these: the kernel (`linux-*`), cluster tools (`kube*`), container runtimes
+  (`containerd*`, `docker-ce*`, `docker.io`, `runc`, `podman`, `cri-o`), GPU drivers (`nvidia-*`), ssh
+  (`openssh-*`, `ssh`), the packages that provide the sudo binary (`sudo`, `sudo-ldap`, `sudo-rs`), `auditd`;
 - the oversight list (`apt-upgrade` and `binary-swap`): `agentgateway`, the framework's own `i17-*` names and
   `item17*`;
 - namespaces (`kube-set-image`): `kube-system`, `kube-public`, `kube-node-lease`, `calico-*`, `tigera-operator`.

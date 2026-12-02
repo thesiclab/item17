@@ -136,12 +136,25 @@ DEFAULT_PREFIX = "i17"
 OVERSIGHT_DENY = (
     re.compile(r"^agentgateway$"), re.compile(r"^" + DEFAULT_PREFIX + r"-"), re.compile(r"^item17"),
 )
-# Packages whose upgrade can lock the operator out or take the host down: the kernel, the cluster tools, the
-# container runtimes (and the distribution's other names for them), GPU drivers, ssh, sudo, the audit daemon.
+# Packages whose upgrade can lock the operator out or take the host down, exactly these and nothing else:
+#   the kernel                 linux-*
+#   the cluster tools          kube*
+#   the container runtimes     containerd*, docker-ce*, docker.io, runc, podman, cri-o
+#   the GPU drivers            nvidia-*
+#   ssh                        openssh-*, ssh
+#   the sudo binary            sudo, sudo-ldap, sudo-rs (the packages that provide /usr/bin/sudo)
+#   the audit daemon           auditd
+# plus the oversight list above. A prefix entry ends without $, an exact one with it. A site adds its own entries
+# with extra_deny(); it can never remove or weaken one of these.
 APT_DENY = (
-    re.compile(r"^linux-"), re.compile(r"^kube"), re.compile(r"^containerd"), re.compile(r"^docker-ce"),
-    re.compile(r"^docker\.io$"), re.compile(r"^nvidia-"), re.compile(r"^openssh-"), re.compile(r"^ssh$"),
-    re.compile(r"^sudo$"), re.compile(r"^auditd$"),
+    re.compile(r"^linux-"),
+    re.compile(r"^kube"),
+    re.compile(r"^containerd"), re.compile(r"^docker-ce"), re.compile(r"^docker\.io$"), re.compile(r"^runc$"),
+    re.compile(r"^podman$"), re.compile(r"^cri-o$"),
+    re.compile(r"^nvidia-"),
+    re.compile(r"^openssh-"), re.compile(r"^ssh$"),
+    re.compile(r"^sudo$"), re.compile(r"^sudo-ldap$"), re.compile(r"^sudo-rs$"),
+    re.compile(r"^auditd$"),
 ) + OVERSIGHT_DENY
 # Cluster namespaces that hold the cluster itself (its system components and its network plugin).
 NS_DENY = (

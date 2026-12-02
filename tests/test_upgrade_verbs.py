@@ -177,6 +177,39 @@ class TestDenyLists(unittest.TestCase):
         self.assertIsNone(uv.denied("binary-swap", {"name": "toolbox"}))
         self.assertIsNone(uv.denied("compose-pull-up", {"project": "webapps", "service": "wiki", "image": IMAGE}))
 
+    def test_builtin_runtimes_and_sudo_providers(self):
+        self.assertEqual([rx.pattern for rx in uv.APT_DENY],
+                         ["^linux-", "^kube", "^containerd", "^docker-ce", r"^docker\.io$", "^runc$", "^podman$",
+                          "^cri-o$", "^nvidia-", "^openssh-", "^ssh$", "^sudo$", "^sudo-ldap$", "^sudo-rs$",
+                          "^auditd$", "^agentgateway$", "^i17-", "^item17"])
+        for pkg in ("runc", "podman", "cri-o", "sudo-ldap", "sudo-rs"):
+            self.assertEqual(uv.denied("apt-upgrade", {"pkg": pkg}), f"package {pkg} is on a deny list")
+        for pkg in ("runcx", "podman-compose", "cri-tools", "cri-o-extra", "sudo-ldapx", "sudoers-tool"):
+            self.assertIsNone(uv.denied("apt-upgrade", {"pkg": pkg}), pkg)
+
+    def test_extra_cannot_remove_or_weaken_builtin(self):
+        builtin = ("linux-image-generic", "kubelet", "containerd", "docker-ce", "docker.io", "runc", "podman",
+                   "cri-o", "nvidia-driver-550", "openssh-server", "ssh", "sudo", "sudo-ldap", "sudo-rs", "auditd",
+                   "agentgateway", "i17-fw", "item17")
+        extras = [uv.extra_deny({}), uv.extra_deny({"packages": [], "namespaces": [], "oversight": []}),
+                  uv.extra_deny({"packages": ["sudo", "^runc$", "podman"], "oversight": ["cri-o"]}),
+                  uv.extra_deny(prefix="acme"),
+                  uv.ExtraDeny(packages=(), namespaces=(), oversight=())]
+        for ex in extras:
+            for pkg in builtin:
+                self.assertEqual(uv.denied("apt-upgrade", {"pkg": pkg}, ex), f"package {pkg} is on a deny list")
+            self.assertEqual(uv.denied("kube-set-image", {"ns": "kube-system"}, ex),
+                             "namespace kube-system is on a deny list")
+            self.assertEqual(uv.denied("binary-swap", {"name": "agentgateway"}, ex),
+                             "binary agentgateway is on the oversight list")
+        # no term syntax negates, widens to everything or escapes into a regular expression
+        for term in ("!sudo", "-sudo", "~sudo", "^", "$", "^$", ".*", "sudo|x", "(sudo)", "[s]udo", "sudo*"):
+            with self.assertRaises(uv.VerbError, msg=term):
+                uv.extra_deny({"packages": [term]})
+        self.assertIsInstance(uv.APT_DENY, tuple)
+        self.assertIsInstance(uv.NS_DENY, tuple)
+        self.assertIsInstance(uv.OVERSIGHT_DENY, tuple)
+
     def test_site_extra_only_adds(self):
         ex = uv.extra_deny({"packages": ["^postgresql", "nginx"], "namespaces": ["payments"],
                             "oversight": ["integrity-watch", "^monitor-"]})
