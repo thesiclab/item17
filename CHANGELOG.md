@@ -4,6 +4,12 @@ All notable changes to this project are written here. Versions follow SemVer; wh
 minor release may change behaviour. The manifest `schema = 1` and the token claims are versioned on their own and
 change only with a migration note.
 
+## Unreleased
+
+- `common/upgrade_verbs.py`: the upgrade gate's verb table (status, apt, compose, Helm, cluster image and binary
+  verbs with their undo verbs), built-in deny lists a site can only add to (`extra_deny`), and the gate's RESULT
+  line and exit codes. Pure, shared by the upgrade adapter and the host gate. `docs/upgrade.md`.
+
 ## 0.1.0 (2026-12-01)
 
 First public release. Known issues: #33, #34, #35, #39 (README, Known issues).
