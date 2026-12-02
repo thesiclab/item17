@@ -135,6 +135,16 @@ If a class needs a credential (a raw one in `[credentials]`, or a gateway one fo
 sudo tools/item17 seal <name> --for gateway --site ./site.toml --run   # or --for class:hello; the value from stdin
 ```
 
+A raw credential's name must first be in `[credentials] raw` in `site.toml` (seal refuses a name the site does not
+allow). After any edit of `site.toml`, run step 4 again (`sudo tools/item17 install-core --site ./site.toml --run`):
+the framework reads `/etc/<prefix>/site.toml`, which only install-core writes. Until you do, install-class and
+migrate stop in their checks, before any change, with:
+
+```
+FAIL the installed site config /etc/i17/site.toml differs from ./site.toml, which this bundle was built with: after a
+site edit, run item17 install-core again with it (or build with --site /etc/i17/site.toml)
+```
+
 ## 7. Look at it
 
 ```sh
