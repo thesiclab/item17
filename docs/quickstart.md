@@ -180,6 +180,8 @@ not make.
 
 - More classes: [examples/](../examples/) has five, one per feature (fetch and notify, a Claude digest, a
   long-running bot, publish to the operator, backup).
-- When every job runs as its own user: `sudo tools/item17 close` (the secret guard to enforce, the nightly check
-  strict) and, if you want the operator's own units held to the session, `sudo tools/item17 egress-lock`.
+- When every job runs as its own user: `sudo tools/item17 close --site ./site.toml --run` (the secret guard to
+  enforce, the nightly check strict) and, if you want the operator's own units held to the session,
+  `sudo tools/item17 egress-lock --site ./site.toml --run`. Without `--run` they only build the script. Moving jobs
+  you already run: [existing-setup.md](existing-setup.md).
 - Read [limits.md](limits.md).
