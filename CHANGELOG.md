@@ -4,6 +4,19 @@ All notable changes to this project are written here. Versions follow SemVer; wh
 minor release may change behaviour. The manifest `schema = 1` and the token claims are versioned on their own and
 change only with a migration note.
 
+## Unreleased
+
+- `common/upgrade_verbs.py`: the upgrade gate's verb table (status, apt, compose, Helm, cluster image and binary
+  verbs with their undo verbs), built-in deny lists a site can only add to (`extra_deny`), and the gate's RESULT
+  line and exit codes. Pure, shared by the upgrade adapter and the host gate. `docs/upgrade.md`.
+  Package names follow Debian Policy 5.6.1 and versions 5.6.12 (a version starts with a digit, after an optional
+  epoch); image references follow the OCI repository name grammar with an optional registry port, always pinned by
+  digest; the apt deny list covers runc, podman, cri-o and the packages that provide the sudo binary;
+  `check_middle()` uses the same 1024-character budget as `build()`; `build()` refuses arguments a verb does not
+  use; `parse_result()` requires the exit code and the run-id sent. `docs/upgrade.md` states what a gate must do:
+  pass `pkg=version` as one argv element without a shell, and look a package name up as an exact installed binary
+  package before running apt, with the deny check on the resolved name.
+
 ## 0.1.0 (2026-12-01)
 
 First public release. Known issues: #33, #34, #35, #39 (README, Known issues).
