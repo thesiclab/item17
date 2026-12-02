@@ -24,7 +24,8 @@ For each job, one of:
 
 - **a class**: it moves (the rest of this page);
 - **stays as the operator**: list its units in `[operator] allowed_user_units` (a job whose work is the operator's
-  own files, such as a tidy of a folder in the home: a class cannot write the operator's home);
+  own files, such as a tidy of a folder in the home: a class cannot write the operator's home), then run install-core
+  again with the edited `site.toml` (the close and the nightly check read the installed copy);
 - **removed**.
 
 ## 3. Rewrite the job for its class
@@ -43,7 +44,9 @@ A class is not the old job under a new user. Its code changes:
 
 1. Add the credential's name to `[credentials] raw` in `site.toml`.
 2. Run install-core again with the edited file (`sudo tools/item17 install-core --site ./site.toml --run`). The
-   framework reads the site config from `/etc/<prefix>/site.toml`, which only install-core writes.
+   framework reads the site config from `/etc/<prefix>/site.toml`, which only install-core writes. Skip this and
+   migrate stops in its checks, before any change: `FAIL the installed site config /etc/<prefix>/site.toml differs
+   from ./site.toml ...: after a site edit, run item17 install-core again with it`.
 3. Seal the value from the file (stdin), for the class: `sudo tools/item17 seal <name> --for class:<class> --site
 ./site.toml --run < <token file>`.
 4. In the manifest: `[credentials] raw = ["<name>"]`. The job reads it from `$CREDENTIALS_DIRECTORY/<name>`.
@@ -90,7 +93,12 @@ sudo tools/item17 migrate news-fetch --manifest jobs/news-fetch.toml --record jo
 It installs the class with its timers off, copies the state, runs the TEST once, and only when it passes turns the
 old timers (or cron line) off and the class's timers on. A FAIL before the cutover leaves the old job live. Every run
 prints its undo; `sudo tools/item17 undo list --site ./site.toml` shows them, and `undo run <id>` of a migrate puts
-the old job back on and removes the class. Undo and migrate again as often as you like.
+the old job back on and removes the class. Undo and migrate again as often as you like (one known exception: the undo
+of a cron migration that stopped before its cutover refuses, issue #34).
+
+Just before the cutover, migrate writes `/etc/<prefix>/migrated/<class>.units`: one line per old unit it replaces,
+`user <unit>` for a user timer and `system <unit>` for a system unit (none for a cron line). The close reads it to
+know which old unit files are yours to remove; the migrate undo puts the previous record back or removes it.
 
 Look at the class with `sudo tools/item17 run <class> --site ./site.toml` (it follows the journal; Ctrl-C to stop)
 and `tools/item17 check --site ./site.toml`. Until the close, `check` reports the old unit files as MISMATCH.
@@ -106,8 +114,10 @@ When every job has moved (or is listed in `allowed_user_units`):
 sudo tools/item17 close --site ./site.toml --run
 ```
 
-It refuses while a moved job's old unit is still enabled, removes the disabled old unit files (copies kept, undo
-ready), writes the secret guard's policy and the close marker, and makes the nightly check strict: from then on any
+It learns the moved jobs' old units from `/etc/<prefix>/migrated/` (and from a site package, if you have one). It
+refuses while a moved job's old unit is still enabled, and when a record there is empty, unreadable or holds a line
+it does not know (it never reads a bad record as "nothing moved"). Then it removes the disabled old unit files
+(copies kept in the install records folder, undo ready), writes the secret guard's policy and the close marker, and makes the nightly check strict: from then on any
 operator unit outside the session and `allowed_user_units` is a finding.
 
 ## 7. Egress lock (optional)

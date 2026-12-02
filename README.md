@@ -40,8 +40,8 @@ job is planned, not built (see [docs/limits.md, "Not built yet"](docs/limits.md#
 
 ## Status
 
-v0.1, unreleased. It runs one real box with 24 classes (see [docs/real-box.md](docs/real-box.md)). Tested on that one
-box: Ubuntu 24.04, amd64. Two people, no support promise. Read [docs/limits.md](docs/limits.md) before you rely on it,
+v0.1, unreleased. It runs one real box with 24 classes (see [docs/real-box.md](docs/real-box.md)). Tested on Ubuntu
+24.04, amd64 only: that box, and both ways in run end to end on a fresh Ubuntu 24.04 VM. Two people, no support promise. Read [docs/limits.md](docs/limits.md) before you rely on it,
 and [docs/design-notes.md](docs/design-notes.md) for why it is built this way.
 
 ## Requirements

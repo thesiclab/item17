@@ -227,7 +227,8 @@ def main(argv=None) -> int:
             shutil.copyfile(os.path.join(REPO, "examples", "site.toml"), a.path)
             os.chmod(a.path, 0o644)
             config.load(a.path)
-            print(f"wrote {a.path} (valid). Edit it, then: sudo install -m 0644 {a.path} /etc/<prefix>/site.toml")
+            print(f"wrote {a.path} (valid). Edit it, then: tools/item17 preflight --site {a.path}, then "
+                  f"sudo tools/item17 install-core --site {a.path} --run (it installs the file as /etc/<prefix>/site.toml)")
             return 0
         s = _site(a)
         if a.cmd == "preflight":
@@ -282,7 +283,13 @@ def main(argv=None) -> int:
             if os.geteuid() != 0:
                 print(f"run: sudo bash {path}")
                 return 0
-            return subprocess.run(["bash", path]).returncode
+            rc = subprocess.run(["bash", path]).returncode
+            if rc == 0:
+                # undo list marks it applied (the script itself stays: the install records are history)
+                import time
+                with open(path[:-3] + ".applied", "w", encoding="utf-8") as f:
+                    f.write(time.strftime("%Y%m%dT%H%M%S") + "\n")
+            return rc
         if a.cmd in ("run", "shell"):
             from tools import jobctl
             # as root, `run` starts the unit once and follows it; otherwise it prints the sudo commands

@@ -545,5 +545,12 @@ def undo_list(s: "config.Site", root: str = "/") -> list[tuple[str, str]]:
                         break
         except PermissionError:
             what = "(not readable without root)"
+        try:
+            with open(os.path.join(d, n[:-3] + ".applied"), encoding="utf-8") as f:
+                what += f" [APPLIED {f.read().strip()}]"
+        except FileNotFoundError:
+            pass
+        except PermissionError:
+            pass
         out.append((n[:-3], what))
     return out
