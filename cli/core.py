@@ -795,7 +795,8 @@ fi
 """
     b.plan = [
         "stop and disable ${UNITS[*]} and the chain probe",
-        "remove exactly the $(wc -l <\"$RECORD\") paths listed in $RECORD (never a glob)",
+        "remove exactly the $(grep -c -e '^file ' -e '^tree ' \"$RECORD\") files and version folders listed in $RECORD"
+        " (never a glob), then the $(grep -c '^dir ' \"$RECORD\") folders it lists, each once it is empty",
         "delete nft table inet ${PREFIX}_agw; userdel the accounts install-core created: ${MADE_USERS[*]:-none};",
         "groupdel the operator's groups it created, once their folders are gone and only the operator is a member",
     ]
@@ -822,7 +823,7 @@ while IFS=' ' read -r kind path; do
 	*) echo "    skipped record line: $kind $path" ;;
 	esac
 done <"$RECORD"
-info "removed $n recorded path(s)"
+info "removed $n recorded file(s) and version folder(s)"
 rm -f "$ROOT$ETC/stage1-signoff"
 if [[ "$PURGE" == 1 ]]; then
 	for d in "${PURGE_SRV[@]}"; do if [[ "$d" == /srv/*/?* ]]; then rm -rf -- "$ROOT$d"; info "purged $d"; fi; done

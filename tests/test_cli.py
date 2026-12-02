@@ -441,6 +441,17 @@ class InstallCore(Base):
         self.assertIn("left group pub-operator (members: operator,friend)", r.stdout)
         self.assertIn("SIM (not run): groupdel q-operator", r.stdout)
 
+    def test_uninstall_plan_count_matches_what_it_removes(self):
+        """The R9 run: the plan said "remove exactly the 51 paths" and the apply "removed 29": the plan counted the
+        record's dir, user and group lines too. Both now count the same lines."""
+        import re
+        self.install_core()
+        r = self.sim("uninstall", env=dict(self.env, SIM_NOW="20261128T140000"))
+        planned = int(re.search(r"remove exactly the (\d+) files and version folders", r.stdout).group(1))
+        removed = int(re.search(r"removed (\d+) recorded file\(s\) and version folder\(s\)", r.stdout).group(1))
+        self.assertGreater(planned, 0)
+        self.assertEqual(planned, removed)
+
     def test_uninstall_purge_keeps_the_operator_queue_and_its_group(self):
         """Review of #19: purge never empties the operator's queue (its requests are the operator's); the group
         stays with it. A plain uninstall removes the groups once their folders are gone."""
