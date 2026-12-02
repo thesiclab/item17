@@ -279,7 +279,20 @@ def check_middle(verb: str, args) -> dict[str, str]:
         if not isinstance(w, str) or not ARG_RE[n].fullmatch(w):
             raise VerbError(f"{verb}: {n} does not match {ARG_RE[n].pattern}")
         out[n] = w
+    # the same budget as build(): verb, run-id, these words and not-after, single spaces, at most MAX_COMMAND
+    if _forward_length(verb, args) > MAX_COMMAND:
+        raise VerbError(f"{verb}: the command would be longer than {MAX_COMMAND} characters")
     return out
+
+
+RUN_ID_LEN = 24      # r + 14 digits + - + 8 hex, as RUN_ID_RE
+NOT_AFTER_LEN = 10   # as NOT_AFTER_RE
+
+
+def _forward_length(verb: str, middle: list[str]) -> int:
+    """The length of the forward command build() makes from these middle words, for any run-id and not-after."""
+    words = [verb, "r" * RUN_ID_LEN, *middle, "0" * NOT_AFTER_LEN]
+    return len(" ".join(words))
 
 
 def build(verb: str, run_id: str | None = None, args=(), not_after: int | None = None) -> str:

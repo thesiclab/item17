@@ -167,6 +167,26 @@ class TestTable(unittest.TestCase):
         self.assertLessEqual(len(s), uv.MAX_COMMAND)
         self.assertEqual(uv.parse(s)[0], "kube-set-image")
 
+    def test_check_middle_uses_the_build_budget(self):
+        sha = "a" * 64
+        with self.assertRaises(uv.VerbError):                               # Codex F5, its example
+            uv.check_middle("helm-upgrade", ["metrics-agent", "1" * 1024 + ".0.0", sha])
+        fits = "1" * 892 + ".0.0"                                            # 896: the command is exactly 1024
+        self.assertEqual(uv.check_middle("helm-upgrade", ["metrics-agent", fits, sha]),
+                         {"release": "metrics-agent", "chart-version": fits, "sha256": sha})
+        s = uv.build("helm-upgrade", RID, ["metrics-agent", fits, sha], NOT_AFTER)
+        self.assertEqual(len(s), 1024)
+        too_long = "1" * 893 + ".0.0"                                        # 897: one over
+        with self.assertRaises(uv.VerbError):
+            uv.check_middle("helm-upgrade", ["metrics-agent", too_long, sha])
+        with self.assertRaises(uv.VerbError):
+            uv.build("helm-upgrade", RID, ["metrics-agent", too_long, sha], NOT_AFTER)
+        with self.assertRaises(uv.VerbError):
+            uv.check_middle("binary-swap", ["toolbox", "1." + "2" * 1000, sha])
+        self.assertEqual(len(RID), uv.RUN_ID_LEN)
+        self.assertEqual(len(str(NOT_AFTER)), uv.NOT_AFTER_LEN)
+        self.assertEqual(len(uv.make_run_id(NOT_AFTER, "f" * 64)), uv.RUN_ID_LEN)
+
     def test_middle_args(self):
         self.assertEqual(uv.middle_args("compose-pull-up"), ("project", "service", "image"))
         for v in ("status", "apt-undo", "reboot", None):

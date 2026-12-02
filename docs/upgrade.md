@@ -29,7 +29,9 @@ status
 
 `build()` makes the string and refuses one the table does not accept; `parse()` is the gate's side and refuses
 anything else: an unknown verb, a wrong number of words, a word that does not match its pattern, a tab, a double
-space, a trailing space, a non-ASCII character.
+space, a trailing space, a non-ASCII character. `check_middle()` checks a proposal's arguments (no run-id, no
+not-after) against the same patterns and the same 1024-character budget, counting the verb, the fixed-width run-id
+and not-after and the spaces, so a proposal whose command could not be built never gets an approval button.
 
 ## Verbs
 
