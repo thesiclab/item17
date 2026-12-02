@@ -563,6 +563,19 @@ Undo: `item17 remove-class dep-steward`. The adapter stays.
 8. **The stolen-key risk in 1.9:** accept it (the App key sealed for one service user), or add a required-reviewer
    rule for your team that the dependency files are exempt from?
 
+### Dan's answers (2026-12-01)
+
+Dan took every recommendation:
+
+1. Lab pull requests are authored by mabusthesic through the narrow fine-grained token.
+2. Dependabot's GitHub Actions bumps always come to Dan; no separate rule.
+3. `item17` first for one to two weeks, then the other public lab repositories one at a time, busiest first.
+4. The steward runs on weekdays at 17:30 MT.
+5. Alerts go to the existing Security topic, silent on quiet days (it speaks only when it holds something or a merge fails).
+6. Required status checks with "branches must be up to date" go on the org ruleset before the steward goes live (Dan's settings change; Mabus gives the clicks from GitHub's docs).
+7. Dan's GitHub login is narrowed in the session once `pr_open` works, and the broad org token behind the `*-as-mabus` scripts expires on 2026-12-25 and is not renewed.
+8. A required-reviewer rule for Dan's team is added, with the dependency files exempt, so a stolen App key cannot land a Mabus pull request.
+
 ## Review notes
 
 GLM (glm-5.3) and Codex (gpt-6.2-sol) reviewed the first draft on 2026-12-01. Folded in: the adapter now applies every
