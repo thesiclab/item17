@@ -144,6 +144,27 @@ class Base(unittest.TestCase):
         return r
 
 
+class UndoListApplied(unittest.TestCase):
+    def test_applied_undos_are_marked(self):
+        """The R9 run: undo list kept offering undos already run. A successful `undo run` leaves <id>.applied."""
+        from cli import ops
+        from cli.script import state_dir
+        s = config.load(GENERIC_SITE)
+        with TmpDir() as d:
+            sd = os.path.join(d, state_dir(s).lstrip("/"))
+            os.makedirs(sd)
+            for n in ("undo-class-a-20261201T100000", "undo-class-b-20261201T110000"):
+                with open(os.path.join(sd, n + ".sh"), "w") as f:
+                    f.write(f"#!/bin/bash\n# item17-undo: {n}\n")
+            with open(os.path.join(sd, "undo-class-a-20261201T100000.applied"), "w") as f:
+                f.write("20261201T120000\n")
+            rows = dict(ops.undo_list(s, d))
+            self.assertEqual(rows["undo-class-a-20261201T100000"],
+                             "undo-class-a-20261201T100000 [APPLIED 20261201T120000]")
+            self.assertNotIn("APPLIED", rows["undo-class-b-20261201T110000"])
+            self.assertEqual(len(rows), 2)   # the marker is not listed as an undo of its own
+
+
 class Preflight(unittest.TestCase):
     def host(self, osrel, kernel="6.8.0-49-generic", sd="systemd 255 (255.4-1ubuntu8)", tpm2=None):
         """tpm2: None = no /dev/tpmrm0; else (rc, stdout) of `systemd-creds has-tpm2` with the device present."""

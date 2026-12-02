@@ -142,7 +142,8 @@ journalctl -u i17-job-hello.service -u i17-gate.service -o cat --since -10min
 ## 8. Undo
 
 ```sh
-sudo tools/item17 undo list --site ./site.toml     # the undo scripts are in a root-only folder
+sudo tools/item17 undo list --site ./site.toml     # the undo scripts are in a root-only folder;
+                                                   # one you already ran says [APPLIED <time>]
 sudo tools/item17 undo run <id> --site ./site.toml # puts back what one root subcommand changed
 sudo tools/item17 uninstall --site ./site.toml --run   # removes exactly the files install-core wrote
 ```
