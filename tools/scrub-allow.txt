@@ -84,3 +84,4 @@ tests/test_aws_ebs.py	*	ec2.us-east-1.amazonaws.com	the public EC2 endpoint the 
 tests/test_aws_ebs.py	*	example.amazonaws.com	the host of the published SigV4 get-vanilla test vector
 docs/upgrade.md	*	docker.io	the Debian package name of the container runtime (an upgrade deny-list entry), not a domain
 tests/test_upgrade_verbs.py	*	docker.io	the Debian package name of the container runtime (an upgrade deny-list entry), not a domain
+common/upgrade_verbs.py	*	docker.io	the Debian package name of the container runtime, in the comment above the deny list, not a domain
