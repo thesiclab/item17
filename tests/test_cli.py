@@ -1019,6 +1019,19 @@ class Classes(Base):
         self.assertFalse(os.path.exists(self.p("/etc/systemd/system/i17-job-hello.service")))
 
 
+class InitSite(unittest.TestCase):
+    def test_next_step_names_preflight_and_install_core(self):
+        """The R9 no-context run read "sudo install -m 0644 ./site.toml /etc/<prefix>/site.toml" as a step to do by
+        hand; install-core installs the file, so the message names the quickstart's next commands instead."""
+        with TmpDir() as d:
+            r = subprocess.run([os.path.join(REPO, "tools", "item17"), "init-site", f"{d}/site.toml"],
+                               capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn(f"tools/item17 preflight --site {d}/site.toml", r.stdout)
+            self.assertIn(f"sudo tools/item17 install-core --site {d}/site.toml --run", r.stdout)
+            self.assertNotIn("sudo install -m", r.stdout)
+
+
 class FrameworkFiles(unittest.TestCase):
     """install-core copies the framework's own files, never a private file that happens to sit in the checkout: the
     copy is made readable to every job user."""

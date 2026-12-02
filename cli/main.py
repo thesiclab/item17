@@ -227,7 +227,8 @@ def main(argv=None) -> int:
             shutil.copyfile(os.path.join(REPO, "examples", "site.toml"), a.path)
             os.chmod(a.path, 0o644)
             config.load(a.path)
-            print(f"wrote {a.path} (valid). Edit it, then: sudo install -m 0644 {a.path} /etc/<prefix>/site.toml")
+            print(f"wrote {a.path} (valid). Edit it, then: tools/item17 preflight --site {a.path}, then "
+                  f"sudo tools/item17 install-core --site {a.path} --run (it installs the file as /etc/<prefix>/site.toml)")
             return 0
         s = _site(a)
         if a.cmd == "preflight":
