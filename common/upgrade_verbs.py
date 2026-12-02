@@ -41,7 +41,18 @@ MAX_COMMAND = 1024   # the gate refuses a longer string; build() refuses to make
 RUN_ID_RE = re.compile(r"^r[0-9]{14}-[0-9a-f]{8}$")
 NOT_AFTER_RE = re.compile(r"^[0-9]{10}$")
 
-_IMAGE = r"^[a-z0-9][a-z0-9./_-]{0,199}@sha256:[0-9a-f]{64}$"
+# An image reference, always pinned by digest (no tag): [registry[:port]/]name@sha256:<64 hex>.
+# name: the repository name grammar of the OCI distribution spec (spec.md, "Pulling manifests"):
+#   [a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*(\/[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*)*
+# so lower case only, and no empty, "." or ".." component. registry: dot-separated host labels (lower case here,
+# one spelling per host) with an optional port of up to 5 digits. Registry, port, "/" and name together: at most
+# 255 characters, the client limit the same spec notes. Every repeated part starts with a character its neighbour
+# cannot hold, so the match does not backtrack catastrophically (tests time it on adversarial input).
+_HOST_LABEL = r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?"
+_REGISTRY = _HOST_LABEL + r"(?:\." + _HOST_LABEL + r")*(?::[0-9]{1,5})?"
+_NAME_COMPONENT = r"[a-z0-9]+(?:(?:\.|_|__|-+)[a-z0-9]+)*"
+_IMAGE = (r"^(?=[^@]{1,255}@)(?:" + _REGISTRY + r"/)?" + _NAME_COMPONENT + r"(?:/" + _NAME_COMPONENT + r")*"
+          r"@sha256:[0-9a-f]{64}$")
 _SHA256 = r"^[0-9a-f]{64}$"
 
 # A Debian version (Debian Policy 5.6.12): [epoch:]upstream_version[-debian_revision], at most 80 characters.

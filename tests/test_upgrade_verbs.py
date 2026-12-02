@@ -3,6 +3,7 @@ Every name, image and digest here is a placeholder."""
 
 import ast
 import os
+import time
 import unittest
 
 from common import upgrade_verbs as uv
@@ -123,6 +124,41 @@ class TestTable(unittest.TestCase):
             uv.build("apt-upgrade", RID, ["jq", "1.0"], True)             # a bool is not Unix seconds
         with self.assertRaises(uv.VerbError):
             uv.build("reboot")
+
+    def test_image_reference(self):
+        rx = uv.ARG_RE["image"]
+        d = "@sha256:" + "1a" * 32
+        for good in ("registry.example.com/team/wiki", "registry.example.com:5000/team/wiki",
+                     "localhost:5000/team/wiki", "registry.example.com/wiki", "team/wiki", "wiki",
+                     "registry-1.example.com/a.b/c_d/e__f/g--h", "registry.example.com:443/x/y/z",
+                     "registry.example.com/" + "a" * 234):
+            self.assertTrue(rx.fullmatch(good + d), good)
+        for bad in ("registry.example.com/team/../wiki", "registry.example.com/team/./wiki",
+                    "registry.example.com/team//wiki", "registry.example.com/team/wiki/", "/team/wiki",
+                    "registry.example.com/../wiki", "registry.example.com/.wiki", "registry.example.com/wiki.",
+                    "registry.example.com/Team/wiki", "registry.example.com/team/Wiki", "Registry.example.com/wiki",
+                    "registry.example.com/team/wiki:1.0", "registry.example.com:/wiki",
+                    "registry.example.com:123456/wiki", "registry.example.com:50a/wiki", "-registry.example.com/w",
+                    "registry.example.com/te___am", "registry.example.com/team/wiki_", "localhost:5000",
+                    "registry.example.com/" + "a" * 235, ""):
+            self.assertIsNone(rx.fullmatch(bad + d), bad)
+        for bad in ("registry.example.com/team/wiki:latest", "registry.example.com/team/wiki@sha256:" + "1a" * 31,
+                    "registry.example.com/team/wiki@sha256:" + "1A" * 32,
+                    "registry.example.com/team/wiki@sha512:" + "1a" * 64, "registry.example.com/team/wiki" + d + d):
+            self.assertIsNone(rx.fullmatch(bad), bad)
+        self.assertEqual(uv.check_middle("compose-pull-up", ["webapps", "wiki", "localhost:5000/team/wiki" + d]),
+                         {"project": "webapps", "service": "wiki", "image": "localhost:5000/team/wiki" + d})
+
+    def test_image_pattern_does_not_backtrack(self):
+        rx = uv.ARG_RE["image"]
+        d = "@sha256:" + "1a" * 32
+        adversarial = ["a" + "-" * 250 + "!" + d, "a" + "-a" * 125 + "-" + d, "a" + "_a" * 120 + "___" + d,
+                       ("a." * 120) + "." + d, "a" * 100 + ":" + "1" * 150 + d, ("a/" * 126) + d,
+                       "a" + "-" * 100000 + d, ("a." * 50000) + "A" + d, "a" * 200000]
+        for s in adversarial:
+            t0 = time.perf_counter()
+            self.assertIsNone(rx.fullmatch(s), s[:40])
+            self.assertLess(time.perf_counter() - t0, 0.25, s[:40])
 
     def test_command_length_cap(self):
         long_image = "registry.example.com/" + "a" * 170 + "@sha256:" + "1a" * 32

@@ -42,8 +42,13 @@ space, a trailing space, a non-ASCII character.
 | `kube-set-image`  | namespace, kind/name, container, image | `kube-undo`     | yes                                | 600 s   |
 | `binary-swap`     | name, version, sha256                  | `binary-undo`   | yes                                | 300 s   |
 
-Every forward verb ends with `not-after`. An image is always named by digest (`<repository>@sha256:<64 hex>`), never
-by tag. Every argument pattern is anchored and admits no space, quote or shell metacharacter. The timeout is how
+Every forward verb ends with `not-after`. An image is always named by digest, never by tag:
+`[<registry>[:<port>]/]<name>@sha256:<64 hex>`. The name follows the repository name grammar of the OCI
+distribution spec (`spec.md`, "Pulling manifests"): lower case components of letters and digits joined by `.`, `_`,
+`__` or hyphens, separated by `/`, so no empty, `.` or `..` component and no upper case. The registry is lower case
+host labels with an optional port of up to five digits (`registry.example.com:5000/team/wiki@sha256:...`).
+Registry, port, `/` and name together are at most 255 characters, the client limit the same spec notes.
+Every argument pattern is anchored and admits no space, quote or shell metacharacter. The timeout is how
 long the adapter waits for one gate call, ssh included; a gate call is never retried. An apt downgrade can break
 dependencies, so `apt-upgrade` has no automatic undo: `apt-undo` is a separate, deliberate step.
 
