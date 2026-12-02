@@ -71,7 +71,7 @@ unit under DynamicUser: the unit starts, capset from the job is SIGSYS, chown, s
 `tests/test_unit_start.py` checks the rendered lines and, as root or with `ITEM17_LIVE_SYSTEMD=1`, starts `/bin/true`
 under the [Service] lines generated for the example classes (minus their user, folders and credentials).
 
-Not adopted, with the reason (details in the research note):
+Not adopted, with the reason:
 
 - `RestrictFileSystems=`, `SocketBindAllow/Deny=`, `RestrictNetworkInterfaces=`: need `BPF_FRAMEWORK`. On this build
   systemd accepts them without a warning and enforces nothing (tested). The generator never writes them, so nobody
@@ -79,8 +79,8 @@ Not adopted, with the reason (details in the research note):
 - `PrivateUsers=yes`: group and ACL access keep working (tested), but every file owner outside the job's own uid
   shows as `nobody`. Queue consumers decide WHO wrote a file by its owner uid (the kernel's answer), and that check
   would break. Later, per class, after a TEST.
-- `RestrictAddressFamilies=AF_UNIX`: every PrivateNetwork class talks to its bridge on 127.0.0.1, and the three host
-  network classes need IP. No class fits today.
+- `RestrictAddressFamilies=AF_UNIX`: every PrivateNetwork class talks to its bridge on 127.0.0.1, and a class
+  without a private network (backup, a fixed forwarder) needs IP. No class fits today.
 - `RootDirectory=`/`RootImage=`, nspawn, bubblewrap inside jobs: the unit already is the sandbox; `RestrictNamespaces`
   correctly blocks nested namespaces. firejail is setuid root with a root escalation history. gVisor and Kata are a
   container runtime per job on a one-host system: cost without a matching gain. (A small shell container such as

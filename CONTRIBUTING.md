@@ -12,7 +12,7 @@ has the label list and the full flow.
 For this repository in particular:
 
 - A change to the mint, the gate, the nft rules, the unit hardening or the secret guard needs a test that fails
-  without it, and a line in `docs/limits.md` or the threat notes when it changes what is protected.
+  without it, and a line in `docs/limits.md` or the threat model in `docs/design-notes.md` when it changes what is protected.
 - Site-specific adapters belong in your own site package (see `examples/site-package/`), not in the core. Tell us
   about good ones and we will link them.
 - No real hosts, addresses, ids or tokens in tests or examples. Use the documented fake set: `example.com` and its
