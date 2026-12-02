@@ -47,6 +47,18 @@ by tag. Every argument pattern is anchored and admits no space, quote or shell m
 long the adapter waits for one gate call, ssh included; a gate call is never retried. An apt downgrade can break
 dependencies, so `apt-upgrade` has no automatic undo: `apt-undo` is a separate, deliberate step.
 
+An apt version follows Debian Policy 5.6.12: `[epoch:]upstream_version[-debian_revision]`, at most 80 characters.
+The epoch is digits; the upstream version starts with a digit, so a version can never start with `-` (an option)
+or `~`; a hyphen appears only when a revision follows it; a colon only ends the epoch.
+
+## What a gate must do with the words
+
+The table checks words; it does not run anything. A gate that runs a command from them:
+
+- passes each word to the program as its own argv element, never through a shell. For `apt-upgrade` the package
+  and version go to `apt-get` as ONE argv element, `<pkg>=<version>`, after the gate's own fixed options, so
+  neither half can be read as an option or expanded by a shell.
+
 ## Deny lists
 
 Some things no upgrade gate should change on its own. `denied(verb, args, extra)` names the reason, or returns

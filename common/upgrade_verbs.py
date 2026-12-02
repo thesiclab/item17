@@ -43,12 +43,19 @@ NOT_AFTER_RE = re.compile(r"^[0-9]{10}$")
 _IMAGE = r"^[a-z0-9][a-z0-9./_-]{0,199}@sha256:[0-9a-f]{64}$"
 _SHA256 = r"^[0-9a-f]{64}$"
 
+# A Debian version (Debian Policy 5.6.12): [epoch:]upstream_version[-debian_revision], at most 80 characters.
+# The epoch is an unsigned integer. The upstream version starts with a digit (so a version can never be read as an
+# option or begin with a tilde) and holds A-Z a-z 0-9 . + ~ and, only when a revision follows, hyphens; the revision
+# (after the last hyphen) holds A-Z a-z 0-9 . + ~. No colon outside the epoch. The classes exclude the hyphen that
+# separates them, so the match is a single pass.
+_APT_VERSION = r"^(?=.{1,80}$)(?:[0-9]{1,9}:)?[0-9][A-Za-z0-9.+~]*(?:-[A-Za-z0-9.+~]+)*$"
+
 # Argument patterns, by name. Every pattern is anchored and admits no space, quote or shell metacharacter.
 ARG_RE: dict[str, re.Pattern] = {
     "run": RUN_ID_RE,
     "not-after": NOT_AFTER_RE,
     "pkg": re.compile(r"^[a-z0-9][a-z0-9.+-]{0,99}$"),
-    "apt-version": re.compile(r"^[A-Za-z0-9.+~:-]{1,80}$"),
+    "apt-version": re.compile(_APT_VERSION),
     "project": re.compile(r"^[a-z0-9][a-z0-9_-]{0,39}$"),
     "service": re.compile(r"^[a-z0-9][a-z0-9_.-]{0,62}$"),
     "image": re.compile(_IMAGE),

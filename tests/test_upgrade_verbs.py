@@ -66,9 +66,27 @@ class TestTable(unittest.TestCase):
         for name, rx in uv.ARG_RE.items():
             self.assertTrue(rx.pattern.startswith("^") and rx.pattern.endswith("$"), name)
             for ch in " '\";|&$`()<>\\*?!{}[]#~\t\n":
-                if name == "apt-version" and ch == "~":
-                    continue   # Debian versions use ~ (sorts before anything); never a shell word start here
                 self.assertIsNone(rx.fullmatch("a" + ch + "1"), (name, ch))
+                if not (name == "apt-version" and ch == "~"):   # Debian versions use ~ after the first digit
+                    self.assertIsNone(rx.fullmatch("1" + ch + "1"), (name, ch))
+
+    def test_apt_version(self):
+        rx = uv.ARG_RE["apt-version"]
+        for good in ("1.0", "1.7.1-3build1", "1:2.3.4-1ubuntu0.1", "2.0~rc1-1", "0.19+dfsg-2~24.04.1",
+                     "1.2-3-4", "10:1", "1:0", "1" * 80, "123456789:1.0"):
+            self.assertTrue(rx.fullmatch(good), good)
+        for bad in ("--allow-unauthenticated", "-1.0", "-oDir::Cache=x", "~1", "~", "", ":1.0", "1:", "1:~1",
+                    "1:-1", "1:a1", "a1.0", "A1", "1.0-", "1--2", "1-", "1:2:3", "1.0:1", "1.0_1", "1.0/1",
+                    "1234567890:1", "1" * 81, "1.0\n"):
+            self.assertIsNone(rx.fullmatch(bad), bad)
+        with self.assertRaises(uv.VerbError):
+            uv.build("apt-upgrade", RID, ["jq", "--allow-unauthenticated"], NOT_AFTER)
+        with self.assertRaises(uv.VerbError):
+            uv.check_middle("apt-upgrade", ["jq", "~"])
+        with self.assertRaises(uv.VerbError):
+            uv.parse(f"apt-upgrade {RID} jq -1.0 {NOT_AFTER}")
+        self.assertEqual(uv.build("apt-upgrade", RID, ["jq", "1:1.7.1-3build1"], NOT_AFTER),
+                         f"apt-upgrade {RID} jq 1:1.7.1-3build1 {NOT_AFTER}")
 
     def test_metacharacters_refused_in_every_argument(self):
         bad = [";id", "a b", "$(id)", "`id`", "a|b", "a&b", "a\nb", "'x'", '"x"', "../x", "", "a>b", "*"]
