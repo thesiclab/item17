@@ -160,6 +160,28 @@ class TestTable(unittest.TestCase):
             self.assertIsNone(rx.fullmatch(s), s[:40])
             self.assertLess(time.perf_counter() - t0, 0.25, s[:40])
 
+    def test_build_refuses_unused_arguments(self):
+        cases = [(("apt-undo", RID, ["jq"], NOT_AFTER), "apt-undo: takes no arguments, not-after"),   # Codex F6
+                 (("apt-undo", RID, ["jq"]), "apt-undo: takes no arguments"),
+                 (("kube-undo", RID, (), NOT_AFTER), "kube-undo: takes no not-after"),
+                 (("helm-rollback", RID, [], 0), "helm-rollback: takes no not-after"),
+                 (("status", RID), "status: takes no run-id"),
+                 (("status", None, ["x"]), "status: takes no arguments"),
+                 (("status", None, (), NOT_AFTER), "status: takes no not-after"),
+                 (("status", RID, ["x"], NOT_AFTER), "status: takes no run-id, arguments, not-after")]
+        for call, msg in cases:
+            with self.assertRaises(uv.VerbError, msg=call) as cm:
+                uv.build(*call)
+            self.assertEqual(str(cm.exception), msg)
+        with self.assertRaises(uv.VerbError):
+            uv.build("apt-upgrade", RID, ["jq", "1.0", "extra"], NOT_AFTER)   # one word too many
+        with self.assertRaises(uv.VerbError):
+            uv.build("apt-upgrade", RID, "jq", NOT_AFTER)                     # a string is not a list
+        self.assertEqual(uv.build("apt-undo", RID), f"apt-undo {RID}")
+        self.assertEqual(uv.build("apt-undo", RID, []), f"apt-undo {RID}")
+        self.assertEqual(uv.build("apt-upgrade", RID, ("jq", "1.0"), NOT_AFTER),
+                         f"apt-upgrade {RID} jq 1.0 {NOT_AFTER}")
+
     def test_command_length_cap(self):
         long_image = "registry.example.com/" + "a" * 170 + "@sha256:" + "1a" * 32
         self.assertTrue(uv.ARG_RE["image"].fullmatch(long_image))

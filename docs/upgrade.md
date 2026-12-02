@@ -27,7 +27,8 @@ status
   (`make_run_id`).
 - `not-after`: Unix seconds, 10 digits. The gate refuses after it, read as the last thing before acting.
 
-`build()` makes the string and refuses one the table does not accept; `parse()` is the gate's side and refuses
+`build()` makes the string and refuses one the table does not accept, including an argument the verb does not
+use (a package or a not-after given to an undo verb, anything given to `status`): it refuses, it never drops one; `parse()` is the gate's side and refuses
 anything else: an unknown verb, a wrong number of words, a word that does not match its pattern, a tab, a double
 space, a trailing space, a non-ASCII character. `check_middle()` checks a proposal's arguments (no run-id, no
 not-after) against the same patterns and the same 1024-character budget, counting the verb, the fixed-width run-id

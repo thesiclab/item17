@@ -296,9 +296,23 @@ def _forward_length(verb: str, middle: list[str]) -> int:
 
 
 def build(verb: str, run_id: str | None = None, args=(), not_after: int | None = None) -> str:
-    """The exact string sent over ssh. Forward verbs need run_id, args and not_after; undo verbs run_id only."""
+    """The exact string sent over ssh. Forward verbs need run_id, args and not_after; undo verbs run_id only;
+    `status` nothing. An argument the verb does not use is refused, never dropped."""
     if verb not in VERBS:
         raise VerbError(f"unknown verb {str(verb)[:40]!r}")
+    args = list(args) if isinstance(args, (list, tuple)) else args
+    if not isinstance(args, list):
+        raise VerbError(f"{verb}: args must be a list")
+    if verb not in FORWARD:
+        unused = []
+        if verb == "status" and run_id is not None:
+            unused.append("run-id")
+        if args:
+            unused.append("arguments")
+        if not_after is not None:
+            unused.append("not-after")
+        if unused:
+            raise VerbError(f"{verb}: takes no {', '.join(unused)}")
     if verb == "status":
         words: list[str] = []
     elif verb in UNDO:
@@ -306,7 +320,7 @@ def build(verb: str, run_id: str | None = None, args=(), not_after: int | None =
     else:
         if not isinstance(not_after, int) or isinstance(not_after, bool):
             raise VerbError(f"{verb}: not-after must be Unix seconds")
-        words = [run_id, *list(args), str(not_after)]
+        words = [run_id, *args, str(not_after)]
     _check(verb, words)
     s = " ".join([verb, *words])
     if len(s) > MAX_COMMAND:
