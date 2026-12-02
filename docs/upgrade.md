@@ -28,9 +28,9 @@ status
 - `not-after`: Unix seconds, 10 digits. The gate refuses after it, read as the last thing before acting.
 
 `build()` makes the string and refuses one the table does not accept, including an argument the verb does not
-use (a package or a not-after given to an undo verb, anything given to `status`): it refuses, it never drops one; `parse()` is the gate's side and refuses
-anything else: an unknown verb, a wrong number of words, a word that does not match its pattern, a tab, a double
-space, a trailing space, a non-ASCII character. `check_middle()` checks a proposal's arguments (no run-id, no
+use (a package or a not-after given to an undo verb, anything given to `status`): it refuses, it never drops one.
+`parse()` is the gate's side and refuses anything else: an unknown verb, a wrong number of words, a word that does
+not match its pattern, a tab, a double space, a trailing space, a non-ASCII character. `check_middle()` checks a proposal's arguments (no run-id, no
 not-after) against the same patterns and the same 1024-character budget, counting the verb, the fixed-width run-id
 and not-after and the spaces, so a proposal whose command could not be built never gets an approval button.
 
@@ -79,7 +79,7 @@ Some things no upgrade gate should change on its own. `denied(verb, args, extra)
 A gate must look the package name up as an exact installed binary package before running apt, and must run the
 deny check on the resolved name (see "What a gate must do with the words").
 
-Built in (a site cannot remove these):
+Built in (a site cannot remove or weaken these):
 
 - packages (`apt-upgrade`), exactly these: the kernel (`linux-*`), cluster tools (`kube*`), container runtimes
   (`containerd*`, `docker-ce*`, `docker.io`, `runc`, `podman`, `cri-o`), GPU drivers (`nvidia-*`), ssh
