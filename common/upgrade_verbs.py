@@ -25,7 +25,8 @@ Deny lists: the built-in lists below hold what no upgrade gate should ever chang
 container runtime, ssh, sudo, the framework itself, the cluster's system namespaces). A site adds its own entries
 (its monitoring, its integrity watchers, a namespace that must never change without a person) with `extra_deny()`;
 a site can only add entries, never remove a built-in one. The adapter and the host gate each build their extra list
-from their own root-owned config and both refuse a hit.
+from their own root-owned config and both refuse a hit. A gate looks an apt package name up as an exact installed
+binary package before running apt and runs the deny check on the resolved name.
 """
 
 from __future__ import annotations
@@ -54,7 +55,10 @@ _APT_VERSION = r"^(?=.{1,80}$)(?:[0-9]{1,9}:)?[0-9][A-Za-z0-9.+~]*(?:-[A-Za-z0-9
 ARG_RE: dict[str, re.Pattern] = {
     "run": RUN_ID_RE,
     "not-after": NOT_AFTER_RE,
-    "pkg": re.compile(r"^[a-z0-9][a-z0-9.+-]{0,99}$"),
+    # Debian Policy 5.6.1: lower case letters, digits, + - and .; at least two characters; an alphanumeric first.
+    # apt-get can resolve a name that is no exact package by pattern, so a gate looks the name up as an exact
+    # installed binary package first and runs denied() on the resolved name (docs/upgrade.md).
+    "pkg": re.compile(r"^[a-z0-9][a-z0-9.+-]{1,99}$"),
     "apt-version": re.compile(_APT_VERSION),
     "project": re.compile(r"^[a-z0-9][a-z0-9_-]{0,39}$"),
     "service": re.compile(r"^[a-z0-9][a-z0-9_.-]{0,62}$"),

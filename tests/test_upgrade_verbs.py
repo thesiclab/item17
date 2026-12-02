@@ -70,6 +70,16 @@ class TestTable(unittest.TestCase):
                 if not (name == "apt-version" and ch == "~"):   # Debian versions use ~ after the first digit
                     self.assertIsNone(rx.fullmatch("1" + ch + "1"), (name, ch))
 
+    def test_apt_package_name(self):
+        rx = uv.ARG_RE["pkg"]
+        for good in ("jq", "g++", "libc6", "libstdc++6", "docker.io", "0ad", "x" * 100):
+            self.assertTrue(rx.fullmatch(good), good)
+        for bad in ("j", "0", "", "-jq", ".jq", "+jq", "Jq", "jQ", "jq_1", "jq*", "jq?", "jq^", "jq$", "jq[1]",
+                    "jq:amd64", "jq/stable", "jq=1.0", "x" * 101):
+            self.assertIsNone(rx.fullmatch(bad), bad)
+        with self.assertRaises(uv.VerbError):
+            uv.check_middle("apt-upgrade", ["j", "1.0"])
+
     def test_apt_version(self):
         rx = uv.ARG_RE["apt-version"]
         for good in ("1.0", "1.7.1-3build1", "1:2.3.4-1ubuntu0.1", "2.0~rc1-1", "0.19+dfsg-2~24.04.1",

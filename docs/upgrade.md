@@ -58,11 +58,18 @@ The table checks words; it does not run anything. A gate that runs a command fro
 - passes each word to the program as its own argv element, never through a shell. For `apt-upgrade` the package
   and version go to `apt-get` as ONE argv element, `<pkg>=<version>`, after the gate's own fixed options, so
   neither half can be read as an option or expanded by a shell.
+- REQUIRED for `apt-upgrade`: before it runs apt, the gate looks the package name up as an exact installed binary
+  package, and runs the deny check (`denied()`, with the site's extra list) on the resolved name. apt-get can
+  resolve an argument that names no exact package by pattern, so a name the table accepts (a package name per
+  Debian Policy 5.6.1: lower case letters, digits, `+`, `-`, `.`, at least two characters, an alphanumeric first)
+  could otherwise reach a denied package. A name that is not exactly one installed package is refused.
 
 ## Deny lists
 
 Some things no upgrade gate should change on its own. `denied(verb, args, extra)` names the reason, or returns
 `None`; both the adapter and the gate refuse a hit, so a proposal that names one never gets an approval button.
+A gate must look the package name up as an exact installed binary package before running apt, and must run the
+deny check on the resolved name (see "What a gate must do with the words").
 
 Built in (a site cannot remove these):
 
