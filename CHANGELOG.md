@@ -30,6 +30,10 @@ First public release.
   gone and only the operator is a member (purge no longer removes them by name, and never empties the operator's
   queue), and the folders it recorded, `<etc>` and `/etc/sysusers.d` included; install-class and seal undos remove
   the folders their runs created, when empty (issue #19).
+- install-core's negative connect test accepts the framework's own socket unit on the adapter port, so the sign-off
+  passes on a fresh machine (issue #11).
+- `item17 preflight` names the TPM2 libraries (libtss2) `systemd-creds` needs when they are missing, and the
+  quickstart installs them in step 0 (issue #12).
 - A class undo no longer prints "groupdel ." for a class without groups of its own (issue #23).
 - install-core's apply defines the group helpers it calls, so it records only the operator's groups it creates
   (issue #32).
@@ -47,7 +51,7 @@ First public release.
   rules, migrate records, templates with placeholders of their own, generator plugins, extra secret shapes,
   gateway routes with a client module, extra deny rules for the Claude job settings) and a sample Zabbix adapter.
 - The `item17` command: preflight, init-site, install-core, upgrade, uninstall, install-class, remove-class,
-  migrate, seal, pin, pin-claude, close, egress-lock, check, doctor, inventory, undo. Every root subcommand
+  migrate, seal, pin, pin-claude, close, egress-lock, check, doctor, run, shell, inventory, undo. Every root subcommand
   prints its plan, asks y/N, writes its undo first and supports `--simulate --root DIR`.
 - The job-side client library (`client/`), the alert path (journal or Telegram sender), the journal reader
   (jread), the secret guard, the nightly check, the backup coverage check.
@@ -75,3 +79,5 @@ First public release.
 - Manifests: `after_run` (a helper started after every run of the main unit, with its own token); `[classes]
   queue_names` and `state_binds` in site.toml; migrate records name operator units that moved to a system unit.
 - `tools/scrub-check --allow tools/scrub-allow.txt .`, the privacy check this repository runs on itself.
+- Docs: `docs/quickstart.md` (the fresh path), `docs/existing-setup.md` (moving jobs you already run, step by step;
+  issue #25), `docs/hardening.md`, `docs/limits.md`, `docs/design-notes.md`, `docs/aws-ebs.md`.
