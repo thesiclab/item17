@@ -4,9 +4,9 @@ All notable changes to this project are written here. Versions follow SemVer; wh
 minor release may change behaviour. The manifest `schema = 1` and the token claims are versioned on their own and
 change only with a migration note.
 
-## 0.1.0 (unreleased)
+## 0.1.0 (2026-12-01)
 
-First public release.
+First public release. Known issues: #33, #34, #35, #39 (README, Known issues).
 
 - Hardening defaults: every generated job unit also gets PrivateIPC, MemoryDenyWriteExecute,
   `SystemCallFilter=~@privileged:EPERM @resources:EPERM` then a plain `~capset` (so systemd 255 drops a

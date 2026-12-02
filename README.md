@@ -40,9 +40,24 @@ job is planned, not built (see [docs/limits.md, "Not built yet"](docs/limits.md#
 
 ## Status
 
-v0.1, unreleased. It runs one real box with 24 classes (see [docs/real-box.md](docs/real-box.md)). Tested on Ubuntu
+v0.1.0. It runs one real box with 24 classes (see [docs/real-box.md](docs/real-box.md)). Tested on Ubuntu
 24.04, amd64 only: that box, and both ways in run end to end on a fresh Ubuntu 24.04 VM. Two people, no support promise. Read [docs/limits.md](docs/limits.md) before you rely on it,
 and [docs/design-notes.md](docs/design-notes.md) for why it is built this way.
+
+### Known issues
+
+Open bugs in 0.1.0, each with a planned fix. None of them weakens a job's sandbox, the gate or the gateway; they
+are clean-up and undo gaps, mostly on the existing-setup (migrate) path.
+
+- [#33](https://github.com/thesiclab/item17/issues/33): a class's plan, undo and `remove-class` name the wrong group
+  when `site.toml` sets a queue alias, and leave a `[service]` class's ingress group behind.
+- [#34](https://github.com/thesiclab/item17/issues/34): the undo of a cron migration that stopped before its cutover
+  refuses; the old crontab line is still live, so remove the class with its own undo.
+- [#35](https://github.com/thesiclab/item17/issues/35): the close removes an old unit but leaves its drop-in folder,
+  which `item17 check` then reports every night.
+- [#39](https://github.com/thesiclab/item17/issues/39): for a user-timer migration, an old `.socket` stays enabled at
+  the cutover and the close does not see it. Until the fix, do not list a socket in a migrate record; disable it by
+  hand.
 
 ## Requirements
 
