@@ -1,0 +1,17 @@
+// Item 17 site: a static-assets-only Cloudflare Worker served at item17.thesiclab.ai.
+// Deployed by .github/workflows/deploy-site.yml after the operator approves the "production" environment.
+// Docs: https://developers.cloudflare.com/workers/static-assets/ and
+// https://developers.cloudflare.com/workers/configuration/routing/custom-domains/
+{
+  "name": "item17-site",
+  "compatibility_date": "2026-12-07",
+  "assets": {
+    "directory": "./site",
+    "html_handling": "auto-trailing-slash"
+  },
+  "routes": [
+    { "pattern": "item17.thesiclab.ai", "custom_domain": true }
+  ],
+  "workers_dev": false,
+  "preview_urls": false
+}
