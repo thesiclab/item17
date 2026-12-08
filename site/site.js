@@ -1,8 +1,6 @@
 'use strict';
 
-const terminal = document.querySelector('.terminal');
 const lines = [...document.querySelectorAll('#transcript code > span')];
-const tally = [...document.querySelectorAll('[data-tally]')].map(node => [node, Number(node.textContent)]);
 const flow = document.querySelector('#request-flow');
 const chain = document.querySelector('.chain');
 const states = [...document.querySelectorAll('#request-controls button')];
@@ -19,11 +17,7 @@ let paused = false;
 function render() {
   const progress = Math.min(1, elapsed / replayDuration);
   for (const [index, line] of lines.entries()) {
-    line.toggleAttribute('data-pending', progress < index / lines.length);
-  }
-  for (const [node, total] of tally) {
-    const value = String(Math.floor(total * progress));
-    if (node.textContent !== value) node.textContent = value;
+    line.toggleAttribute('data-pending', progress < index / (lines.length - 1));
   }
 }
 
@@ -61,14 +55,13 @@ const enter = new IntersectionObserver(entries => {
   for (const { target, isIntersecting } of entries) {
     if (!isIntersecting) continue;
     enter.unobserve(target);
-    if (target === terminal) replay();
-    else trace(target);
+    trace(target);
   }
 }, { threshold: 0.25 });
 
 function setMotionPreference() {
   controls.hidden = reduce.matches;
-  for (const panel of [terminal, flow, chain]) {
+  for (const panel of [flow, chain]) {
     if (reduce.matches) {
       enter.unobserve(panel);
       delete panel.dataset.tracing;
@@ -92,7 +85,6 @@ pause.addEventListener('click', () => {
 });
 
 document.querySelector('#replay').addEventListener('click', () => {
-  enter.unobserve(terminal);
   replay();
   trace(flow);
 });

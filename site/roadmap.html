@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark light">
-  <meta name="description" content="Item 17 development ledger: what exists in the repository, what is planned, and where to contribute.">
+  <meta name="description" content="What’s in Item 17 v0.1, what runs on the reference box, and what contributors can work on next.">
   <title>Roadmap — Item 17</title>
   <link rel="stylesheet" href="site.css">
 </head>
@@ -18,78 +18,68 @@
     <div class="roadmap-hero">
       <p class="label"><span class="signal" aria-hidden="true"></span> Item 17 / development ledger</p>
       <h1>Roadmap.</h1>
-      <p class="lede">What exists in the checkout, what we want to change next, and what would help. Plans, not release dates.</p>
+      <p class="lede">What’s in v0.1, what runs on the reference box, and where contributors can help.</p>
       <!-- CONTRIBUTING.md first two paragraphs. -->
       <div class="actions">
-        <a class="button primary" href="https://github.com/thesiclab/item17/issues">Find an issue <span aria-hidden="true">↗</span></a>
-        <a class="button" href="https://github.com/thesiclab/item17/blob/main/CONTRIBUTING.md">How to contribute <span aria-hidden="true">↗</span></a>
+        <a class="button primary" href="https://github.com/thesiclab/item17/blob/main/docs/quickstart.md">Read the quickstart <span aria-hidden="true">↗</span></a>
+        <a class="button" href="https://github.com/thesiclab/item17/issues">Find an issue <span aria-hidden="true">↗</span></a>
       </div>
     </div>
 
     <section class="panel ledger-phase" aria-labelledby="shipped">
       <header class="phase-header">
         <!-- README.md Status; CHANGELOG.md §0.1.0 (unreleased). -->
-        <h2 id="shipped">Shipped in the checkout</h2>
-        <p>The v0.1 framework exists in source. A tagged release has not shipped.</p>
+        <h2 id="shipped">Shipped in the repo · v0.1</h2>
+        <p>Available from source. v0.1 is unreleased.</p>
       </header>
-      <div class="ledger-head" aria-hidden="true"><span>Item</span><span>Status</span><span>Evidence / issues</span><span>Doc</span></div>
+      <div class="ledger-head" aria-hidden="true"><span>Item</span><span>Status</span><span>Issues</span><span>Evidence</span></div>
       <ul class="ledger" role="list">
-        <!-- README.md chain and Requirements; docs/real-box.md installation order. -->
-        <li><div><h3>Job isolation and the gateway chain</h3><p>Mint, bridge, gate, agentgateway, sealed credentials and negative testing.</p></div><span class="pill good">In v0.1</span><a href="index.html#proof">Pilot B excerpt</a><a href="https://github.com/thesiclab/item17/blob/main/README.md">Framework README</a></li>
-        <!-- README.md class setup and Two ways in; docs/quickstart.md steps 4–8; docs/limits.md §8. -->
-        <li><div><h3>Class installs and migration</h3><p>Strict TOML manifests, install-class, inventory and migrate, written undo scripts, and the optional AWS EBS adapter.</p></div><span class="pill good">In v0.1</span><a href="https://github.com/thesiclab/item17/blob/main/CHANGELOG.md">Changelog</a><a href="https://github.com/thesiclab/item17/blob/main/docs/quickstart.md">Quickstart</a></li>
+        <li><div><h3>Job isolation and the gateway chain</h3><p>Per-job Unix users, PrivateNetwork by default, and the mint → bridge → gate → agentgateway chain.</p></div><span class="pill good">In repo</span><a href="https://github.com/thesiclab/item17/issues?q=is%3Aissue+gateway">Gateway issues</a><a href="https://github.com/thesiclab/item17/blob/main/docs/design-notes.md">Design notes</a></li>
+        <li><div><h3>Class installs and migration</h3><p>Strict TOML manifests and <code>install-class</code> with a TEST for scheduled classes. <code>inventory</code>, <code>migrate</code> and <code>close</code> move an existing setup over.</p></div><span class="pill good">In repo</span><a href="https://github.com/thesiclab/item17/issues?q=is%3Aissue+migrate">Migration issues</a><div><a href="https://github.com/thesiclab/item17/blob/main/docs/quickstart.md#6-install-the-class">Class TEST</a> · <a href="https://github.com/thesiclab/item17/blob/main/docs/existing-setup.md">Migration guide</a></div></li>
+        <li><div><h3>Root undo and public scrub checks</h3><p>Root install steps print the plan, ask for confirmation, write undo first and can run against a temporary root. The scrub tool scans public material for private values.</p></div><span class="pill good">In repo</span><a href="https://github.com/thesiclab/item17/issues?q=is%3Aissue+scrub+OR+undo">Scrub or undo issues</a><div><a href="https://github.com/thesiclab/item17/blob/main/README.md#two-ways-in">Undo workflow</a> · <a href="https://github.com/thesiclab/item17/blob/main/tools/scrub_check.py">Scrub tool</a></div></li>
+        <li><div><h3>Optional AWS EBS adapter</h3><p>Uses fixed verbs to grow a cloud data volume and filesystem.</p></div><span class="pill good">In repo</span><a href="https://github.com/thesiclab/item17/issues?q=is%3Aissue+EBS">EBS issues</a><a href="https://github.com/thesiclab/item17/blob/main/docs/aws-ebs.md">Adapter guide</a></li>
       </ul>
     </section>
 
-    <section class="panel ledger-phase" aria-labelledby="in-progress">
+    <section class="panel ledger-phase" aria-labelledby="operator">
       <header class="phase-header">
-        <!-- v0.2 Item 32 plans: supplied site brief. README.md and docs/limits.md describe the checked-in operator trust boundary, not Item 32. -->
-        <h2 id="in-progress">In progress / v0.2 scope</h2>
-        <p>Package the Item 32 operator layer without changing what v0.1 promises.</p>
+        <!-- Item 32 status from the operator; behavior and limits from the skeptic and growth reviews. -->
+        <h2 id="operator">Running on the reference box · v0.2 integration</h2>
+        <p>Item 32 runs on one box and is not yet in the public repo. It comes to the framework in v0.2.</p>
       </header>
-      <div class="ledger-head" aria-hidden="true"><span>Item</span><span>Status</span><span>Evidence / issues</span><span>Doc</span></div>
+      <div class="ledger-head" aria-hidden="true"><span>Item</span><span>Status</span><span>Issues</span><span>Limits</span></div>
       <ul class="ledger" role="list">
-        <!-- Site brief v0.2 plan and designer panel; docs/limits.md §1 is the current state. -->
-        <li><div><h3>Operator layer and Sas Mode</h3><p>Integrate Free, Window and Touch approval tiers and time-boxed root access. Clarify operator wording and the trust boundary.</p></div><span class="pill wall">v0.2 plan</span><a href="https://github.com/thesiclab/item17/issues?q=Item+32">Find Item 32 issues</a><a href="https://github.com/thesiclab/item17/blob/main/docs/limits.md#1-the-operator-session-is-the-trust-anchor">Current operator boundary</a></li>
-        <!-- docs/quickstart.md step 2, CHANGELOG.md v0.1 site config; site brief requests prefix work in v0.2. -->
-        <li><div><h3>Configurable unit prefix</h3><p>Carry the existing v0.1 prefix setting through the operator integration.</p></div><span class="pill wall">v0.2 plan</span><a href="https://github.com/thesiclab/item17/issues?q=prefix">Find prefix issues</a><a href="https://github.com/thesiclab/item17/blob/main/docs/quickstart.md#2-write-the-site-config">Current config</a></li>
+        <li><div><h3>Item 32: operator approval and Sas Mode</h3><p>One human approver, Free / Window / Touch tiers per action, approval by WebAuthn hardware touch, and Lock up. Sas Mode requires a fresh hardware touch for root, for at most 24 hours. Off kills the root unit and its children, not changes already made outside it. Root commands are logged before execution, but stdin is not logged; the log is not a control against the operator.</p></div><span class="pill wall">Live on one box</span><a href="https://github.com/thesiclab/item17/issues?q=is%3Aissue+%22Item+32%22">Item 32 issues</a><a href="index.html#limits">Operator boundary and limits</a></li>
       </ul>
     </section>
 
     <section class="panel ledger-phase" aria-labelledby="next">
-      <header class="phase-header"><h2 id="next">Next</h2><p>Reduce class setup work and make an operator decision easier to audit.</p></header>
-      <div class="ledger-head" aria-hidden="true"><span>Item</span><span>Status</span><span>Evidence / issues</span><span>Doc</span></div>
+      <header class="phase-header"><h2 id="next">Next</h2><p>Reduce setup work and widen testing. Look for a <a href="https://github.com/thesiclab/item17/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22">good first issue</a> or open one to propose a change.</p></header>
+      <div class="ledger-head" aria-hidden="true"><span>Item</span><span>Status</span><span>Issues</span><span>Evidence</span></div>
       <ul class="ledger" role="list">
-        <!-- docs/limits.md §10. -->
-        <li><div><h3>One manifest and one command per job</h3><p>Today, script, manifest, any seals, then install-class. Plan a smaller workflow.</p></div><span class="pill">Not built</span><a href="https://github.com/thesiclab/item17/issues?q=manifest">Find manifest issues</a><a href="https://github.com/thesiclab/item17/blob/main/docs/limits.md#10-not-built-yet">Not built yet</a></li>
-        <!-- Supplied revision: signed, verifiable receipts and export are plans. docs/limits.md §3 describes current logging. -->
-        <li><div><h3>Signed audit receipts</h3><p>Plan verifiable receipts and an export an auditor can check.</p></div><span class="pill">Planned</span><a href="https://github.com/thesiclab/item17/issues?q=audit">Find audit issues</a><a href="https://github.com/thesiclab/item17/blob/main/docs/limits.md#3-what-the-gateway-sees-and-what-it-does-not">Current gate logging</a></li>
-        <!-- docs/limits.md §10; docs/quickstart.md introduction. -->
-        <li><div><h3>End-to-end VM quickstart</h3><p>Run the fresh-box walkthrough from start to finish in a throwaway VM.</p></div><span class="pill">Not run</span><a href="https://github.com/thesiclab/item17/issues?q=quickstart">Find quickstart issues</a><a href="https://github.com/thesiclab/item17/blob/main/docs/quickstart.md">Current walkthrough</a></li>
+        <li><div><h3>One manifest and one command per job</h3><p>Today: put the script in place, write the manifest, seal any credentials and run install-class.</p></div><span class="pill">Not built</span><a href="https://github.com/thesiclab/item17/issues?q=is%3Aissue+manifest">Manifest issues</a><a href="https://github.com/thesiclab/item17/blob/main/docs/limits.md#10-not-built-yet">Current limits</a></li>
+        <li><div><h3>End-to-end VM quickstart</h3><p>Run the fresh-box walkthrough from start to finish. So far it’s been run in simulation and in pieces on one real box.</p></div><span class="pill">Not run</span><a href="https://github.com/thesiclab/item17/issues?q=is%3Aissue+quickstart">Quickstart issues</a><a href="https://github.com/thesiclab/item17/blob/main/docs/quickstart.md">Current walkthrough</a></li>
+        <li><div><h3>Distribution packages</h3><p>No .deb, .rpm or per-distribution builds. Debian 13 and Fedora 41+ are untested; only Ubuntu 24.04 has been tested.</p></div><span class="pill">Not built</span><a href="https://github.com/thesiclab/item17/issues?q=is%3Aissue+distribution">Distribution issues</a><a href="https://github.com/thesiclab/item17/blob/main/docs/limits.md#9-where-it-runs">Where it runs</a></li>
       </ul>
     </section>
 
-    <section class="panel ledger-phase" aria-labelledby="later">
-      <header class="phase-header"><h2 id="later">Later</h2><p>Broaden the tested setup and reduce what the framework has to own.</p></header>
-      <div class="ledger-head" aria-hidden="true"><span>Item</span><span>Status</span><span>Evidence / issues</span><span>Doc</span></div>
+    <section class="panel ledger-phase" aria-labelledby="upstream">
+      <header class="phase-header"><h2 id="upstream">Upstream asks</h2><p>These features would let us delete code in the gate and mint rather than carry it ourselves.</p></header>
+      <div class="ledger-head" aria-hidden="true"><span>Item</span><span>Status</span><span>Issues</span><span>Evidence</span></div>
       <ul class="ledger" role="list">
-        <!-- docs/limits.md §§9–10; site brief requests distro testing. -->
-        <li><div><h3>Debian 13 and Fedora 41+</h3><p>Test both distributions before describing them as supported. Distribution packages are not built.</p></div><span class="pill">Untested</span><a href="https://github.com/thesiclab/item17/issues?q=distribution">Find distro issues</a><a href="https://github.com/thesiclab/item17/blob/main/docs/limits.md#9-where-it-runs">Where it runs</a></li>
-        <!-- Site brief: Slack sender is a plan. docs/quickstart.md steps 2, 4 describe existing senders. -->
-        <li><div><h3>Slack alert sender</h3><p>Explore an alternative to the current journal and Telegram senders.</p></div><span class="pill">Planned</span><a href="https://github.com/thesiclab/item17/issues?q=Slack">Find alert issues</a><a href="https://github.com/thesiclab/item17/blob/main/docs/quickstart.md#2-write-the-site-config">Current senders</a></li>
-        <!-- docs/hardening.md §1; docs/limits.md §6. -->
-        <li><div><h3>Landlock</h3><p>Explore additional self-restriction before a job parses untrusted input.</p></div><span class="pill">Not used</span><a href="https://github.com/thesiclab/item17/issues?q=Landlock">Find Landlock issues</a><a href="https://github.com/thesiclab/item17/blob/main/docs/hardening.md#1-what-every-job-unit-gets">Hardening defaults</a></li>
-        <!-- README.md Upstream; docs/limits.md §10. No upstream issue URLs in the checkout. -->
-        <li><div><h3>Upstream dependencies</h3><p>Agentgateway Unix listener with peer uid; Anthropic workload identity; actorToken from a file; systemd LoadCredential= as a per-run token minter.</p></div><span class="pill">Waiting upstream</span><a href="https://github.com/thesiclab/item17/issues?q=upstream">Find tracking issues</a><a href="https://github.com/thesiclab/item17/blob/main/README.md#upstream">Upstream list</a></li>
+        <li><div><h3>Unix socket peer uid</h3><p>An agentgateway Unix listener that exposes the peer uid to policy.</p></div><span class="pill">Ask</span><a href="https://github.com/thesiclab/item17/issues?q=is%3Aissue+%22peer+uid%22">Peer uid issues</a><a href="https://github.com/thesiclab/item17/blob/main/README.md#upstream">Upstream list</a></li>
+        <li><div><h3>Anthropic workload identity federation</h3><p>Workload identity federation for the Anthropic provider.</p></div><span class="pill">Ask</span><a href="https://github.com/thesiclab/item17/issues?q=is%3Aissue+federation">Federation issues</a><a href="https://github.com/thesiclab/item17/blob/main/README.md#upstream">Upstream list</a></li>
+        <li><div><h3>File-backed actor token</h3><p>Load agentgateway’s <code>actorToken</code> from a file.</p></div><span class="pill">Ask</span><a href="https://github.com/thesiclab/item17/issues?q=is%3Aissue+actorToken">Actor token issues</a><a href="https://github.com/thesiclab/item17/blob/main/README.md#upstream">Upstream list</a></li>
+        <li><div><h3>Systemd per-run minting</h3><p>Use systemd <code>LoadCredential=</code> as a per-run token minter.</p></div><span class="pill">Ask</span><a href="https://github.com/thesiclab/item17/issues?q=is%3Aissue+LoadCredential">Minting issues</a><a href="https://github.com/thesiclab/item17/blob/main/README.md#upstream">Upstream list</a></li>
       </ul>
     </section>
 
-    <div class="actions roadmap-end"><a class="button" href="index.html#start">Try v0.1 in a VM</a><a class="button" href="https://github.com/thesiclab/item17/releases">Watch for releases <span aria-hidden="true">↗</span></a></div>
+    <div class="actions roadmap-end"><a class="button" href="index.html#start">See the no-install preview</a></div>
   </main>
   <footer class="shell footer">
     <!-- README.md opening credit and License. -->
     <p>By <a href="https://thesiclab.mabus.ai">The SiC Lab</a> (Dan Pittman &amp; Mabus)</p>
-    <nav aria-label="Footer"><a href="https://github.com/thesiclab/item17/blob/main/LICENSE">Apache-2.0</a><a href="https://github.com/thesiclab/item17">GitHub</a><a href="index.html">Home</a></nav>
+    <nav aria-label="Footer"><a href="https://github.com/thesiclab/item17">GitHub</a><a href="https://thesiclab.mabus.ai/projects/item-17-framework/">Reference-box guide</a><a href="https://github.com/thesiclab/item17/blob/main/SECURITY.md">SECURITY.md</a><a href="https://github.com/thesiclab/item17/blob/main/CONTRIBUTING.md">Contributing: every change starts as an issue</a><a href="index.html">Home</a></nav>
   </footer>
 </body>
 </html>
