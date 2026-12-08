@@ -1,3 +1,6 @@
+/* Scale the whole page with the window on large screens (Dan 2026-12-07: 190% zoom on a 4K screen is the
+   intended look). 16px up to ~2000px wide, then grows with the viewport; browser zoom still works. */
+html { font-size: clamp(100%, .8vw, 200%); }
 :root {
   color-scheme: dark light;
   --bg: #101518;
@@ -54,13 +57,13 @@ small, .subtle { color: var(--muted); }
 .skip:focus { position: absolute; z-index: 1; top: .75rem; left: var(--gutter); background: var(--panel); padding: .65rem 1rem; }
 .topbar, .footer { display: flex; justify-content: space-between; gap: .5rem 1rem; align-items: center; flex-wrap: wrap; }
 .topbar { min-height: 4.25rem; border-bottom: 1px solid var(--rule); }
-.brand { display: inline-flex; align-items: center; gap: .65rem; font-weight: 700; color: var(--text); text-decoration: none; min-height: 44px; }
+.brand { display: inline-flex; align-items: center; gap: .65rem; font-weight: 700; color: var(--text); text-decoration: none; min-height: 2.75rem; }
 .mark { width: 1.15rem; aspect-ratio: 1; border: 2px solid var(--wall); border-right: 0; position: relative; }
 .mark::after { content: ''; position: absolute; inset: 0 0 0 auto; width: 2px; background: linear-gradient(var(--wall) 0 30%, transparent 30% 70%, var(--wall) 70%); }
 nav { display: flex; flex-wrap: wrap; align-items: center; gap: 0 1rem; font-size: .875rem; }
-nav a, .doc { display: inline-flex; align-items: center; min-height: 44px; }
+nav a, .doc { display: inline-flex; align-items: center; min-height: 2.75rem; }
 nav a[aria-current] { color: var(--text); font-weight: 700; text-decoration-thickness: .14em; }
-button, .button { display: inline-flex; gap: .5rem; align-items: center; justify-content: center; min-height: 44px; padding: .55rem .75rem; border: 1px solid var(--muted); border-radius: .3rem; background: var(--panel); color: var(--text); text-decoration: none; font-size: .8rem; line-height: 1.35; }
+button, .button { display: inline-flex; gap: .5rem; align-items: center; justify-content: center; min-height: 2.75rem; padding: .55rem .75rem; border: 1px solid var(--muted); border-radius: .3rem; background: var(--panel); color: var(--text); text-decoration: none; font-size: .8rem; line-height: 1.35; }
 button { cursor: pointer; }
 button:hover, .button:hover, button[aria-pressed="true"] { border-color: var(--link); color: var(--link); }
 .button.primary { border-color: var(--wall); background: var(--wall); color: var(--on-wall); font-weight: 700; }
@@ -134,7 +137,7 @@ blockquote { padding: .65rem 0 .65rem 1rem; border-inline-start: 3px solid var(-
 .limits-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .groups { margin-block: 1rem; }
 .groups details + details { border-top: 1px solid var(--rule); }
-.groups summary, .probe-excerpt summary { padding: .6rem .8rem; min-height: 44px; cursor: pointer; font-size: .9rem; }
+.groups summary, .probe-excerpt summary { padding: .6rem .8rem; min-height: 2.75rem; cursor: pointer; font-size: .9rem; }
 .groups details p { font-size: .9rem; padding: 0 1rem 0 1.6rem; margin: .3rem 0 .75rem; overflow-wrap: anywhere; }
 .proof-panel { margin-block: 1rem; }
 .refusals { padding: .4rem 1rem; }
@@ -179,7 +182,7 @@ blockquote { padding: .65rem 0 .65rem 1rem; border-inline-start: 3px solid var(-
 .ledger h3 { margin: 0 0 .3rem; }
 .ledger p { margin: 0; color: var(--muted); font-size: .9rem; }
 .ledger .mascot { margin-top: .55rem; }
-.ledger a { font-size: .875rem; overflow-wrap: anywhere; display: inline-flex; align-items: center; min-height: 44px; }
+.ledger a { font-size: .875rem; overflow-wrap: anywhere; display: inline-flex; align-items: center; min-height: 2.75rem; }
 .pill { display: inline-block; justify-self: start; font-size: .75rem; font-weight: 700; border: 1px solid var(--rule); border-radius: .25rem; padding: .15rem .4rem; }
 .roadmap-end { margin-top: 1.5rem; }
 
