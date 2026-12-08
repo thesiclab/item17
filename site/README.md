@@ -2,28 +2,12 @@
 
 The five plain static pages are `index.html` (Home), `proof.html`, `start.html`, `compare.html`, and `roadmap.html`. They share `site.css`, `site.js`, navigation, and footer links. Copy the contents of this directory to a web root and serve with any static server. There is no build, package install, third-party asset, or analytics configuration.
 
-## Caddy
+## Deploy
 
-Use a dedicated web root, not the repository root. The same Caddy `file_server` serves all five pages: `/` serves Home, and the other pages use their `.html` paths. The header policy is unchanged. Point the public DNS name at the serving host and configure Caddy:
-
-```caddyfile
-item17.mabus.ai {
-    root * /srv/www/item17
-    header {
-        Content-Security-Policy "default-src 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'none'; script-src 'self'; style-src 'self'; connect-src 'none'; font-src 'none'"
-        X-Content-Type-Options "nosniff"
-        X-Frame-Options "DENY"
-        Referrer-Policy "no-referrer"
-        Permissions-Policy "camera=(), microphone=(), geolocation=()"
-        Strict-Transport-Security "max-age=31536000"
-    }
-    file_server {
-        hide _headers README.md
-    }
-}
-```
-
-`_headers` is for Cloudflare Pages and static hosts that support its syntax. Caddy and the Python preview server do not read it. A Cloudflare proxy in front of Caddy still needs the Caddy headers; use validated TLS to the origin (Full (strict)). Update both header definitions together.
+The site is a static-assets Cloudflare Worker, `item17-site`, served at `item17.thesiclab.ai` (`wrangler.jsonc` at the
+repository root). `.github/workflows/deploy-site.yml` deploys it from `main` after the operator approves the
+`production` environment. `_headers` is applied by Workers static assets; `.assetsignore` keeps this README out of the
+upload. Check a deploy with `curl -sI https://item17.thesiclab.ai/` (the security headers from `_headers` must appear).
 
 ## Local smoke test
 
