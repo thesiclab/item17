@@ -16,6 +16,8 @@ tools/scrub_check.py	*	*	the checker's own rule tables
 tools/scrub-allow.txt	*	*	this file
 install/agw-negtest.sh	82	-9	a regular expression, not a uid
 README.md	*	thesiclab.mabus.ai	the published write-up (the guide) this repository links
+site/*.html	*	thesiclab.mabus.ai	public lab credit and reference-box guide in the site footer
+site/README.md	*	item17.mabus.ai	public hostname in the Caddy example
 NOTICE	1	thesiclab.mabus.ai	the credit line: the lab's site
 manifest/schema.py	*	github.io	the shared-hosting and public-suffix list the fetch route refuses
 manifest/schema.py	*	gitlab.io	the shared-hosting and public-suffix list the fetch route refuses

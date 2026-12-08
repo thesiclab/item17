@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <meta name="description" content="Check your box, try a no-install preview, or follow the Item 17 quickstart in a VM.">
+  <title>Get started — Item 17</title>
+  <link rel="stylesheet" href="site.css">
+  <script src="site.js" defer></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="shell topbar">
+    <a class="brand" href="index.html"><span class="mark" aria-hidden="true"></span> Item 17</a>
+    <nav aria-label="Main">
+      <a href="index.html">Home</a>
+      <a href="proof.html">Proof</a>
+      <a href="start.html" aria-current="page">Get started</a>
+      <a href="compare.html">Compare</a>
+      <a href="roadmap.html">Roadmap</a>
+      <a href="https://github.com/thesiclab/item17">GitHub</a>
+    </nav>
+  </header>
+  <main id="main" class="shell detail" tabindex="-1">
+    <section class="detail-section" id="start" aria-labelledby="start-title">
+    <p class="label">Try it / fresh VM or migration</p>
+    <!-- README.md Requirements and Two ways in; docs/quickstart.md introduction and steps 0–3; docs/existing-setup.md §§1–4. -->
+    <h1 id="start-title">Get started</h1>
+    <aside class="panel requirements" aria-labelledby="requirements-title">
+      <h3 id="requirements-title">Will it run on my box?</h3>
+      <ul class="host-checks">
+        <li><code>uname -r</code> — Linux 6.5 or later.</li>
+        <li><code>systemctl --version</code> — systemd 255 or later.</li>
+        <li><code>test -f /sys/fs/cgroup/cgroup.controllers</code> — an exit status of 0 indicates cgroup v2.</li>
+        <li><code>nft --version</code> — nftables installed.</li>
+        <li><code>uname -m</code> — <code>x86_64</code> (amd64), required by the pinned agentgateway build.</li>
+        <li><code>systemd-detect-virt --container</code> — should print <code>none</code>. For Docker or Proxmox LXC, use a VM or bare metal instead.</li>
+        <li><code>systemd-creds has-tpm2</code> — TPM2 is recommended, not required. Preflight warns if TPM2 or its libraries are missing; host-key-only sealing is weaker.</li>
+        <li><code>cat /proc/sys/kernel/core_pattern</code> — check for a piped crash collector. The Ubuntu quickstart turns off apport because it would receive a crashing job’s memory.</li>
+        <li><code>cat /etc/os-release</code> — Ubuntu 24.04 is the only tested distribution. Debian 13 and Fedora 41+ are likely to work, but are untested and preflight warns.</li>
+      </ul>
+      <p>Tested on one box. Two people. No support promise.</p>
+      <a href="https://github.com/thesiclab/item17/blob/main/README.md#requirements">Full requirements</a> · <a href="https://github.com/thesiclab/item17/blob/main/docs/limits.md">Limits: it boxes the jobs, not the person at the keyboard. Root is still root.</a>
+    </aside>
+    </section>
+
+    <section class="detail-section" id="preview" aria-labelledby="preview-title">
+    <h2 id="preview-title">Take a 10-minute look without installing</h2>
+    <p>This preview writes a checkout, build files and a scratch tree. It does not change your system configuration, users, firewall or running jobs.</p>
+    <ol class="walkthrough">
+      <li><div class="cmd panel"><pre tabindex="0"><code id="cmd-clone">git clone https://github.com/thesiclab/item17.git &amp;&amp; cd item17</code></pre><button type="button" data-copy="cmd-clone" aria-label="Copy clone command" hidden>Copy</button></div><p>You’ll be in the source checkout.</p></li>
+      <li><div class="cmd panel"><pre tabindex="0"><code id="cmd-fetch">tools/fetch-agentgateway.sh</code></pre><button type="button" data-copy="cmd-fetch" aria-label="Copy gateway fetch command" hidden>Copy</button></div><p>The script downloads agentgateway v1.7.0 to <code>vendor/</code> and checks its pinned SHA-256.</p></li>
+      <li><div class="cmd panel"><pre tabindex="0"><code id="cmd-init">tools/item17 init-site ./site.toml</code></pre><button type="button" data-copy="cmd-init" aria-label="Copy site configuration command" hidden>Copy</button></div><p>You’ll get a commented local config. Set the site name, operator user and home, and <code>sender = "journal"</code>.</p></li>
+      <li><div class="cmd panel"><pre tabindex="0"><code id="cmd-check">tools/item17 preflight --site ./site.toml --agw-bin ./vendor/agentgateway-v1.7.0/agentgateway-linux-amd64</code></pre><button type="button" data-copy="cmd-check" aria-label="Copy preview preflight command" hidden>Copy</button></div><p>Preflight is read-only. It reports PASS, WARN or FAIL for each check. Fix every FAIL before a real install, not as part of this look.</p>
+        <div class="panel class-spec">
+          <div class="panel-bar"><span>Preflight / illustrative excerpt</span></div>
+          <pre tabindex="0"><code>PASS  tested OS (Ubuntu 24.04): ubuntu-24.04
+PASS  amd64 (the pinned agentgateway binary): x86_64
+PASS  systemd &gt;= 255: 255
+WARN  TPM2 for systemd-creds (host key + TPM2): … host key only
+FAIL  nft present: not found</code></pre>
+        </div>
+      </li>
+      <li><div class="cmd panel"><pre tabindex="0"><code id="cmd-sim">sim_root=$(mktemp -d /tmp/i17-sim.XXXXXX) &amp;&amp;
+  tools/item17 install-core --site ./site.toml --simulate --root "$sim_root"</code></pre><button type="button" data-copy="cmd-sim" aria-label="Copy simulation commands" hidden>Copy</button></div><p>Simulation prints the install plan and writes to the temporary root. Commands that would change the running system are marked <code>SIM (not run)</code>. No sudo needed for the preview.</p></li>
+    </ol>
+    </section>
+
+    <section class="detail-section" id="quickstart" aria-labelledby="quickstart-title">
+    <h2 id="quickstart-title">Install for real in a throwaway VM</h2>
+    <p>The guide budgets under an hour on a fresh Ubuntu 24.04 VM. The full end-to-end VM run is still pending; <a href="https://github.com/thesiclab/item17/issues/new/choose">open an issue</a> if a step doesn’t match.</p>
+    <div class="actions"><a class="button primary" href="https://github.com/thesiclab/item17/blob/main/docs/quickstart.md">Read the quickstart <span aria-hidden="true">↗</span></a></div>
+    <ol class="walkthrough vm-steps">
+      <li><strong>Prepare the VM.</strong> Install the apt prerequisites, disable apport where installed and rerun preflight. You should have no FAIL rows before you install.</li>
+      <li><strong>Install core:</strong> <code>sudo tools/item17 install-core --site ./site.toml --run</code>. Read the printed plan and look for <code>Go ahead? [y/N]</code>. Every root install step writes its undo first, then applies and verifies.</li>
+      <li><strong>Copy <code>hello.toml</code> and <code>hello.py</code></strong> to the paths in the guide. You’ll have a class manifest and a script for one fetch from <code>example.com</code>; no chat account is needed.</li>
+      <li><strong>Install the class:</strong> <code>sudo tools/item17 install-class jobs/hello.toml --site ./site.toml --run</code>. Its TEST must pass before the timer is enabled.</li>
+      <li><strong>Check the chain:</strong> <code>sudo tools/item17 doctor --site ./site.toml</code>. Look for the hop-by-hop report: mint, JWKS, gate, agentgateway.</li>
+      <li><strong>Run it once:</strong> <code>sudo tools/item17 run hello --site ./site.toml</code>. The journal shows a line like <code>hello: example.com answered 200, … bytes</code>.</li>
+      <li><strong>Find the undo:</strong> <code>sudo tools/item17 undo list --site ./site.toml</code>. Look for the core and class undo records.</li>
+    </ol>
+    </section>
+
+    <section class="detail-section" aria-labelledby="migration-title">
+    <h2 id="migration-title">Already running jobs? Inventory, then migrate</h2>
+    <p>After core setup, run <code>item17 inventory</code> to list candidates without changing your jobs. Then <code>item17 migrate</code> one job at a time: TEST before cutover, compare with the old job’s last run where configured, and keep the undo that puts the old job back.</p>
+    <a href="https://github.com/thesiclab/item17/blob/main/docs/existing-setup.md">Read the migration guide</a>
+    </section>
+
+    <section class="detail-section" aria-labelledby="grant-title">
+    <p class="label">Worked example / Claude digest</p>
+    <!-- examples/classes/claude-digest/job.toml; docs/limits.md §4. -->
+    <h2 id="grant-title">A weekday digest in Telegram</h2>
+    <p>For a news digest, feed Claude Code a report your collector publishes. The class reads that report, asks Claude for a summary through the Anthropic route, then posts plain text to one Telegram topic using <code>sendMessage</code>. The gateway holds the bot token; the class holds its own Claude subscription token.</p>
+    <div class="panel class-spec">
+      <div class="panel-bar"><span>claude-digest / job.toml</span><span>Selected grant fields</span></div>
+      <pre tabindex="0"><code>[io]
+reads_pub = ["publish-report"]
+
+[routes.anthropic]
+
+[routes.telegram]
+chat_id = "-1001234567890"
+topic = 102
+verbs = ["sendMessage"]
+max_bytes = 4000
+content = "text"
+
+[credentials]
+raw = ["claude-token"]</code></pre>
+    </div>
+    <p><a href="https://github.com/thesiclab/item17/blob/main/examples/classes/claude-digest/job.toml">Read the complete example manifest</a>. Replace the example chat and topic, supply your own digest script with a dry-run mode, and seal the two credentials separately. The manifest schedules the job for weekdays.</p>
+    </section>
+
+    <p class="sr-only" id="copy-status" role="status"></p>
+  </main>
+  <footer class="shell footer">
+    <!-- README.md opening credit and License. -->
+    <p>By <a href="https://thesiclab.mabus.ai">The SiC Lab</a> (Dan Pittman &amp; Mabus)</p>
+    <nav aria-label="Footer"><a href="https://github.com/thesiclab/item17">GitHub</a><a href="https://thesiclab.mabus.ai/projects/item-17-framework/">Reference-box guide</a><a href="https://github.com/thesiclab/item17/blob/main/SECURITY.md">SECURITY.md</a><a href="https://github.com/thesiclab/item17/blob/main/CONTRIBUTING.md">Contributing: every change starts as an issue</a></nav>
+  </footer>
+</body>
+</html>

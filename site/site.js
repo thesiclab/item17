@@ -3,7 +3,8 @@
 const lines = [...document.querySelectorAll('#transcript code > span')];
 const flow = document.querySelector('#request-flow');
 const chain = document.querySelector('.chain');
-const states = [...document.querySelectorAll('#request-controls button')];
+const panels = [flow, chain].filter(Boolean);
+const requestControls = document.querySelector('#request-controls');
 const forge = document.querySelector('#forge');
 const controls = document.querySelector('#motion-controls');
 const pause = document.querySelector('#pause');
@@ -60,8 +61,8 @@ const enter = new IntersectionObserver(entries => {
 }, { threshold: 0.25 });
 
 function setMotionPreference() {
-  controls.hidden = reduce.matches;
-  for (const panel of [flow, chain]) {
+  if (controls) controls.hidden = reduce.matches;
+  for (const panel of panels) {
     if (reduce.matches) {
       enter.unobserve(panel);
       delete panel.dataset.tracing;
@@ -76,7 +77,7 @@ function setMotionPreference() {
   }
 }
 
-pause.addEventListener('click', () => {
+pause?.addEventListener('click', () => {
   paused = !paused;
   document.documentElement.toggleAttribute('data-paused', paused);
   pause.textContent = paused ? 'Resume motion' : 'Pause motion';
@@ -84,31 +85,35 @@ pause.addEventListener('click', () => {
   else if (elapsed < replayDuration && !frame) frame = requestAnimationFrame(tick);
 });
 
-document.querySelector('#replay').addEventListener('click', () => {
-  replay();
-  trace(flow);
-});
+document.querySelector('#replay')?.addEventListener('click', replay);
 
-for (const button of states) {
-  button.addEventListener('click', () => {
-    flow.dataset.state = button.dataset.state;
-    for (const state of states) state.setAttribute('aria-pressed', String(state === button));
-    enter.unobserve(flow);
-    trace(flow);
-  });
+if (requestControls) {
+  const states = [...requestControls.querySelectorAll('button')];
+  for (const button of states) {
+    button.addEventListener('click', () => {
+      flow.dataset.state = button.dataset.state;
+      for (const state of states) state.setAttribute('aria-pressed', String(state === button));
+      enter.unobserve(flow);
+      trace(flow);
+    });
+  }
+  requestControls.hidden = false;
 }
 
-forge.addEventListener('click', () => {
-  const forged = chain.toggleAttribute('data-forged');
-  forge.setAttribute('aria-pressed', String(forged));
-  enter.unobserve(chain);
-  trace(chain);
-});
+if (forge) {
+  forge.addEventListener('click', () => {
+    const forged = chain.toggleAttribute('data-forged');
+    forge.setAttribute('aria-pressed', String(forged));
+    enter.unobserve(chain);
+    trace(chain);
+  });
+  forge.hidden = false;
+}
 
-forge.hidden = false;
-document.querySelector('#request-controls').hidden = false;
-reduce.addEventListener('change', setMotionPreference);
-setMotionPreference();
+if (panels.length || controls) {
+  reduce.addEventListener('change', setMotionPreference);
+  setMotionPreference();
+}
 
 if (navigator.clipboard?.writeText) {
   const status = document.querySelector('#copy-status');
