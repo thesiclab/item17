@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <meta name="description" content="Item 17 runs scheduled agent jobs as separate Unix users and keeps gateway credentials outside the job.">
+  <title>Item 17 — Contain scheduled agent jobs</title>
+  <link rel="stylesheet" href="site.css">
+  <script src="site.js" defer></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="shell topbar">
+    <a class="brand" href="index.html"><span class="mark" aria-hidden="true"></span> Item 17</a>
+    <nav aria-label="Main">
+      <a href="index.html" aria-current="page">Home</a>
+      <a href="proof.html">Proof</a>
+      <a href="start.html">Get started</a>
+      <a href="compare.html">Compare</a>
+      <a href="roadmap.html">Roadmap</a>
+      <a href="https://github.com/thesiclab/item17">GitHub</a>
+    </nav>
+  </header>
+  <main id="main" tabindex="-1">
+    <section class="shell hero" aria-labelledby="hero-title">
+      <div class="hero-grid">
+        <div class="hero-copy">
+          <p class="label"><span class="signal" aria-hidden="true"></span> Framework / scheduled agent jobs</p>
+          <!-- README.md lines 5–15; docs/limits.md §§3–5: private network and raw credential exceptions. -->
+          <h1 id="hero-title">Contain the job.<br><span>Keep the keys.</span></h1>
+          <p class="lede">Your agent’s scheduled jobs read untrusted text. A hijacked job should not get your keys or reach your NAS.</p>
+          <p>Item 17 gives each job class (one kind of job and what it may do, defined in a TOML file) its own Linux user. By default, a class has a private network and one way out: a gateway that adds its own API key outside the job.</p>
+          <p class="subtle">Some jobs still hold a key of their own or use the host network. <a href="proof.html#limits">Read the limits</a>.</p>
+          <div class="actions">
+            <a class="button primary" href="start.html">Get started</a>
+            <a class="button" href="proof.html">See the proof</a>
+          </div>
+          <!-- README.md Status and License; docs/real-box.md After. -->
+          <p class="build-status">Apache-2.0 · v0.1 · one Linux box with systemd · runs 24 jobs on ours</p>
+          <p class="subtle hero-status">Open source · unreleased · self-tested on one Ubuntu 24.04 amd64 box by two people. No outside audit.</p>
+        </div>
+
+        <!-- README.md chain; operator state illustrates Item 32 on the reference box, not a v0.1 gateway state. -->
+        <figure class="panel request-flow" id="request-flow" data-state="allowed">
+          <div class="panel-bar"><span>Request path</span><span>Private-network class</span></div>
+          <svg class="request-svg" viewBox="0 0 414 146" role="img" aria-labelledby="request-title request-desc">
+            <title id="request-title">Request path from the job to an upstream service</title>
+            <desc id="request-desc">The job reaches the bridge, then the gate. A permitted request continues via agentgateway to the service. A refused request ends at the gate. Waiting illustrates operator approval on the reference box, not a v0.1 gateway state.</desc>
+            <defs><marker id="request-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto"><path d="M0 0l8 4-8 4z"/></marker></defs>
+            <path class="wire request-in" d="M94 30H134" marker-end="url(#request-arrow)"/>
+            <path class="wire request-in" d="M234 30H274" marker-end="url(#request-arrow)"/>
+            <path class="wire request-out" d="M334 50v62H271" marker-end="url(#request-arrow)"/>
+            <path class="wire request-out" d="M137 112H91" marker-end="url(#request-arrow)"/>
+            <rect class="gate-box" x="278" y="10" width="112" height="40" rx="5"/>
+            <rect x="137" y="92" width="130" height="40" rx="5"/>
+            <rect x="4" y="92" width="83" height="40" rx="5"/>
+            <text x="53" y="35">job</text><text x="186" y="35">bridge</text><text x="334" y="35">gate</text>
+            <text x="202" y="117">agentgateway</text><text x="45.5" y="117">service</text>
+            <circle class="packet" r="4"/>
+          </svg>
+          <figcaption>
+            <div id="request-controls" class="state-controls" role="group" aria-label="Illustrate request state" hidden>
+              <button type="button" data-state="allowed" aria-pressed="true">Allowed</button>
+              <button type="button" data-state="refused" aria-pressed="false">Refused</button>
+              <button type="button" data-state="waiting" aria-pressed="false">Waiting for the operator</button>
+            </div>
+            <ul class="state-key">
+              <li><strong class="good">Allowed:</strong> the request continues to the service.</li>
+              <li><strong class="wall">Refused:</strong> the request stops at the gate.</li>
+              <li><strong>Waiting for the operator:</strong> Item 32 on the reference box, not a v0.1 gateway state.</li>
+            </ul>
+          </figcaption>
+        </figure>
+      </div>
+    </section>
+    <section class="shell story" aria-labelledby="story-title">
+      <h2 class="sr-only" id="story-title">The story in six steps</h2>
+      <ol class="story-steps" role="list">
+        <li><a href="proof.html#injection-title"><span class="story-number" aria-hidden="true">01</span><span>An agent job reads a prompt injection<small>~50 user units shared one passwordless-sudo account before Item 17.</small></span></a></li>
+        <li><a href="proof.html#chain"><span class="story-number" aria-hidden="true">02</span><span>The gateway key stays outside the job<small>15 minutes by default for a job token.</small></span></a></li>
+        <li><a href="proof.html#proof"><span class="story-number" aria-hidden="true">03</span><span>Probe the boundary inside a real job<small>89 refusals in one probe.</small></span></a></li>
+        <li><a href="start.html#grant-title"><span class="story-number" aria-hidden="true">04</span><span>Give a weekday digest just what it needs<small>1 Telegram topic in the grant.</small></span></a></li>
+        <li><a href="proof.html#limits"><span class="story-number" aria-hidden="true">05</span><span>See where job isolation stops<small>24 hours max for Sas Mode root on the reference box.</small></span></a></li>
+        <li><a href="start.html#preview"><span class="story-number" aria-hidden="true">06</span><span>Try it without installing<small>10-minute preview.</small></span></a></li>
+      </ol>
+    </section>
+  </main>
+  <footer class="shell footer">
+    <!-- README.md opening credit and License. -->
+    <p>By <a href="https://thesiclab.mabus.ai">The SiC Lab</a> (Dan Pittman &amp; Mabus)</p>
+    <nav aria-label="Footer"><a href="https://github.com/thesiclab/item17">GitHub</a><a href="https://thesiclab.mabus.ai/projects/item-17-framework/">Reference-box guide</a><a href="https://github.com/thesiclab/item17/blob/main/SECURITY.md">SECURITY.md</a><a href="https://github.com/thesiclab/item17/blob/main/CONTRIBUTING.md">Contributing: every change starts as an issue</a></nav>
+    <p class="sassy-foot"><span role="img" aria-label="Sassy the Sasquatch">🫈</span> Root waits for a touch. Sassy checks the timer.</p>
+  </footer>
+</body>
+</html>

@@ -1,0 +1,38 @@
+# Deploy the static site in site/ to the Cloudflare Worker "item17-site" (item17.thesiclab.ai).
+# Cloudflare's documented CI path: https://developers.cloudflare.com/workers/ci-cd/external-cicd/github-actions/
+# - Runs only on main (site changes or by hand) and waits for the operator's approval of the "production" environment.
+# - CLOUDFLARE_API_TOKEN is an organization secret limited to this repository (token from the "Edit Cloudflare Workers"
+#   template plus Zone > Single Redirect > Edit, scoped to the SiC Lab account); CLOUDFLARE_ACCOUNT_ID is an org variable.
+# - Wrangler is pinned to an exact version; the checkout action is pinned to a full commit SHA, like the repo's CI.
+name: Deploy site
+
+on:
+  push:
+    branches: [main]
+    paths: ["site/**", "wrangler.jsonc", ".github/workflows/deploy-site.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-site
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy to Cloudflare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment:
+      name: production
+      url: https://item17.thesiclab.ai
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Deploy with Wrangler
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+        run: npx --yes wrangler@4.158.0 deploy

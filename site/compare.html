@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <meta name="description" content="Compare Item 17 with broker and SDK libraries and secret managers.">
+  <title>Compare — Item 17</title>
+  <link rel="stylesheet" href="site.css">
+  <script src="site.js" defer></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="shell topbar">
+    <a class="brand" href="index.html"><span class="mark" aria-hidden="true"></span> Item 17</a>
+    <nav aria-label="Main">
+      <a href="index.html">Home</a>
+      <a href="proof.html">Proof</a>
+      <a href="start.html">Get started</a>
+      <a href="compare.html" aria-current="page">Compare</a>
+      <a href="roadmap.html">Roadmap</a>
+      <a href="https://github.com/thesiclab/item17">GitHub</a>
+    </nav>
+  </header>
+  <main id="main" class="shell detail" tabindex="-1">
+    <section class="detail-section" aria-labelledby="comparison-title">
+    <h1 id="comparison-title">Where the tools fit</h1>
+    <!-- Generic categories and cell claims: skeptic review §4. -->
+    <p id="comparison-note">A broker governs what an agent may do in your accounts; Item 17 governs what a job may do on your box. They can fit together. The table compares categories, not individual products.</p>
+    <table class="panel comparison" role="table" aria-labelledby="comparison-title" aria-describedby="comparison-note">
+      <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Capability</th><th scope="col" role="columnheader">Item 17</th><th scope="col" role="columnheader">Broker / SDK libraries</th><th scope="col" role="columnheader">Secret managers</th></tr></thead>
+      <tbody role="rowgroup">
+        <tr role="row"><th scope="row" role="rowheader">OS-level isolation per job (own uid, own network namespace)</th><td role="cell"><span aria-hidden="true">Item 17</span>Yes; documented host-network exceptions.</td><td role="cell"><span aria-hidden="true">Broker / SDK libraries</span>No: run in the agent’s process.</td><td role="cell"><span aria-hidden="true">Secret managers</span>No.</td></tr>
+        <tr role="row"><th scope="row" role="rowheader">Agent never holds the upstream credential</th><td role="cell"><span aria-hidden="true">Item 17</span>Partly: gateway routes yes, raw-credential classes no.</td><td role="cell"><span aria-hidden="true">Broker / SDK libraries</span>Partly: brokered mode yes, local mode no.</td><td role="cell"><span aria-hidden="true">Secret managers</span>No: the app reads the secret.</td></tr>
+        <tr role="row"><th scope="row" role="rowheader">Egress limited to approved verbs</th><td role="cell"><span aria-hidden="true">Item 17</span>Yes: through the gate.</td><td role="cell"><span aria-hidden="true">Broker / SDK libraries</span>Partly: per-API scopes.</td><td role="cell"><span aria-hidden="true">Secret managers</span>No.</td></tr>
+        <tr role="row"><th scope="row" role="rowheader">Works for any program, not only SDK callers</th><td role="cell"><span aria-hidden="true">Item 17</span>Yes: any process in the unit.</td><td role="cell"><span aria-hidden="true">Broker / SDK libraries</span>No: needs the SDK.</td><td role="cell"><span aria-hidden="true">Secret managers</span>Yes, for storage only.</td></tr>
+        <tr role="row"><th scope="row" role="rowheader">User-delegated OAuth to SaaS</th><td role="cell"><span aria-hidden="true">Item 17</span>No.</td><td role="cell"><span aria-hidden="true">Broker / SDK libraries</span>Yes: their core feature.</td><td role="cell"><span aria-hidden="true">Secret managers</span>No.</td></tr>
+        <tr role="row"><th scope="row" role="rowheader">Per-action human approval</th><td role="cell"><span aria-hidden="true">Item 17</span>Partly: live on our box; v0.2 for the framework.</td><td role="cell"><span aria-hidden="true">Broker / SDK libraries</span>Partly or on the roadmap; varies.</td><td role="cell"><span aria-hidden="true">Secret managers</span>No.</td></tr>
+        <tr role="row"><th scope="row" role="rowheader">Multi-host / hosted</th><td role="cell"><span aria-hidden="true">Item 17</span>No.</td><td role="cell"><span aria-hidden="true">Broker / SDK libraries</span>Often.</td><td role="cell"><span aria-hidden="true">Secret managers</span>Yes.</td></tr>
+        <tr role="row"><th scope="row" role="rowheader">Outside audit</th><td role="cell"><span aria-hidden="true">Item 17</span>No.</td><td role="cell"><span aria-hidden="true">Broker / SDK libraries</span>Varies.</td><td role="cell"><span aria-hidden="true">Secret managers</span>Often.</td></tr>
+      </tbody>
+    </table>
+    </section>
+
+    <section class="detail-section" id="fit" aria-labelledby="fit-title">
+    <p class="label">Fit check / pick the boundary you need</p>
+    <h2 id="fit-title">Is this for you?</h2>
+    <p>Yes if you run an always-on agent or scheduled jobs that read outside text on one Linux box you control. No if you need containers, multi-host or a product with support.</p>
+    <div class="fact-grid limits-grid picks">
+      <article><h3>Pick Item 17 when</h3><ul>
+        <li>You want the kernel to enforce separate job users and private networking by default, not just token checks.</li>
+        <li>Your API keys and bot tokens should stay in the gateway where possible.</li>
+        <li>Your jobs share a sudo user and you want to move them off one at a time, with undo.</li>
+        <li>You want a published negative-test result and explicit limits, on your hardware without an Item 17 account or cloud service.</li>
+      </ul></article>
+      <article><h3>Pick a broker or SDK when</h3><ul>
+        <li>Your agent acts as you in SaaS apps through user-delegated OAuth.</li>
+        <li>You build on an agent SDK and want a library or server without OS changes.</li>
+        <li>You aren’t on a Linux box you control.</li>
+        <li>Agent-to-agent delegation and an audit log matter more than OS isolation. Check that your broker supports them.</li>
+      </ul></article>
+    </div>
+    <p>From a configured checkout, preflight is a read-only first step; it doesn’t install anything.</p>
+    <div class="cmd panel"><pre tabindex="0"><code id="cmd-fit">tools/item17 preflight --site ./site.toml</code></pre><button type="button" data-copy="cmd-fit" aria-label="Copy preflight command" hidden>Copy</button></div>
+    <p class="sr-only" id="copy-status" role="status"></p>
+    </section>
+
+    <section class="detail-section" id="faq" aria-labelledby="faq-title">
+    <h2 id="faq-title">Frequently asked questions</h2>
+    <div class="panel groups">
+      <details><summary>Why not just Docker or bubblewrap?</summary><p>A systemd unit already combines namespaces, cgroups, seccomp and dropped capabilities for one user, with no image or extra daemon. Item 17 adds the token chain and fixed verbs; it isn’t a new sandbox.</p></details>
+      <details><summary>The agent at the keyboard still has root. What’s the point?</summary><p>Yes, the operator session in v0.1 is root-equivalent by design. Item 17 protects the box from jobs that read untrusted text, not from that session. Item 32 puts a hardware touch and a time limit on the operator’s root.</p></details>
+      <details><summary>Why is the Claude token in the job?</summary><p>We pass the subscription token through because making a gateway swap in a consumer token leans against the provider’s terms. Each class uses its own separately revocable token. With an API key or workload identity federation, the gateway can hold the credential instead.</p></details>
+      <details><summary>Can a job send data out through an allowed route?</summary><p>Yes. The gate matches secret shapes, not meaning. Keep grants narrow and watch the request volume per class.</p></details>
+      <details><summary>Who reviewed this, and does it run anywhere else?</summary><p>No outside audit. We self-tested on one Ubuntu 24.04 amd64 box, with kernel 6.8 and systemd 255. Some systemd directives silently do nothing on that build, so the generator never writes them. Try a throwaway VM and <a href="https://github.com/thesiclab/item17/issues/new/choose">report what breaks</a>.</p></details>
+    </div>
+    </section>
+  </main>
+  <footer class="shell footer">
+    <!-- README.md opening credit and License. -->
+    <p>By <a href="https://thesiclab.mabus.ai">The SiC Lab</a> (Dan Pittman &amp; Mabus)</p>
+    <nav aria-label="Footer"><a href="https://github.com/thesiclab/item17">GitHub</a><a href="https://thesiclab.mabus.ai/projects/item-17-framework/">Reference-box guide</a><a href="https://github.com/thesiclab/item17/blob/main/SECURITY.md">SECURITY.md</a><a href="https://github.com/thesiclab/item17/blob/main/CONTRIBUTING.md">Contributing: every change starts as an issue</a></nav>
+    <p class="sassy-foot"><span role="img" aria-label="Sassy the Sasquatch">🫈</span> Root waits for a touch. Sassy checks the timer.</p>
+  </footer>
+</body>
+</html>

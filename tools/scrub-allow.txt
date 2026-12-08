@@ -16,6 +16,7 @@ tools/scrub_check.py	*	*	the checker's own rule tables
 tools/scrub-allow.txt	*	*	this file
 install/agw-negtest.sh	82	-9	a regular expression, not a uid
 README.md	*	thesiclab.mabus.ai	the published write-up (the guide) this repository links
+site/*.html	*	thesiclab.mabus.ai	public lab credit and reference-box guide in the site footer
 NOTICE	1	thesiclab.mabus.ai	the credit line: the lab's site
 manifest/schema.py	*	github.io	the shared-hosting and public-suffix list the fetch route refuses
 manifest/schema.py	*	gitlab.io	the shared-hosting and public-suffix list the fetch route refuses
@@ -85,3 +86,8 @@ tests/test_aws_ebs.py	*	example.amazonaws.com	the host of the published SigV4 ge
 docs/upgrade.md	*	docker.io	the Debian package name of the container runtime (an upgrade deny-list entry), not a domain
 tests/test_upgrade_verbs.py	*	docker.io	the Debian package name of the container runtime (an upgrade deny-list entry), not a domain
 common/upgrade_verbs.py	*	docker.io	the Debian package name of the container runtime, in the comment above the deny list, not a domain
+wrangler.jsonc	*	item17.thesiclab.ai	the site's public hostname (Worker custom domain)
+wrangler.jsonc	*	developers.cloudflare.com	Cloudflare documentation links
+.github/workflows/deploy-site.yml	*	item17.thesiclab.ai	the site's public hostname (environment URL)
+.github/workflows/deploy-site.yml	*	developers.cloudflare.com	Cloudflare documentation link
+site/README.md	*	item17.thesiclab.ai	the site's public hostname
