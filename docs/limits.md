@@ -164,7 +164,8 @@ Measured on Ubuntu 24.04, kernel 6.8, systemd 255 built without `BPF_FRAMEWORK`.
 
 ## 9. Where it runs
 
-- **Tested on one box: Ubuntu 24.04, amd64.** It needs Linux 6.5 or later, systemd 255 or later, cgroup v2, nftables
+- **Tested on Ubuntu 24.04, amd64 only.** It runs one real box, and the quickstart and the existing-setup path have
+  run end to end on a fresh Ubuntu 24.04 server cloud image in a VM (Secure Boot, TPM 2.0). It needs Linux 6.5 or later, systemd 255 or later, cgroup v2, nftables
   and POSIX ACLs; TPM2 is strongly recommended (section 2). Other distributions get a WARN from `item17 preflight`.
   Debian 13 and Fedora 41 or later likely work; nobody has run them.
   _What you can do:_ try it first in a throwaway VM. Report what breaks.
@@ -177,7 +178,6 @@ Measured on Ubuntu 24.04, kernel 6.8, systemd 255 built without `BPF_FRAMEWORK`.
 - **Distribution packages.** No `.deb`, `.rpm` or per-distribution release builds. You install from a git checkout.
 - **The one-manifest workflow.** Today a new job takes several steps: put its script in place, write its manifest,
   seal any credential, then run `install-class`. One manifest and one command per job is planned, not built.
-- **The end-to-end VM run of the quickstart.** The fresh path has run in simulation and in pieces on one real box.
 - **The upstream features that would remove our own code**, listed in the README: a Unix socket listener for
   agentgateway that exposes the peer uid, workload identity federation for the Anthropic provider, an `actorToken`
   read from a file, and systemd `LoadCredential=` as a per-run token minter. Until they exist, the gate and the mint

@@ -144,6 +144,27 @@ class Base(unittest.TestCase):
         return r
 
 
+class UndoListApplied(unittest.TestCase):
+    def test_applied_undos_are_marked(self):
+        """The R9 run: undo list kept offering undos already run. A successful `undo run` leaves <id>.applied."""
+        from cli import ops
+        from cli.script import state_dir
+        s = config.load(GENERIC_SITE)
+        with TmpDir() as d:
+            sd = os.path.join(d, state_dir(s).lstrip("/"))
+            os.makedirs(sd)
+            for n in ("undo-class-a-20261201T100000", "undo-class-b-20261201T110000"):
+                with open(os.path.join(sd, n + ".sh"), "w") as f:
+                    f.write(f"#!/bin/bash\n# item17-undo: {n}\n")
+            with open(os.path.join(sd, "undo-class-a-20261201T100000.applied"), "w") as f:
+                f.write("20261201T120000\n")
+            rows = dict(ops.undo_list(s, d))
+            self.assertEqual(rows["undo-class-a-20261201T100000"],
+                             "undo-class-a-20261201T100000 [APPLIED 20261201T120000]")
+            self.assertNotIn("APPLIED", rows["undo-class-b-20261201T110000"])
+            self.assertEqual(len(rows), 2)   # the marker is not listed as an undo of its own
+
+
 class Preflight(unittest.TestCase):
     def host(self, osrel, kernel="6.8.0-49-generic", sd="systemd 255 (255.4-1ubuntu8)", tpm2=None):
         """tpm2: None = no /dev/tpmrm0; else (rc, stdout) of `systemd-creds has-tpm2` with the device present."""
@@ -407,6 +428,16 @@ class InstallCore(Base):
         self.assertNotIn("group pub-operator\n", text)
         self.assertNotIn("group q-operator\n", text)
 
+    def test_undo_stops_the_adapt_socket_before_its_service(self):
+        """The VM test's undo printed systemd's "Disabling 'i17-adapt.service', but its triggering units are still
+        active": the socket that starts the shim must stop first."""
+        self.install_core()
+        r = self.undo(self.undo_ids()[0])
+        sims = [l.strip() for l in r.stdout.splitlines() if "SIM (not run): systemctl" in l]
+        stop = sims.index("SIM (not run): systemctl stop i17-adapt.socket")
+        disable = next(i for i, l in enumerate(sims) if l.startswith("SIM (not run): systemctl disable --now i17-nft"))
+        self.assertLess(stop, disable)
+
     def test_undo_keeps_a_group_while_its_folder_stays(self):
         """Issue #19: a queue folder with files in it stays, and so does its group."""
         self.install_core()
@@ -430,6 +461,17 @@ class InstallCore(Base):
         r = self.undo(self.undo_ids()[0])
         self.assertIn("left group pub-operator (members: operator,friend)", r.stdout)
         self.assertIn("SIM (not run): groupdel q-operator", r.stdout)
+
+    def test_uninstall_plan_count_matches_what_it_removes(self):
+        """The R9 run: the plan said "remove exactly the 51 paths" and the apply "removed 29": the plan counted the
+        record's dir, user and group lines too. Both now count the same lines."""
+        import re
+        self.install_core()
+        r = self.sim("uninstall", env=dict(self.env, SIM_NOW="20261128T140000"))
+        planned = int(re.search(r"remove exactly the (\d+) files and version folders", r.stdout).group(1))
+        removed = int(re.search(r"removed (\d+) recorded file\(s\) and version folder\(s\)", r.stdout).group(1))
+        self.assertGreater(planned, 0)
+        self.assertEqual(planned, removed)
 
     def test_uninstall_purge_keeps_the_operator_queue_and_its_group(self):
         """Review of #19: purge never empties the operator's queue (its requests are the operator's); the group
@@ -1007,6 +1049,19 @@ class Classes(Base):
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("FAIL class credential restic not sealed", r.stdout)
         self.assertFalse(os.path.exists(self.p("/etc/systemd/system/i17-job-hello.service")))
+
+
+class InitSite(unittest.TestCase):
+    def test_next_step_names_preflight_and_install_core(self):
+        """The R9 no-context run read "sudo install -m 0644 ./site.toml /etc/<prefix>/site.toml" as a step to do by
+        hand; install-core installs the file, so the message names the quickstart's next commands instead."""
+        with TmpDir() as d:
+            r = subprocess.run([os.path.join(REPO, "tools", "item17"), "init-site", f"{d}/site.toml"],
+                               capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn(f"tools/item17 preflight --site {d}/site.toml", r.stdout)
+            self.assertIn(f"sudo tools/item17 install-core --site {d}/site.toml --run", r.stdout)
+            self.assertNotIn("sudo install -m", r.stdout)
 
 
 class FrameworkFiles(unittest.TestCase):

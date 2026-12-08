@@ -4,9 +4,22 @@ All notable changes to this project are written here. Versions follow SemVer; wh
 minor release may change behaviour. The manifest `schema = 1` and the token claims are versioned on their own and
 change only with a migration note.
 
-## 0.1.0 (unreleased)
+## Unreleased
 
-First public release.
+- `common/upgrade_verbs.py`: the upgrade gate's verb table (status, apt, compose, Helm, cluster image and binary
+  verbs with their undo verbs), built-in deny lists a site can only add to (`extra_deny`), and the gate's RESULT
+  line and exit codes. Pure, shared by the upgrade adapter and the host gate. `docs/upgrade.md`.
+  Package names follow Debian Policy 5.6.1 and versions 5.6.12 (a version starts with a digit, after an optional
+  epoch); image references follow the OCI repository name grammar with an optional registry port, always pinned by
+  digest; the apt deny list covers runc, podman, cri-o and the packages that provide the sudo binary;
+  `check_middle()` uses the same 1024-character budget as `build()`; `build()` refuses arguments a verb does not
+  use; `parse_result()` requires the exit code and the run-id sent. `docs/upgrade.md` states what a gate must do:
+  pass `pkg=version` as one argv element without a shell, and look a package name up as an exact installed binary
+  package before running apt, with the deny check on the resolved name.
+
+## 0.1.0 (2026-12-01)
+
+First public release. Known issues: #33, #34, #35, #39 (README, Known issues).
 
 - Hardening defaults: every generated job unit also gets PrivateIPC, MemoryDenyWriteExecute,
   `SystemCallFilter=~@privileged:EPERM @resources:EPERM` then a plain `~capset` (so systemd 255 drops a
@@ -30,6 +43,10 @@ First public release.
   gone and only the operator is a member (purge no longer removes them by name, and never empties the operator's
   queue), and the folders it recorded, `<etc>` and `/etc/sysusers.d` included; install-class and seal undos remove
   the folders their runs created, when empty (issue #19).
+- install-core's negative connect test accepts the framework's own socket unit on the adapter port, so the sign-off
+  passes on a fresh machine (issue #11).
+- `item17 preflight` names the TPM2 libraries (libtss2) `systemd-creds` needs when they are missing, and the
+  quickstart installs them in step 0 (issue #12).
 - A class undo no longer prints "groupdel ." for a class without groups of its own (issue #23).
 - install-core's apply defines the group helpers it calls, so it records only the operator's groups it creates
   (issue #32).
@@ -47,7 +64,7 @@ First public release.
   rules, migrate records, templates with placeholders of their own, generator plugins, extra secret shapes,
   gateway routes with a client module, extra deny rules for the Claude job settings) and a sample Zabbix adapter.
 - The `item17` command: preflight, init-site, install-core, upgrade, uninstall, install-class, remove-class,
-  migrate, seal, pin, pin-claude, close, egress-lock, check, doctor, inventory, undo. Every root subcommand
+  migrate, seal, pin, pin-claude, close, egress-lock, check, doctor, run, shell, inventory, undo. Every root subcommand
   prints its plan, asks y/N, writes its undo first and supports `--simulate --root DIR`.
 - The job-side client library (`client/`), the alert path (journal or Telegram sender), the journal reader
   (jread), the secret guard, the nightly check, the backup coverage check.
@@ -75,3 +92,5 @@ First public release.
 - Manifests: `after_run` (a helper started after every run of the main unit, with its own token); `[classes]
   queue_names` and `state_binds` in site.toml; migrate records name operator units that moved to a system unit.
 - `tools/scrub-check --allow tools/scrub-allow.txt .`, the privacy check this repository runs on itself.
+- Docs: `docs/quickstart.md` (the fresh path), `docs/existing-setup.md` (moving jobs you already run, step by step;
+  issue #25), `docs/hardening.md`, `docs/limits.md`, `docs/design-notes.md`, `docs/aws-ebs.md`.

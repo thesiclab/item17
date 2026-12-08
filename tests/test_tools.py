@@ -86,6 +86,29 @@ class ReadyServer:
         self.srv.server_close()
 
 
+class TestWaitFor(unittest.TestCase):
+    """The helper the chain tests use must not return between a server's bind() and its listen(): a connect there
+    is refused (test_doctor_chain failed that way in CI)."""
+
+    def test_bound_but_not_listening_is_not_ready(self):
+        with TmpDir() as d:
+            s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            try:
+                s.bind(f"{d}/x.sock")
+                if os.path.exists("/proc/net/unix"):
+                    self.assertFalse(wait_for(f"{d}/x.sock", timeout=0.2))
+                s.listen(1)
+                self.assertTrue(wait_for(f"{d}/x.sock", timeout=1.0))
+            finally:
+                s.close()
+
+    def test_plain_file_and_missing_path(self):
+        with TmpDir() as d:
+            open(f"{d}/f", "w").close()
+            self.assertTrue(wait_for(f"{d}/f", timeout=0.2))
+            self.assertFalse(wait_for(f"{d}/missing", timeout=0.1))
+
+
 class TestDoctor(unittest.TestCase):
     def run_doctor(self, d, *extra):
         buf = io.StringIO()

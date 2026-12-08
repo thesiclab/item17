@@ -40,9 +40,24 @@ job is planned, not built (see [docs/limits.md, "Not built yet"](docs/limits.md#
 
 ## Status
 
-v0.1, unreleased. It runs one real box with 24 classes (see [docs/real-box.md](docs/real-box.md)). Tested on that one
-box: Ubuntu 24.04, amd64. Two people, no support promise. Read [docs/limits.md](docs/limits.md) before you rely on it,
+v0.1.0. It runs one real box with 24 classes (see [docs/real-box.md](docs/real-box.md)). Tested on Ubuntu
+24.04, amd64 only: that box, and both ways in run end to end on a fresh Ubuntu 24.04 VM. Two people, no support promise. Read [docs/limits.md](docs/limits.md) before you rely on it,
 and [docs/design-notes.md](docs/design-notes.md) for why it is built this way.
+
+### Known issues
+
+Open bugs in 0.1.0, each with a planned fix. None of them weakens a job's sandbox, the gate or the gateway; they
+are clean-up and undo gaps, mostly on the existing-setup (migrate) path.
+
+- [#33](https://github.com/thesiclab/item17/issues/33): a class's plan, undo and `remove-class` name the wrong group
+  when `site.toml` sets a queue alias, and leave a `[service]` class's ingress group behind.
+- [#34](https://github.com/thesiclab/item17/issues/34): the undo of a cron migration that stopped before its cutover
+  refuses; the old crontab line is still live, so remove the class with its own undo.
+- [#35](https://github.com/thesiclab/item17/issues/35): the close removes an old unit but leaves its drop-in folder,
+  which `item17 check` then reports every night.
+- [#39](https://github.com/thesiclab/item17/issues/39): for a user-timer migration, an old `.socket` stays enabled at
+  the cutover and the close does not see it. Until the fix, do not list a socket in a migrate record; disable it by
+  hand.
 
 ## Requirements
 
@@ -84,6 +99,7 @@ after. `--simulate --root DIR` runs the same script against a temp root.
 | `alert/` `jread/` `install/` `backup/` `inventory/` `migrate/` | alerts, journal reader, checks, backup class, inventory, migration |
 | `templates/` | unit, nft, sysusers and tmpfiles templates (`@PREFIX@` and friends) |
 | `adapt/aws_ebs.py`, `docs/aws-ebs.md` | an optional AWS login adapter: grow a cloud data volume and its filesystem through fixed verbs, with an identity the session never holds |
+| `common/upgrade_verbs.py`, `docs/upgrade.md` | the upgrade gate's verb table: the fixed strings an upgrade adapter sends to a host's forced-command gate, their deny lists and the gate's answer (the adapter and the host gate come next) |
 | `examples/` | a commented `site.toml` and five example classes |
 | `tests/` | component tests with fakes; no test reads the host it runs on |
 | `tools/scrub-check --allow tools/scrub-allow.txt .` | the privacy check this repository runs on itself (the command CI runs; the tool needs a tree or `--text FILE`) |

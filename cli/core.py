@@ -584,7 +584,10 @@ publish_record
 info "i. enable"
 root_cmd systemctl daemon-reload
 # a shim that bound its port itself (an install before the socket unit) must let go of it before the socket starts
-root_cmd systemctl stop "$PREFIX-adapt.service" || true
+# (a re-run: the socket unit already holds the port; stopping the service under it only makes systemd warn)
+if [[ "$SIMULATE" == 1 ]] || ! systemctl is-active --quiet "$PREFIX-adapt.socket"; then
+	root_cmd systemctl stop "$PREFIX-adapt.service" || true
+fi
 root_cmd systemctl enable --now "${UNITS[@]}"
 root_cmd systemctl restart "$PREFIX-mint.service" "$PREFIX-gate.service" "$PREFIX-agw.service" ||
 	info "   WARN a restart failed; the verify below names the unit"
@@ -613,7 +616,8 @@ negtest() {
 	fi
 }
 if ! negtest; then
-	root_cmd systemctl stop "$PREFIX-agw.service" "$PREFIX-adapt.socket" "$PREFIX-adapt.service" "$PREFIX-fetch.service" || true
+	root_cmd systemctl stop "$PREFIX-adapt.socket" || true # the trigger first, then what it starts
+	root_cmd systemctl stop "$PREFIX-agw.service" "$PREFIX-adapt.service" "$PREFIX-fetch.service" || true
 	rm -f "$SIGNOFF"
 	echo "SIGN-OFF REFUSED: the nft negative test failed. agentgateway and the shims are STOPPED; no job may start."
 	echo "Undo: sudo bash $UNDO"
@@ -684,6 +688,7 @@ else
 fi
 confirm
 if ((FIRST == 1)); then
+	root_cmd systemctl stop "$PREFIX-adapt.socket" || true # the trigger first: no "triggering units are still active"
 	root_cmd systemctl disable --now "${UNITS[@]}" || true
 	root_cmd systemctl disable --now "$PREFIX-job-$PROBE_CLASS.timer" 2>/dev/null || true
 elif grep -qxF "new /etc/systemd/system/$PREFIX-job-$PROBE_CLASS.timer" "$RUNREC"; then
@@ -790,7 +795,8 @@ fi
 """
     b.plan = [
         "stop and disable ${UNITS[*]} and the chain probe",
-        "remove exactly the $(wc -l <\"$RECORD\") paths listed in $RECORD (never a glob)",
+        "remove exactly the $(grep -c -e '^file ' -e '^tree ' \"$RECORD\") files and version folders listed in $RECORD"
+        " (never a glob), then the $(grep -c '^dir ' \"$RECORD\") folders it lists, each once it is empty",
         "delete nft table inet ${PREFIX}_agw; userdel the accounts install-core created: ${MADE_USERS[*]:-none};",
         "groupdel the operator's groups it created, once their folders are gone and only the operator is a member",
     ]
@@ -805,6 +811,7 @@ fi
     b.apply = RECORD_SH + r"""# a copy for the last step: purge removes the state folder that holds the record
 RECORD_COPY="$(mktemp)"
 cp "$RECORD" "$RECORD_COPY"
+root_cmd systemctl stop "$PREFIX-adapt.socket" || true # the trigger first: no "triggering units are still active"
 root_cmd systemctl disable --now "${UNITS[@]}" || true
 root_cmd systemctl disable --now "$PREFIX-job-gw-probe.timer" 2>/dev/null || true
 n=0
@@ -816,7 +823,7 @@ while IFS=' ' read -r kind path; do
 	*) echo "    skipped record line: $kind $path" ;;
 	esac
 done <"$RECORD"
-info "removed $n recorded path(s)"
+info "removed $n recorded file(s) and version folder(s)"
 rm -f "$ROOT$ETC/stage1-signoff"
 if [[ "$PURGE" == 1 ]]; then
 	for d in "${PURGE_SRV[@]}"; do if [[ "$d" == /srv/*/?* ]]; then rm -rf -- "$ROOT$d"; info "purged $d"; fi; done
