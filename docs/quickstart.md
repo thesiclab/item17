@@ -78,7 +78,13 @@ then creates the service users, the layout under `/etc/i17` and `/srv`, the unit
 signing key and the agentgateway config, runs the negative connect test as a hard sign-off, and verifies. Nothing
 starts a job yet.
 
-To see what it would do without touching the box: add `--simulate --root /tmp/i17-sim`.
+To preview the install without making changes to the running system, run it without `sudo` against a fresh
+temporary directory:
+
+```sh
+sim_root=$(mktemp -d /tmp/i17-sim.XXXXXX) &&
+    tools/item17 install-core --site ./site.toml --simulate --root "$sim_root"
+```
 
 With the journal sender, install-core installs no chain probe and says so (REPORT-ONLY). A probe needs an outbound
 test route; with the Telegram sender, seal the bot token (step 6) and the 05:30 probe class is installed.

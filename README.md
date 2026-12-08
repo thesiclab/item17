@@ -1,17 +1,12 @@
 # Item 17 Framework
 
-Item 17 Framework, by The SiC Lab (Dan Pittman & Mabus), https://thesiclab.mabus.ai
+Item 17 gives scheduled agent jobs separate Unix users and routes their approved outside requests through a gateway.
 
-Give every scheduled job of an always-on agent its own Unix user, its own private network and one way out: a
-gateway that checks a short-lived token, builds the request from a fixed verb and attaches the real credential
-itself. A job that reads a prompt injection can then do what its class allows and nothing else: no root, no other
-job's data, no gateway credential to carry off. A job class reaches the outside only through the chain. The
-exception is a documented class without a private network (backup, a fixed forwarder): it uses the host network,
-held by its unit's IP rules. A class can still hold raw credentials of its own (a Claude class's subscription token,
-anything in its `credentials.raw`). See [docs/limits.md](docs/limits.md) for both.
+[`Apache-2.0`](LICENSE) · [`v0.1 unreleased`](CHANGELOG.md#010-unreleased)
 
-It runs on one Linux box with systemd. It is not a container platform and not a product: it is what two of us
-built to move a home agent's jobs off a user that had sudo, generalised so you can do the same.
+**[Reference box](docs/real-box.md):** 24 job classes, 24 Unix job users; jobs moved off the operator's sudo account.  
+**Negative test:** 20 ok / 89 refused / 0 FAIL, including a successful allowed read and token refresh.  
+**Test scope:** one run, one read-only class, one box, self-tested; no outside audit.
 
 ```
             systemd starts the job's unit
@@ -24,52 +19,113 @@ built to move a home agent's jobs off a user that had sudo, generalised so you c
                        builds the request     attaches the credential
 ```
 
-- **mint**: systemd itself asks it for the run's token (SO_PEERCRED, the unit's cgroup, a pidfd, replay and
-  pid-reuse checks). Ed25519 JWTs shaped as OAuth Transaction Tokens, 15 minutes by default.
-- **bridge**: the only thing a job can reach inside its `PrivateNetwork=`; adds the token, refreshes it at two
-  thirds of its life, runs the job as its child.
-- **gate**: checks the caller's kernel uid against the token and the route against its scope, then writes the
-  upstream request itself from a fixed verb. The job never builds HTTP.
-- **agentgateway** ([agentgateway](https://github.com/agentgateway/agentgateway) v1.7.0, pinned): JWT check against a
-  local JWKS, CEL policy per route, rate limits per class, the credential from a sealed file.
+```sh
+git clone https://github.com/thesiclab/item17.git
+```
 
-A job class is a manifest in strict TOML (unknown keys are errors). To add one today, you put its script in place,
-write its manifest, seal any credential it needs, then run `item17 install-class`. That command does the rest: the
-user, the units, the gate policy, the gateway config, a TEST run, then the timer. One manifest and one command per
-job is planned, not built (see [docs/limits.md, "Not built yet"](docs/limits.md#10-not-built-yet)).
+Start with the [10-minute simulation](#10-minute-try-no-host-changes).
+
+**Not for you if** you need to run in containers, manage multiple hosts, or isolate the operator's interactive session. See [Limits](docs/limits.md).
+
+## What it does
+
+A **job class** is one scheduled task or long-running service and its permissions, described in a TOML file. Each
+class runs as its own Unix user. The default sandbox keeps jobs out of other jobs' private state, the operator's
+home and the credential store. A backup class can be [given broader read access](docs/limits.md#5-inside-a-job).
+
+1. When systemd starts a job, **mint** issues a token tied to that job's Unix user and allowed requests. It lasts
+   15 minutes by default. The job can ask for fewer permissions, not more.
+2. In the default private network, the job sends requests to **bridge** on its own loopback instead of connecting
+   directly to the LAN or internet. The bridge adds the token and refreshes it before it expires.
+3. **Gate** checks the caller's Unix user and whether the token allows the request. The job asks for an action such
+   as “fetch this URL”; the gate checks the allowed hosts and builds the upstream request rather than forwarding
+   arbitrary HTTP from the job.
+4. **agentgateway** checks the token again, limits requests per class, and attaches a credential when the route
+   calls for a gateway-held credential.
+
+Item 17 does not hand gateway-held credentials to jobs. On the reference box, **13 of 24 classes hold a raw
+credential** of their own, such as a Claude subscription token that can be revoked for that class alone.
+See [Limits §4: Credentials a job holds itself](docs/limits.md#4-credentials-a-job-holds-itself).
+Classes without a private network, such as the backup, use the host network subject to their unit's IP rules
+([network exceptions](docs/limits.md#3-what-the-gateway-sees-and-what-it-does-not)).
+
+If untrusted text or a parser bug takes over a job, the attacker can still use the job's permissions, including
+sending data through an allowed route. The gateway does not judge what a request means or filter responses.
 
 ## Status
 
-v0.1, unreleased. It runs one real box with 24 classes (see [docs/real-box.md](docs/real-box.md)). Tested on that one
-box: Ubuntu 24.04, amd64. Two people, no support promise. Read [docs/limits.md](docs/limits.md) before you rely on it,
-and [docs/design-notes.md](docs/design-notes.md) for why it is built this way.
+Built for one Linux box and one operator, with no multi-host mode or support promise. The interactive operator
+session is [root-equivalent by design](docs/limits.md#1-the-operator-session-is-the-trust-anchor): it keeps full sudo.
+Item 17 limits jobs, not the operator session or root. The operator approval layer is running on the reference box, coming in v0.2.
+
+See [Design notes](docs/design-notes.md) for why the framework works this way.
 
 ## Requirements
 
-- Linux kernel >= 6.5 (`SO_PEERPIDFD`), systemd >= 255, cgroup v2, nftables, POSIX ACLs on `/srv`
-- Python >= 3.11 with `cryptography` and `PyJWT` (tested: Ubuntu's python3-cryptography 41.0.7, python3-jwt 2.7.0)
-- agentgateway v1.7.0 linux-amd64 (`tools/fetch-agentgateway.sh` downloads it and checks the pinned sha256)
-- a local stub resolver (`127.0.0.53` or `127.0.0.1` in resolv.conf); not inside a container
-- `kernel.core_pattern` keeps a job's `LimitCORE=0`: a file pattern, `|/bin/false`, or systemd-coredump given `%c`
-  as its limit. A pipe to apport or another collector would receive a crashing job's memory, tokens included. Ubuntu
-  runs apport by default; the quickstart turns it off, and `item17 preflight` FAILs while the pattern pipes to it.
-- TPM2 strongly recommended. Credentials are sealed with `systemd-creds`, host key plus TPM2. Without a TPM the
-  host key alone is the fallback, and `item17 preflight` warns. `systemd-creds` needs the TPM2 libraries (libtss2)
-  to use the TPM; on Ubuntu 24.04 the quickstart installs them, and preflight names them when missing. The host key
-  protects against a copied credstore, not against root or a stolen disk that holds the host key too. See [docs/limits.md](docs/limits.md#2-secrets-and-the-tpm).
-- Ubuntu 24.04 is the tested OS. Debian 13 and Fedora 41+ likely work and get a WARN from `item17 preflight`.
+### Will it run on my box?
+
+Use these read-only checks for a first pass; the [quickstart preflight](docs/quickstart.md#3-check-the-box)
+checks the site configuration against the host.
+
+| What you need | Check |
+| --- | --- |
+| Linux kernel 6.5+ | `uname -r` |
+| systemd 255+ | `systemctl --version` |
+| cgroup v2 | `test -e /sys/fs/cgroup/cgroup.controllers` (exit status 0) |
+| nftables | `command -v nft` (prints the executable path) |
+| Ubuntu 24.04 is the only tested distro; others get a warning | `cat /etc/os-release` |
+| A host or VM, not a container | `systemd-detect-virt -c` (should print `none`) |
+| amd64 for the pinned agentgateway binary | `uname -m` (should print `x86_64`) |
+| TPM2 strongly recommended, not required | `systemd-creds has-tpm2` (`yes`, with all checks marked `+`) |
+
+Also needed for installation: POSIX ACLs on `/srv`; Python 3.11+ with `cryptography` and `PyJWT`; the pinned
+agentgateway v1.7.0 binary; and a local stub DNS resolver. The host's core dump settings must honor the job's
+`LimitCORE=0`: a collector like Ubuntu's default apport can receive a crashing job's memory. The
+[quickstart prerequisites](docs/quickstart.md#0-what-you-need) cover packages and core dump settings.
+
+With TPM2 and the libraries `systemd-creds` needs, a copied credential store or disk cannot be unsealed elsewhere.
+Root on the running box can still unseal credentials. Without usable TPM2, sealing falls back to the host key
+alone, which does not protect a stolen disk that also contains the key. See [Limits §2](docs/limits.md#2-secrets-and-the-tpm).
+
+## 10-minute try: no host changes
+
+On a throwaway VM with the prerequisites already in place, set aside 10 minutes to preview the core install.
+This writes to your checkout and a temporary directory; it does not install users, units or firewall rules on
+the host.
+
+```sh
+git clone https://github.com/thesiclab/item17.git
+cd item17
+tools/fetch-agentgateway.sh          # downloads agentgateway v1.7.0 into vendor/ and checks the pinned sha256
+tools/item17 init-site ./site.toml   # a commented copy of examples/site.toml, validated
+```
+
+Follow [Write the site config](docs/quickstart.md#2-write-the-site-config), then check the VM and run the
+simulation:
+
+```sh
+tools/item17 preflight --site ./site.toml
+sim_root=$(mktemp -d /tmp/i17-sim.XXXXXX) &&
+    tools/item17 install-core --site ./site.toml --simulate --root "$sim_root"
+```
+
+Preflight reports `PASS`, `WARN` or `FAIL`; fix failures before a real install. The simulation previews changes;
+it does not test the live systemd and gateway chain.
 
 ## Two ways in
 
-- **Fresh box**: [docs/quickstart.md](docs/quickstart.md). Get the code, write `site.toml`, run `install-core`.
-  Then for each job: copy its script in, write its manifest, seal any credential, and run `install-class`.
-- **Existing setup** (many jobs under one user with sudo): `item17 inventory` first (read-only, names only, never a
-  secret), decide per job, then `item17 migrate` one job at a time: TEST against the old job's last run, cutover,
-  undo ready. Then `item17 close` and, optionally, `item17 egress-lock`. Step by step:
-  [docs/existing-setup.md](docs/existing-setup.md).
+- **Fresh box**: Follow the [quickstart](docs/quickstart.md) to install the core. For each job, put its script in
+  place, write its manifest, seal any credential it needs, then run `item17 install-class`. One manifest and one
+  command per job is [planned, not built](docs/limits.md#10-not-built-yet).
+- **Existing setup**: Use `item17 inventory` to list candidate jobs without changing them. Decide which to move,
+  then use `item17 migrate` one job at a time. The new job's test must pass before the old schedule is disabled;
+  you can undo the move. See [Moving jobs you already run](docs/existing-setup.md) for the steps, including
+  `item17 close` and the optional egress lock.
 
-Every root subcommand writes a script, prints its plan, asks `Go ahead? [y/N]`, writes its undo first and verifies
-after. `--simulate --root DIR` runs the same script against a temp root.
+For a live install, the script prints its plan and asks `Go ahead? [y/N]`. If you agree, it writes an undo script
+before applying the changes, then checks the result.
+The simulation runs the same script under a temporary directory and prints, rather than runs, commands that
+would change the running system.
 
 ## What is in the repository
 
@@ -83,9 +139,9 @@ after. `--simulate --root DIR` runs the same script against a temp root.
 | `client/` | the job-side library (gateway calls, alerts, heartbeat, journal reads) |
 | `alert/` `jread/` `install/` `backup/` `inventory/` `migrate/` | alerts, journal reader, checks, backup class, inventory, migration |
 | `templates/` | unit, nft, sysusers and tmpfiles templates (`@PREFIX@` and friends) |
-| `adapt/aws_ebs.py`, `docs/aws-ebs.md` | an optional AWS login adapter: grow a cloud data volume and its filesystem through fixed verbs, with an identity the session never holds |
+| `adapt/aws_ebs.py`, [AWS EBS adapter](docs/aws-ebs.md) | optional adapter for growing a data volume and its filesystem through fixed verbs |
 | `examples/` | a commented `site.toml` and five example classes |
-| `tests/` | component tests with fakes; no test reads the host it runs on |
+| `tests/` | component and integration tests |
 | `tools/scrub-check --allow tools/scrub-allow.txt .` | the privacy check this repository runs on itself (the command CI runs; the tool needs a tree or `--text FILE`) |
 
 Tests: `python3 -m unittest discover -s tests -t .` (the agentgateway live tests skip without `vendor/`; run
