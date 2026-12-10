@@ -53,6 +53,9 @@ done
 check 'trusted undo directory' safe_parent "$STATE"
 check 'fresh undo path' absent "$UNDO"
 if [[ "$SIMULATE" != 1 ]]; then
+    check 'root-controlled staging directory and ancestors' safe_parent "$HERE"
+    check 'all staged files and directories root-controlled' \
+        test -z "$(find "$HERE" \( ! -user root -o -perm /022 -o \( ! -type f ! -type d \) \) -print -quit)"
     check 'client has expected non-root primary group' test "$(id -g "$CLIENT")" = "$GID"
     check 'client is unprivileged' test "$(id -u "$CLIENT")" -gt 0
     for cmd in systemctl runuser /usr/bin/python3; do check "available: $cmd" command -v "$cmd"; done
@@ -86,7 +89,8 @@ if [[ "$SIMULATE" == 1 ]]; then
     info 'TEST: payload installed in temp root; no host units started'
 else
     info "TEST: connecting without sending data as $CLIENT"
-    runuser -u "$CLIENT" -- /usr/bin/python3 -ISB "$LIB/verify.py" "$LIB/reader.py" "$LIB/provider.py" || VFAIL=$((VFAIL+1))
+    expected=$(runuser -u nobody -- /usr/bin/python3 -ISB "$LIB/verify.py" --observe "$LIB/reader.py" "$LIB/provider.py")
+    runuser -u "$CLIENT" -- /usr/bin/python3 -ISB "$LIB/verify.py" "$LIB/reader.py" "$expected" || VFAIL=$((VFAIL+1))
 fi'''
     bundle.undo = r'''
 say "Stop and disable $UNIT, remove its socket and the following installed files:"

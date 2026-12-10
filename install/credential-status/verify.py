@@ -9,7 +9,7 @@ import sys
 import time
 
 
-def check(reader, provider):
+def check(reader, expected):
     api = runpy.run_path(reader)
     path = Path(api['ENDPOINT'])
     for parent in path.parents:
@@ -20,8 +20,7 @@ def check(reader, provider):
     if (os.getgid() == 0 or st.st_uid != 0 or st.st_gid != os.getgid()
             or not stat.S_ISSOCK(st.st_mode) or stat.S_IMODE(st.st_mode) != 0o660):
         raise ValueError('untrusted socket')
-    read = api['provider'](provider)
-    expected = api['observation'](read)
+    expected = json.loads(expected)
     start = time.monotonic()
     data = bytearray()
     with socket.socket(socket.AF_UNIX) as client:
@@ -49,4 +48,8 @@ def check(reader, provider):
 
 
 if __name__ == '__main__':
-    check(*sys.argv[1:])
+    if sys.argv[1] == '--observe':
+        api = runpy.run_path(sys.argv[2])
+        print(json.dumps(api['observation'](api['provider'](sys.argv[3]))))
+    else:
+        check(*sys.argv[1:])

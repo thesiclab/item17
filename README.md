@@ -90,8 +90,10 @@ after. `--simulate --root DIR` runs the same script against a temp root.
 
 On a systemd host with a credential-mode authority, build `tools/item17 install-credential-status
 --site site.toml --provider /path/to/provider.py --client-gid "$(id -g operator)"` (use the login from
-`[operator].user`). Review the generated bundle and run its printed command. The installer refuses to replace
-an existing service. It writes an undo before installing, then tests the socket as the client user.
+`[operator].user`). Before executing the generated `run.sh` as root, stage the reviewed bundle in a root-only
+directory with trusted ancestors, and verify its digest there against the reviewed artifact. Do not run a
+root script from a writable checkout. The installer refuses to replace existing files, writes an undo first,
+and tests the socket as the client user. The verifier samples the provider under a separate unprivileged identity.
 Use `--simulate --root DIR` to exercise the same installer in an empty temporary directory.
 
 The site provider is trusted Python code, installed read-only and run without privileges. Its
