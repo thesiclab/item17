@@ -16,6 +16,7 @@ Root subcommands build a script (checks, printed plan, "Go ahead? [y/N]", undo f
 run it; --run runs it now (as root), --simulate --root DIR runs it against a temp root (SIMULATE=1, nothing on the
 running system changes, even as root):
   item17 install-core [--agw-bin B] [--claude-bin B]
+  item17 install-credential-status --provider FILE --client-gid GID
   item17 upgrade [--from TREE]
   item17 uninstall [--purge]
   item17 install-class MANIFEST          (an installed class: prints a diff, keeps the old copies for the undo)
@@ -46,7 +47,7 @@ if REPO not in sys.path:
 from common import config  # noqa: E402
 
 ROOT_CMDS = ("install-core", "upgrade", "uninstall", "install-class", "remove-class", "migrate", "seal", "pin",
-             "pin-claude", "close", "egress-lock")
+             "pin-claude", "close", "egress-lock", "install-credential-status")
 
 
 def _site(a) -> "config.Site":
@@ -107,6 +108,9 @@ def parser() -> argparse.ArgumentParser:
     p = sub.add_parser("install-core", parents=[common, rootc])
     p.add_argument("--agw-bin")
     p.add_argument("--claude-bin")
+    p = sub.add_parser("install-credential-status", parents=[common, rootc])
+    p.add_argument("--provider", required=True, help="reviewed site Python module exporting read_observation()")
+    p.add_argument("--client-gid", type=int, required=True, help="non-root primary group ID of the site operator")
     p = sub.add_parser("upgrade", parents=[common, rootc])
     p.add_argument("--from", dest="src", default=REPO)
     p = sub.add_parser("uninstall", parents=[common, rootc])
@@ -155,6 +159,9 @@ def _operator_uid(s, sysv) -> int:
 
 def build(a, s) -> "object":
     from cli import core, klass, migrate_cmd, ops
+    if a.cmd == "install-credential-status":
+        from cli import credential_status
+        return credential_status.build(s, REPO, a.provider, a.client_gid)
     if a.cmd == "install-core":
         return core.build_install_core(s, REPO, _site_path(a), a.agw_bin, a.claude_bin)
     if a.cmd == "upgrade":

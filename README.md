@@ -86,6 +86,27 @@ are clean-up and undo gaps, mostly on the existing-setup (migrate) path.
 Every root subcommand writes a script, prints its plan, asks `Go ahead? [y/N]`, writes its undo first and verifies
 after. `--simulate --root DIR` runs the same script against a temp root.
 
+### Optional credential indicator for Trailcam or omp
+
+On a systemd host with a credential-mode authority, build `tools/item17 install-credential-status
+--site site.toml --provider /path/to/provider.py --client-gid "$(id -g operator)"` (use the login from
+`[operator].user`). Review the generated bundle and run its printed command. The installer refuses to replace
+an existing service. It writes an undo before installing, then tests the socket as the client user.
+Use `--simulate --root DIR` to exercise the same installer in an empty temporary directory.
+
+The site provider is trusted Python code, installed read-only and run without privileges. Its
+`read_observation()` must sample the local authority on **each call**, never read client input, and never
+grant or extend access. Return `None` for unknown (including stale or unverified state). For a verified state
+return a dictionary: `mode` (`locked` or `active`), `seconds_left` (`None` or a positive integer up to 86400),
+and `valid_for_ms` (positive integer bounded by the authority's freshness and, if active, its actual expiry).
+This public framework does not itself publish a credential-mode record. Supply an adapter for your authority;
+do not infer mode from sudo permissions, a timer or a missing file.
+
+Clients connect to `/run/trailcam-credential-status/status.sock`, send nothing and read one JSON object to EOF.
+An empty response is unknown, not locked. The endpoint belongs to root and the client's primary group, mode
+`0660`. The responder runs as a separate systemd dynamic user with no capabilities. It cannot create sockets
+or connect to an authorization service. An indicator is not proof that a particular caller can use a credential.
+
 ## What is in the repository
 
 | Path | What |

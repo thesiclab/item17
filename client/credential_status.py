@@ -1,0 +1,62 @@
+"""Receive-only credential indicator. systemd owns the listening socket (fd 3)."""
+import json
+import os
+import runpy
+import socket
+import sys
+import time
+
+
+MAX_VALID_MS = 1200
+MAX_SECONDS = 86400
+ENDPOINT = '/run/trailcam-credential-status/status.sock'
+
+
+def observation(read):
+    """A provider returns a fresh observation or None. Never retain its previous result."""
+    start = time.clock_gettime_ns(time.CLOCK_BOOTTIME)
+    try:
+        result = read()
+        if result is None:
+            return None
+        mode, seconds, valid = result['mode'], result['seconds_left'], result['valid_for_ms']
+    except Exception:
+        # Provider/import failures, including a missing authority, are not evidence of lock.
+        return None
+    if type(valid) is not int or valid <= 0:
+        return None
+    elapsed = (time.clock_gettime_ns(time.CLOCK_BOOTTIME) - start + 999999) // 1000000
+    valid = min(MAX_VALID_MS, valid) - elapsed
+    if valid <= 0:
+        return None
+    if mode == 'active' and type(seconds) is int and 0 < seconds <= MAX_SECONDS:
+        valid = min(valid, seconds * 1000 - elapsed)
+    elif mode != 'locked' or seconds is not None:
+        return None
+    if valid > 0:
+        return {'mode': mode, 'seconds_left': seconds, 'valid_for_ms': valid}
+    return None
+
+
+def serve(listener, read):
+    while True:
+        conn, _ = listener.accept()
+        with conn:
+            sample = observation(read)
+            if sample is not None:
+                try:
+                    conn.setblocking(False)
+                    conn.sendall(json.dumps(sample, separators=(',', ':')).encode('ascii'))
+                except OSError:
+                    pass  # A disconnected or stalled client is done. No retries or buffering.
+
+
+def provider(path):
+    return runpy.run_path(path)['read_observation']
+
+
+if __name__ == '__main__':
+    if os.environ.get('LISTEN_PID') != str(os.getpid()) or os.environ.get('LISTEN_FDS') != '1':
+        sys.exit('expected one systemd listening socket')
+    with socket.socket(fileno=3) as listener:
+        serve(listener, provider(sys.argv[1]))
