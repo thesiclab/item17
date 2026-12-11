@@ -41,3 +41,15 @@ class LeaseObservation(unittest.TestCase):
             self.path.touch()
             return True
         self.assertIsNone(lease_observation(self.path, lambda p: os.open(p, os.O_DIRECTORY), stopped, lambda: None))
+
+    def test_replaced_status_parent_or_reactivating_broker_is_unknown(self):
+        parent = self.path.parent / 'records'
+        parent.mkdir()
+        def swap():
+            parent.rename(parent.with_name('old-records'))
+            parent.mkdir()
+            return True
+        opener = lambda p: os.open(p, os.O_DIRECTORY)
+        self.assertIsNone(lease_observation(parent / 'status', opener, swap, lambda: None))
+        states = iter([True, False])
+        self.assertIsNone(lease_observation(parent / 'status', opener, lambda: next(states), lambda: None))
