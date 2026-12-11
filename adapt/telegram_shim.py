@@ -35,7 +35,15 @@ MAX_BODY = 12_000_000
 PASS_HEADERS = ("content-type",)
 
 
-def make_handler(upstream: str, log: Log, timeout: float = 30.0):
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def make_handler(upstream: str, log: Log, timeout: float = 30.0, *, direct: bool = False):
+    open_upstream = (urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect()).open
+                     if direct else urllib.request.urlopen)
+
     class H(BaseHTTPRequestHandler):
         server_version = "item17-tg-shim"
         sys_version = ""
@@ -68,9 +76,12 @@ def make_handler(upstream: str, log: Log, timeout: float = 30.0):
             hdrs = {h: self.headers[h] for h in PASS_HEADERS if self.headers.get(h)}
             req = urllib.request.Request(f"{upstream}/bot{tok}/{verb}", data=body, method="POST", headers=hdrs)
             try:
-                with urllib.request.urlopen(req, timeout=timeout) as r:
+                with open_upstream(req, timeout=timeout) as r:
                     data, code, ctype = r.read(1_000_000), r.status, r.headers.get("content-type", "application/json")
             except urllib.error.HTTPError as e:
+                if direct and 300 <= e.code < 400:
+                    e.close()
+                    return self._send(502, {"error": "telegram redirect refused"})
                 data, code, ctype = e.read(1_000_000), e.code, e.headers.get("content-type", "application/json")
             except (urllib.error.URLError, OSError) as e:
                 log.event("upstream_error", verb=verb, err=type(e).__name__)
@@ -104,9 +115,9 @@ def inherited_listener(env=None) -> "socket.socket | None":
 
 
 def serve(port: int | None = None, upstream: str = "https://api.telegram.org", log: Log | None = None,
-          sock: "socket.socket | None" = None):
+          sock: "socket.socket | None" = None, *, direct: bool = False):
     """sock: a listening socket to serve on (from systemd); else bind 127.0.0.1:port (tests, a manual run)."""
-    handler = make_handler(upstream.rstrip("/"), log or Log(f"{paths.PREFIX}-tg-shim"))
+    handler = make_handler(upstream.rstrip("/"), log or Log(f"{paths.PREFIX}-tg-shim"), direct=direct)
     if sock is not None:
         srv = ThreadingHTTPServer(sock.getsockname(), handler, bind_and_activate=False)
         srv.socket.close()
@@ -123,8 +134,12 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog=f"{paths.PREFIX}-tg-shim")
     ap.add_argument("--port", type=int, default=paths.TG_SHIM_PORT)
     ap.add_argument("--upstream", default="https://api.telegram.org")
+    ap.add_argument("--direct", action="store_true", help="do not use a proxy or follow redirects")
     a = ap.parse_args(argv)
-    serve(a.port, a.upstream, sock=inherited_listener()).serve_forever()
+    listener = inherited_listener()
+    if a.direct and listener is None:
+        ap.error("--direct requires a systemd-provided listening socket")
+    serve(a.port, a.upstream, sock=listener, direct=a.direct).serve_forever()
     return 0
 
 

@@ -132,7 +132,8 @@ class Gate:
     def __init__(self, keyset: Callable[[], tokens.KeySet], agw=None,
                  peer_uid: Callable[[socket.socket], int] = kernel_peer_uid, caps: Caps | None = None,
                  log: Log | None = None, resolver=verbs.system_resolver, clock: Callable[[], float] | None = None,
-                 upstream_timeout: float = 600.0, agw_uid: int | None = None):
+                 upstream_timeout: float = 600.0, agw_uid: int | None = None,
+                 policy: Callable | None = None):
         """agw_uid: the uid that must own the socket accepting the connection to agentgateway; main() always sets it
         (the <prefix>-agw user). None skips the check, for tests against a fake upstream that set no owner."""
         self.keyset = keyset
@@ -143,6 +144,7 @@ class Gate:
         self.log = log or Log(f"{paths.PREFIX}-gate")
         self.resolver = resolver
         self.clock = clock
+        self.policy = policy
         self.timeout = upstream_timeout
 
     # -------------------------------------------------------------- checks
@@ -163,6 +165,8 @@ class Gate:
             raise verbs.Reject(403, f"caller uid {uid} does not own this token (uid {claims['uid']})")
         if route not in tokens.scopes(claims):
             raise verbs.Reject(403, f"route {route} not in scope")
+        if self.policy is not None:
+            self.policy(req, uid, route, claims)
         up = verbs.build(req, route, claims.get("tctx", {}), self.resolver)
         if verbs.adapter_route(route) or up.class_header:
             # the adapter (a site package's adapter route, or an adapter service behind a gateway route whose builder

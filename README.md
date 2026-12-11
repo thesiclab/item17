@@ -82,6 +82,8 @@ are clean-up and undo gaps, mostly on the existing-setup (migrate) path.
   secret), decide per job, then `item17 migrate` one job at a time: TEST against the old job's last run, cutover,
   undo ready. Then `item17 close` and, optionally, `item17 egress-lock`. Step by step:
   [docs/existing-setup.md](docs/existing-setup.md).
+- **Empty Trailcam pipe**: [docs/trailcam-native.md](docs/trailcam-native.md). Install only the native pipe and status
+  reader with `tools/item17-native`, then optionally enroll a Telegram notifier for one chat and topic.
 
 Every root subcommand writes a script, prints its plan, asks `Go ahead? [y/N]`, writes its undo first and verifies
 after. `--simulate --root DIR` runs the same script against a temp root.
