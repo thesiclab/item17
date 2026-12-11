@@ -105,8 +105,9 @@ The site provider is trusted Python code, installed read-only and run without pr
 grant or extend access. Return `None` for unknown (including stale or unverified state). For a verified state
 return a dictionary: `mode` (`locked` or `active`), `seconds_left` (`None` or a positive integer up to 86400),
 and `valid_for_ms` (positive integer bounded by the authority's freshness and, if active, its actual expiry).
-This public framework does not itself publish a credential-mode record. Supply an adapter for your authority;
-do not infer mode from sudo permissions, a timer or a missing file.
+This framework does not publish a credential-mode record. If your broker removes its record on teardown,
+your adapter can use `client/lease_status.py` with its trusted directory opener, an independent check that
+the broker has stopped, and the usual validator for present records. A missing file alone proves nothing.
 
 Clients connect to `/run/trailcam-credential-status/status.sock`, send nothing and read one JSON object to EOF.
 An empty response is unknown, not locked. The endpoint belongs to root and the client's primary group, mode
