@@ -30,7 +30,7 @@ def lease_observation(path, open_directory, broker_stopped, read_present):
             try:
                 if (os.path.sameopenfile(fd, current) and leaf_absent(current, path.name)
                         and broker_stopped()):
-                    return {'mode': 'locked', 'seconds_left': None, 'valid_for_ms': 1000}
+                    return {'mode': 'locked', 'seconds_left': None, 'valid_for_ms': 5000}
             finally:
                 os.close(current)
         finally:

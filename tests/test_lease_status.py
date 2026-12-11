@@ -4,6 +4,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from client.credential_status import observation
 from client.lease_status import lease_observation
 
 
@@ -18,8 +19,11 @@ class LeaseObservation(unittest.TestCase):
             return os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         return lease_observation(self.path, open_parent, lambda: stopped, lambda: present)
 
-    def test_absent_and_stopped_has_short_locked_observation(self):
-        self.assertEqual(self.read(), {'mode': 'locked', 'seconds_left': None, 'valid_for_ms': 1000})
+    def test_locked_socket_sample_survives_missed_one_second_polls(self):
+        sample = observation(self.read)
+        self.assertEqual((sample['mode'], sample['seconds_left']), ('locked', None))
+        self.assertGreater(sample['valid_for_ms'], 3000)
+        self.assertLessEqual(sample['valid_for_ms'], 5000)
         self.assertIsNone(self.read(stopped=False))
 
     def test_present_record_never_uses_teardown_even_if_validator_rejects_it(self):

@@ -8,7 +8,7 @@ import sys
 import time
 
 
-MAX_VALID_MS = 1200
+MAX_VALID_MS = 5000
 MAX_SECONDS = 86400
 ENDPOINT = '/run/trailcam-credential-status/status.sock'
 
