@@ -96,6 +96,8 @@ root script from a writable checkout. The installer refuses to replace existing 
 and tests the socket as the client user. The verifier samples the provider under a separate unprivileged identity.
 Use `--simulate --root DIR` to exercise the same installer in an empty temporary directory.
 
+Without a mode authority, omit `--provider`. The receive-only socket returns no data and the footer says **Status unavailable**. To attach an authority later, install the reviewed provider as `/usr/local/lib/item17-credential-status/provider.py` (root-owned, mode 0644), then restart `trailcam-credential-status.service`. If the file was added after setup, remove it separately before running the indicator's undo.
+
 The site provider is trusted Python code, installed read-only and run without privileges. Its
 `read_observation()` must sample the local authority on **each call**, never read client input, and never
 grant or extend access. Return `None` for unknown (including stale or unverified state). For a verified state

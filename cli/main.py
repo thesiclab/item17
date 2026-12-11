@@ -109,7 +109,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--agw-bin")
     p.add_argument("--claude-bin")
     p = sub.add_parser("install-credential-status", parents=[common, rootc])
-    p.add_argument("--provider", required=True, help="reviewed site Python module exporting read_observation()")
+    p.add_argument("--provider", help="reviewed site Python module exporting read_observation(); omit for status unavailable")
     p.add_argument("--client-gid", type=int, required=True, help="non-root primary group ID of the site operator")
     p = sub.add_parser("upgrade", parents=[common, rootc])
     p.add_argument("--from", dest="src", default=REPO)

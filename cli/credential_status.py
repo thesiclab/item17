@@ -17,9 +17,11 @@ def build(site, repo, provider, gid):
     source = Path(repo)
     assets = source / 'install/credential-status'
     bundle.add(f'{LIB}/reader.py', (source / 'client/credential_status.py').read_bytes())
-    adapter = Path(provider).read_bytes()
-    compile(adapter, '<site status provider>', 'exec')
-    bundle.add(f'{LIB}/provider.py', adapter)
+    if provider is not None:
+        adapter = Path(provider).read_bytes()
+        compile(adapter, '<site status provider>', 'exec')
+        bundle.add(f'{LIB}/provider.py', adapter)
+    bundle.var('HAS_PROVIDER', int(provider is not None))
     bundle.add(f'{LIB}/verify.py', (assets / 'verify.py').read_bytes())
     for ext in ('service', 'socket'):
         name = f'{UNIT}.{ext}'
@@ -67,11 +69,14 @@ if [[ "$SIMULATE" != 1 ]]; then
     done
     # Feed source over stdin because a verified install bundle can be in a root-private directory.
     # Never import or execute site provider code as root.
+    if [[ "$HAS_PROVIDER" == 1 ]]; then
     check 'authority can be sampled without privilege' runuser -u nobody -- /usr/bin/python3 -ISB -c \
         'import sys; d={}; exec(compile(sys.stdin.buffer.read(), "<provider>", "exec"),d); assert d["read_observation"]() is not None' <"$HERE/payload$LIB/provider.py"
+    fi
 fi'''
-    bundle.plan = ['Install the read-only provider and two systemd units. No existing files are replaced.',
-                   'Enable the socket for $CLIENT (primary group $GID). Compare its reply with the live authority.']
+    bundle.plan = ['Install the read-only credential indicator and two systemd units. No existing files are replaced.',
+                   'Enable the socket for $CLIENT (primary group $GID).',
+                   'Compare its reply with the live authority.' if provider else 'No authority configured: verify an empty reply.']
     bundle.apply = r'''
 for path in "${FILES[@]}"; do
     info "Installing $path"
@@ -89,7 +94,10 @@ if [[ "$SIMULATE" == 1 ]]; then
     info 'TEST: payload installed in temp root; no host units started'
 else
     info "TEST: connecting without sending data as $CLIENT"
-    expected=$(runuser -u nobody -- /usr/bin/python3 -ISB "$LIB/verify.py" --observe "$LIB/reader.py" "$LIB/provider.py")
+    expected=unconfigured
+    if [[ "$HAS_PROVIDER" == 1 ]]; then
+        expected=$(runuser -u nobody -- /usr/bin/python3 -ISB "$LIB/verify.py" --observe "$LIB/reader.py" "$LIB/provider.py")
+    fi
     runuser -u "$CLIENT" -- /usr/bin/python3 -ISB "$LIB/verify.py" "$LIB/reader.py" "$expected" || VFAIL=$((VFAIL+1))
 fi'''
     bundle.undo = r'''
@@ -100,6 +108,9 @@ for i in "${!FILES[@]}"; do
     [[ ! -L "$p" ]] || die "refusing a replaced path: $p"
     [[ ! -e "$p" || $(sha256sum <"$p" | cut -d' ' -f1) == "${SUMS[i]}" ]] || die "installed file changed: $p"
 done
+if [[ "$HAS_PROVIDER" == 0 && ( -e "$ROOT$LIB/provider.py" || -L "$ROOT$LIB/provider.py" ) ]]; then
+    die "remove the site-managed provider before undo"
+fi
 confirm
 if [[ -e "$ROOT/etc/systemd/system/$UNIT.socket" ]]; then root_cmd systemctl disable --now "$UNIT.socket"; fi
 if [[ -e "$ROOT/etc/systemd/system/$UNIT.service" ]]; then root_cmd systemctl stop "$UNIT.service"; fi

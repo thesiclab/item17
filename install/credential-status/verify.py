@@ -20,7 +20,6 @@ def check(reader, expected):
     if (os.getgid() == 0 or st.st_uid != 0 or st.st_gid != os.getgid()
             or not stat.S_ISSOCK(st.st_mode) or stat.S_IMODE(st.st_mode) != 0o660):
         raise ValueError('untrusted socket')
-    expected = json.loads(expected)
     start = time.monotonic()
     data = bytearray()
     with socket.socket(socket.AF_UNIX) as client:
@@ -34,6 +33,12 @@ def check(reader, expected):
             if len(data) > 256:
                 raise ValueError('oversized reply')
     elapsed = (time.monotonic() - start) * 1000
+    if expected == 'unconfigured':
+        if data or elapsed >= 250:
+            raise ValueError('expected a prompt empty response without a configured authority')
+        print('TEST: status unavailable (no authority configured)')
+        return
+    expected = json.loads(expected)
     sample = json.loads(data)
     if (not expected or elapsed >= 250 or not elapsed < sample['valid_for_ms'] <= api['MAX_VALID_MS']
             or sample['mode'] != expected['mode'] or set(sample) != set(expected)):

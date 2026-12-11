@@ -52,7 +52,13 @@ def serve(listener, read):
 
 
 def provider(path):
-    return runpy.run_path(path)['read_observation']
+    try:
+        return runpy.run_path(path)['read_observation']
+    except FileNotFoundError as exc:
+        if exc.filename != path:
+            raise
+        # A fresh native installation has no site mode authority.
+        return lambda: None
 
 
 if __name__ == '__main__':

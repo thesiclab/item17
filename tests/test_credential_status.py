@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import patch
 
 from cli import credential_status as installer
-from client.credential_status import observation, serve
+from client.credential_status import observation, provider, serve
 from common import config
 
 
@@ -49,6 +49,13 @@ class CredentialStatus(unittest.TestCase):
             self.assertIsNone(observation(lambda: {'mode': 'active', 'seconds_left': 1, 'valid_for_ms': 60}))
         for mode, remaining in [('locked', 1), ('active', True), ('active', 0), ('active', 86401), ('other', None)]:
             self.assertIsNone(observation(lambda: {'mode': mode, 'seconds_left': remaining, 'valid_for_ms': 1000}))
+
+    def test_fresh_reader_has_no_authority_until_operator_supplies_one(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'provider.py'
+            self.assertIsNone(observation(provider(str(path))))
+            path.write_text("def read_observation(): return {'mode':'locked','seconds_left':None,'valid_for_ms':1000}\n")
+            self.assertEqual(observation(provider(str(path)))['mode'], 'locked')
 
     def test_simulated_fresh_install_refusal_and_undo(self):
         repo = Path(__file__).resolve().parents[1]
