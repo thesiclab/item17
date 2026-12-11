@@ -26,29 +26,8 @@ UNIT_DIR = "/etc/systemd/system"
 PY = "/usr/bin/python3"
 TG = "telegram-bot-token"
 
-ABSENCE = r'''
-absent() { [[ ! -e "$1" && ! -L "$1" ]]; }
-safe_parent() {
-    local p="$1" owner=0
-    [[ "$SIMULATE" != 1 ]] || owner=$(id -u)
-    while [[ "$p" != "$ROOT" ]]; do
-        if ! absent "$p"; then
-            [[ ! -L "$p" && -d "$p" && $(stat -c %u "$p") == "$owner" ]] || return 1
-            (( (8#$(stat -c %a "$p") & 022) == 0 )) || return 1
-        fi
-        [[ "$p" != / ]] || break
-        p=$(dirname -- "$p")
-    done
-}
+ABSENCE = credential_status.SAFE_PATHS + r'''
 no_account() { ! getent passwd "$1" >/dev/null && ! getent group "$1" >/dev/null; }
-no_unit() {
-    local u="$1"
-    [[ $(systemctl show -p LoadState --value -- "$u") == not-found ]] || return 1
-    local d
-    for d in $(systemd-analyze unit-paths); do
-        absent "$d/$u.d" || return 1
-    done
-}
 '''
 
 # The operation stores only its own files. A half-written snapshot is never used.
@@ -171,7 +150,8 @@ def unit_text(repo, s, suffix):
         text = text.replace(f"Requires={p}-nft.service", f"Requires={p}-nft.service {p}-mint.service")
     elif suffix == "nft.service":
         text = text.replace("WantedBy=multi-user.target", "WantedBy=multi-user.target nftables.service")
-        text = text.replace("ExecStop=/usr/sbin/nft delete table", "ExecStop=/usr/sbin/nft destroy table")
+        text = text.replace(f"ExecStop=/usr/sbin/nft delete table inet {p}_agw",
+                            f"ExecStop={s.fw_lib}/install/native-isolation remove")
     elif suffix == "adapt.service":
         text = text.replace("/adapt/telegram_shim.py\n", "/adapt/telegram_shim.py --direct\n")
     return text
@@ -181,6 +161,7 @@ ISOLATION_TEST = r'''#!/bin/bash
 set -euo pipefail
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 case "$1" in
+remove) printf 'table inet TABLE_NAME\ndelete table inet TABLE_NAME\n' | /usr/sbin/nft -f -; exit ;;
 pre)
     /usr/sbin/nft -j list table inet TABLE_NAME | /usr/bin/python3 -IB RULE_CHECK \
         --gate "GATE_USER:$(id -u GATE_USER)" --agw "AGW_USER:$(id -u AGW_USER)" \
@@ -204,7 +185,49 @@ connect nobody || rc=$?
 '''
 
 
-def build_install(s, repo, gid, gateway):
+def delegated_ids(etc=Path("/etc")):
+    for line in (etc / "nsswitch.conf").read_text().splitlines():
+        source, sep, backend = line.partition("#")[0].partition(":")
+        if sep and source.strip() == "subid" and backend.split() != ["files"]:
+            raise ValueError("cannot establish exclusive service identities with a non-file subordinate ID backend")
+    ranges = []
+    for name in ("subuid", "subgid"):
+        path = etc / name
+        if path.exists():
+            for line in path.read_text().splitlines():
+                if line and not line.startswith("#"):
+                    _, start, count = line.split(":")
+                    ranges.append(range(int(start), int(start) + int(count)))
+    return ranges
+
+
+def service_ids(count, etc=Path("/etc")):
+    limits = {}
+    for line in (etc / "login.defs").read_text().splitlines():
+        fields = line.partition("#")[0].split()
+        if len(fields) == 2 and fields[0] in ("UID_MIN", "GID_MIN", "SYS_UID_MIN", "SYS_UID_MAX", "SYS_GID_MIN", "SYS_GID_MAX"):
+            limits[fields[0]] = int(fields[1])
+    reserved = delegated_ids(etc)
+    low = max(limits.get(f"SYS_{k}_MIN", 101) for k in ("UID", "GID"))
+    high = min(limits.get(f"SYS_{k}_MAX", limits.get(f"{k}_MIN", 1000) - 1) for k in ("UID", "GID"))
+    ids = []
+    for candidate in range(high, max(low, 1) - 1, -1):
+        if any(candidate in block for block in reserved):
+            continue
+        for lookup in (pwd.getpwuid, grp.getgrgid):
+            try:
+                lookup(candidate)
+            except KeyError:
+                continue
+            break
+        else:
+            ids.append(candidate)
+            if len(ids) == count:
+                return ids
+    raise ValueError("insufficient unused, non-delegated system account IDs")
+
+
+def build_install(s, repo, gid, gateway, ids=()):
     b = profile_bundle("install", "install empty Trailcam pipe", s)
     status = credential_status.build(s, repo, provider=None, gid=gid)
     for p, data in status.files.items():
@@ -213,6 +236,7 @@ def build_install(s, repo, gid, gateway):
     b.arrays.extend(status.arrays)
     users, core_units, adapter, trees = layout(s)
     b.array("USERS", users)
+    b.array("IDS", ids)
     b.array("CORE_UNITS", core_units)
     b.array("ALL_UNITS", core_units + adapter)
     b.array("TREES", trees)
@@ -266,6 +290,8 @@ for p in "${TREES[@]}" "${CORE_PATHS[@]}" "${RUNTIME_DIRS[@]}" "$CREDS_DROPIN"; 
 done
 if [[ "$SIMULATE" != 1 ]]; then
     for name in "${USERS[@]}"; do check "fresh account $name" no_account "$name"; done
+    check 'dedicated IDs reserved for all service accounts' test "${#IDS[@]}" = "${#USERS[@]}"
+    for uid in "${IDS[@]}"; do check "unused account ID $uid" no_account "$uid"; done
     check 'no competing notifier account' no_account "job-$PREFIX-notifier"
     for u in "${ALL_UNITS[@]}"; do check "fresh unit $u" no_unit "$u"; done
     check 'no competing notifier unit' no_unit "$PREFIX-job-$PREFIX-notifier.service"
@@ -283,14 +309,12 @@ fi
               *status.plan]
     b.apply = r'''
 printf '%s\n%s\n' "$OPERATOR" "$(basename "$UNDO")" >"$STATE/current"
-for u in "${USERS[@]}"; do
-    root_cmd useradd --system --user-group --no-create-home --shell /usr/sbin/nologin "$u"
-    if [[ "$SIMULATE" == 1 ]]; then
-        printf '%s 0 0\n' "$u" >>"$STATE/accounts-$TS"
-    else
-        uid=$(id -u "$u"); gid=$(id -g "$u")
-        printf '%s %s %s\n' "$u" "$uid" "$gid" >>"$STATE/accounts-$TS"
-    fi
+for i in "${!USERS[@]}"; do
+    u=${USERS[i]}
+    if [[ "$SIMULATE" == 1 ]]; then uid=0; else uid=${IDS[i]}; fi
+    printf '%s %s %s\n' "$u" "$uid" "$uid" >>"$STATE/accounts-$TS"
+    root_cmd groupadd --system --gid "$uid" "$u"
+    root_cmd useradd --system --uid "$uid" --gid "$uid" --no-create-home --shell /usr/sbin/nologin "$u"
 done
 for i in "${!NFILES[@]}"; do
     p=${NFILES[i]}
@@ -308,7 +332,8 @@ fi
 root_cmd systemctl daemon-reload
 root_cmd systemctl enable --now "${CORE_UNITS[@]}"
 ''' + status.apply + r'''
-find "${TREES[@]/#/$ROOT}" -printf '%p\0' | LC_ALL=C sort -z >"$STATE/paths-$TS"
+find "${TREES[@]/#/$ROOT}" -printf '%y:%m:%p\0' | LC_ALL=C sort -z >"$STATE/paths-$TS"
+sha256sum -- "${NFILES[@]/#/$ROOT}" >"$STATE/payload-$TS.sha256"
 '''
     b.verify = status.verify + r'''
 info 'TEST: empty policy, verified binary payload and no enrollment material'
@@ -366,8 +391,15 @@ if [[ ${ITEM17_ROLLBACK:-} != 1 ]]; then
     absent "$ROOT$CREDS_DROPIN" || die 'gateway credential override still present'
     installation=$(sed -n '2p' "$STATE/current")
     installation=${installation#undo-native-install-}
-    find "${TREES[@]/#/$ROOT}" -printf '%p\0' | LC_ALL=C sort -z | \
+    find "${TREES[@]/#/$ROOT}" -printf '%y:%m:%p\0' | LC_ALL=C sort -z | \
         cmp -s -- "$STATE/paths-${installation%.sh}" - || die 'installed paths changed; preserve local changes before removal'
+    sha256sum --check --quiet -- "$STATE/payload-${installation%.sh}.sha256" || die 'preserve changed native files before removal'
+    if [[ "$SIMULATE" != 1 ]]; then
+        while read -r u uid gid; do
+            [[ $(id -u "$u") == "$uid" && $(id -g "$u") == "$gid" ]] || die "service identity changed: $u"
+            [[ $(getent group "$u" | cut -d: -f3) == "$gid" ]] || die "service group changed: $u"
+        done <"$STATE/accounts-${installation%.sh}"
+    fi
 fi
 '''
 
@@ -449,12 +481,14 @@ def build_uninstall(s, root):
     b.array("COPY", trees + [credential_status.LIB] + [f"{UNIT_DIR}/{u}" for u in core + units])
     b.array("ENABLE", core + units[:1])
     b.var("STATUS_SERVICE", units[1])
+    b.var("STATUS_LIB", credential_status.LIB)
     b.checks += REMOVAL_PATHS
     b.checks += r'''
 for p in "${COPY[@]}" "$STATUS_DIR"; do
     check "trusted parent of $p" safe_parent "$(dirname "$ROOT$p")"
     [[ ! -L "$ROOT$p" ]] || die "replaced path: $p"
 done
+check 'no site-managed status provider' absent "$ROOT$STATUS_LIB/provider.py"
 '''
     b.plan = ["Remove only this profile using its install undo; no job classes or seals may remain.",
               "Save the empty profile and service account IDs privately so a failed removal can be reversed."]
@@ -462,22 +496,19 @@ done
 SAVE="$STATE/uninstall-$TS.before"
 save
 cp -- "$STATE/current" "$SAVE/current"
-if [[ "$SIMULATE" != 1 ]]; then
-    for u in "${USERS[@]}"; do
-        uid=$(id -u "$u"); gid=$(id -g "$u")
-        printf '%s %s %s\n' "$u" "$uid" "$gid"
-    done >"$SAVE/accounts"
-fi
+cp -- "$STATE/accounts-${installation%.sh}" "$SAVE/accounts"
 touch -- "$SAVE/removing"
 ITEM17_CONFIRMED=1 bash "$STATE/$INSTALL_UNDO" --yes
 '''
-    b.verify = r'''
+    b.var("TABLE", f"{s.prefix}_agw")
+    b.verify = ABS_TABLE + r'''
 info 'TEST: native payload and active services removed'
 v 'removed active profile record' absent "$STATE/current"
 for p in "${COPY[@]}"; do v "removed $p" absent "$ROOT$p"; done
 v 'removed status runtime directory' absent "$ROOT$STATUS_DIR"
 for u in "${USERS[@]}"; do v "removed runtime directory $u" absent "$ROOT/run/$u"; done
 if [[ "$SIMULATE" != 1 ]]; then
+    v 'native firewall table removed' absent_table
     for u in "${USERS[@]}"; do v "removed account $u" no_account "$u"; done
     inactive() { ! systemctl is-active --quiet "$1"; }
     for u in "${ENABLE[@]}" "$STATUS_SERVICE"; do v "inactive $u" inactive "$u"; done
@@ -525,7 +556,7 @@ def notifier(s, uid, chat, topic):
             f'chat_id = "{chat}"\ntopic = {topic}\nmax_bytes = 256\n')
 
 
-def notifier_unit(s, m):
+def notifier_unit(s, m, *, offline=False):
     p = s.prefix
     return f'''[Unit]
 Description=Trailcam Telegram notifier (one fixed destination)
@@ -559,12 +590,13 @@ RestrictSUIDSGID=yes
 SystemCallFilter=@system-service
 SystemCallArchitectures=native
 TimeoutStartSec=45s
-ExecStart={PY} -IB {s.fw_lib}/bridge/bridge.py --listen-unix /run/{p}-notifier/bridge.sock -- {" ".join(m.command)}
+ExecStart={PY} -IB {s.fw_lib}/bridge/bridge.py --listen-unix /run/{p}-notifier/bridge.sock -- {" ".join([*m.command[:-1], "test-notifier"] if offline else m.command)}
 '''
 
 
 def build_enroll(s, uid, chat, topic):
     b = profile_bundle("enroll-telegram", "enroll first Trailcam Telegram notifier", s)
+    b.undo_prelude = """[[ "$SIMULATE" != 1 ]] || die 'Telegram enrollment undo cannot run in simulation'\n""" + b.undo_prelude
     if not (chat and -10**20 < chat < 10**20 and 0 <= topic < 10**9):
         raise ValueError("expected a nonzero numeric Telegram chat and a nonnegative topic ID below 1000000000")
     spec = notifier(s, uid, chat, topic)
@@ -585,10 +617,11 @@ def build_enroll(s, uid, chat, topic):
     b.var("JOB_PATH", job)
     b.array("ADAPTER_PATHS", paths_)
     b.array("COPY", [cfg_path, manifest, job, *paths_, f"/etc/credstore.encrypted/{p}-agw/{TG}",
-                     f"{UNIT_DIR}/{p}-agw.service.d"])
+                     f"{UNIT_DIR}/{p}-agw.service.d/10-native.conf"])
     b.add(manifest, spec)
     b.add(cfg_path, cfg)
     b.add(job, notifier_unit(s, m))
+    b.add(f"{s.etc}/staging/test-notifier.service", notifier_unit(s, m, offline=True))
     b.add(f"{s.etc}/staging/credentials.conf", f"[Unit]\nBindsTo={adapter[0]}\nAfter={adapter[0]}\n\n"
           f"[Service]\nLoadCredentialEncrypted={TG}:/etc/credstore.encrypted/{p}-agw/{TG}\n")
     profile_paths(b, s)
@@ -600,23 +633,7 @@ for unit in "$JOB_UNIT" "$SOCKET_UNIT" "$SHIM_UNIT"; do
 done
 check 'fresh class account' no_account "$CLASS_USER"
 check 'unused class uid' no_account "$CLASS_UID"
-check 'unused as a subordinate uid' "$NATIVE_PY" -IB -c '
-import pathlib, sys
-uid = int(sys.argv[1])
-nss = pathlib.Path("/etc/nsswitch.conf").read_text().splitlines()
-for line in nss:
-    source, sep, backend = line.partition("#")[0].partition(":")
-    if sep and source.strip() == "subid" and backend.split() != ["files"]:
-        sys.exit("non-file subordinate ID backend; cannot verify exclusive class identity")
-p = pathlib.Path("/etc/subuid")
-if p.exists():
-    for line in p.read_text().splitlines():
-        fields = line.split(":")
-        if len(fields) == 3 and fields[1].isdigit() and fields[2].isdigit():
-            start, count = map(int, fields[1:])
-            if start <= uid < start + count:
-                sys.exit(1)
-' "$CLASS_UID"
+check 'fresh notifier runtime directory' absent "/run/$PREFIX-notifier"
 check 'unused Telegram shim port' port_unused "$ADAPT_PORT"
 test -s /var/lib/systemd/credential.secret || die 'host credential key is required; see the enrollment guide'
 '''
@@ -631,12 +648,14 @@ read -r -s -p 'Telegram bot token (hidden): ' secret
 printf '\n'
 [[ "$secret" =~ ^[0-9]{5,16}:[A-Za-z0-9_-]{6,64}$ ]] || die 'not a Telegram bot token'
 printf '%s\n' "$TS" >"$STATE/enrollment"
-useradd --system --uid "$CLASS_UID" --user-group --no-create-home --shell /usr/sbin/nologin "$CLASS_USER"
-id -g "$CLASS_USER" >"$SAVE/class-gid"
+printf '%s\n' "$CLASS_UID" >"$SAVE/class-gid"
+groupadd --system --gid "$CLASS_UID" "$CLASS_USER"
+useradd --system --uid "$CLASS_UID" --gid "$CLASS_UID" --no-create-home --shell /usr/sbin/nologin "$CLASS_USER"
 printf '%s' "$secret" | systemd-creds encrypt --with-key=host --name=telegram-bot-token - "$SEAL"
 unset secret
 chmod 0600 "$SEAL"
-for p in "$MANIFEST" "$JOB_PATH" "$AGW_CONFIG"; do install -m 0644 -- "$HERE/payload$p" "$p"; done
+for p in "$MANIFEST" "$AGW_CONFIG"; do install -m 0644 -- "$HERE/payload$p" "$p"; done
+install -m 0644 -- "$HERE/payload$ETC/staging/test-notifier.service" "$JOB_PATH"
 for p in "${ADAPTER_PATHS[@]}"; do install -m 0644 -- "$LIB_NATIVE/install/$(basename "$p")" "$p"; done
 install -D -m 0644 -- "$HERE/payload$ETC/staging/credentials.conf" "$CREDS_DROPIN/10-native.conf"
 systemctl daemon-reload
@@ -647,7 +666,10 @@ info 'TEST: check local services, isolation, unit and installed notifier policy 
 "$NATIVE_PY" -IB "$RUNTIME" test
 "$LIB_NATIVE/install/native-isolation" pre
 systemd-analyze verify "$JOB_PATH"
-"$NATIVE_PY" -IB "$RUNTIME" test-notifier
+systemctl start "$JOB_UNIT"
+install -m 0644 -- "$HERE/payload$JOB_PATH" "$JOB_PATH"
+systemctl daemon-reload
+sha256sum -- "${COPY[@]}" >"$SAVE/enrolled.sha256"
 '''
     b.undo = SNAPSHOT + r'''
 SAVE="$STATE/enroll-$TS.before"
@@ -656,6 +678,12 @@ say 'Withdraw the notifier grant and remove its seal, job and Telegram shim'
 if [[ ${ITEM17_ROLLBACK:-} != 1 ]]; then
     [[ $(cat "$NATIVE_MARK") == "$OPERATOR" ]] || die 'native install does not belong to this operator'
     cmp -s -- "$STATE/current" "$SAVE/current" || die 'not the active installation'
+    for path in "${COPY[@]}"; do
+        safe_parent "$(dirname "$path")" && [[ ! -L "$path" && -f "$path" ]] || die "replaced enrollment file: $path"
+    done
+    sha256sum --check --quiet -- "$SAVE/enrolled.sha256" || die 'preserve modified enrollment files before undo'
+    [[ -z $(find "$CREDS_DROPIN" -mindepth 1 -maxdepth 1 ! -name 10-native.conf -print -quit) ]] || die 'preserve other gateway drop-ins before undo'
+    [[ $(id -u "$CLASS_USER") == "$CLASS_UID" && $(id -g "$CLASS_USER") == "$CLASS_UID" ]] || die 'class identity changed'
     confirm
 fi
 if [[ $(systemctl show -p LoadState --value "$JOB_UNIT") == loaded ]]; then systemctl stop "$JOB_UNIT"; fi
@@ -664,6 +692,7 @@ for u in "$SOCKET_UNIT" "$SHIM_UNIT"; do
     if [[ $(systemctl show -p LoadState --value "$u") == loaded ]]; then systemctl stop "$u"; fi
 done
 restore
+if [[ -d "$CREDS_DROPIN" ]]; then rmdir -- "$CREDS_DROPIN" || die 'preserve other gateway drop-ins before undo'; fi
 if [[ -s "$SAVE/class-gid" ]]; then
     gid=$(cat "$SAVE/class-gid")
     if getent passwd "$CLASS_USER" >/dev/null; then
@@ -796,11 +825,14 @@ def main(argv=None, *, repo):
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 if a.action == "install":
-                    b = build_install(s, repo, operator.pw_gid, gateway)
+                    ids = () if simulate else service_ids(len(layout(s)[0]))
+                    b = build_install(s, repo, operator.pw_gid, gateway, ids)
                 elif a.action == "uninstall":
                     b = build_uninstall(s, root)
                 else:
                     owned_profile(root, s)
+                    if any(a.uid in block for block in delegated_ids()):
+                        raise ValueError("notifier UID or GID is delegated to another user")
                     b = build_enroll(s, a.uid, a.chat, a.topic)
                 return run_bundle(b, root, simulate, fd)
             finally:

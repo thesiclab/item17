@@ -95,6 +95,12 @@ class NativeTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0, result.stdout)
                 self.assertTrue(marker.exists())
                 marker.unlink()
+            original_config = cfg.read_bytes()
+            cfg.write_text('preserve a local replacement')
+            result = self.run_bundle(native.build_uninstall(self.site, root), root, suffix='02')
+            self.assertNotEqual(result.returncode, 0, result.stdout)
+            self.assertEqual(cfg.read_text(), 'preserve a local replacement')
+            cfg.write_bytes(original_config)
             status_dir = root / credential_status.LIB.lstrip('/')
             moved = root / 'moved-status'
             status_dir.rename(moved)
@@ -138,6 +144,19 @@ class NativeTests(unittest.TestCase):
             self.assertIn('empty native pipe restored', result.stdout)
             self.assertTrue((root / 'etc/trailcam/native-owner').exists())
             self.assertTrue((root / credential_status.LIB.lstrip('/')).is_dir())
+
+    def test_service_ids_exclude_delegated_user_and_group_ranges(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            etc = Path(tmp)
+            (etc / 'nsswitch.conf').write_text('subid: files\n')
+            (etc / 'login.defs').write_text('UID_MIN 300\nGID_MIN 300\n')
+            (etc / 'subuid').write_text('user:298:2\n')
+            (etc / 'subgid').write_text('group:296:2\n')
+            with patch.object(native.pwd, 'getpwuid', side_effect=KeyError), patch.object(native.grp, 'getgrgid', side_effect=KeyError):
+                self.assertEqual(native.service_ids(2, etc), [295, 294])
+                (etc / 'nsswitch.conf').write_text('subid: sss\n')
+                with self.assertRaisesRegex(ValueError, 'subordinate ID backend'):
+                    native.service_ids(2, etc)
 
     def test_rejects_nonvendor_binary_before_install(self):
         with tempfile.TemporaryDirectory(dir=REPO) as scratch:
@@ -213,8 +232,15 @@ class NativeTests(unittest.TestCase):
     def test_offline_enrollment_check_uses_installed_table(self):
         for topic in (0, 103):
             m = self.model(topic=topic)
-            with self.subTest(topic=topic), patch.object(schema, 'load_dir', return_value={m.job_class: m}):
-                native_runtime.test_notifier()
+            rows = {m.job_class: m}
+            key = tokens.generate_key()
+            token = Mint(tokens.Signer(key), schema.ManifestIndex(rows), invocation_id=lambda _: None).mint_for(m, m.unit)
+            with self.subTest(topic=topic), tempfile.TemporaryDirectory() as tmp, patch.object(schema, 'load_dir', return_value=rows):
+                Path(tmp, 'run-token').write_text(token)
+                jwks = str(Path(tmp, 'keys.json'))
+                tokens.write_jwks(jwks, [key.public_key()])
+                with patch.dict(os.environ, CREDENTIALS_DIRECTORY=tmp), patch.object(paths, 'JWKS_PATH', jwks), patch.object(os, 'getuid', return_value=m.uid):
+                    native_runtime.test_notifier()
 
     @unittest.skipUnless(HAVE_BIN, 'stage the pinned agentgateway binary to test the complete offline service path')
     def test_telegram_stub(self):

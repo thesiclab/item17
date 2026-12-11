@@ -2,6 +2,7 @@
 import argparse
 import http.client
 import json
+import os
 from pathlib import Path
 import pwd
 import socket
@@ -83,20 +84,21 @@ def pipe_test():
 
 
 def test_notifier():
-    """Exercise authorization against the installed table; never forward a request or use a live key."""
+    """Use the real systemd-delivered credential; verify locally without forwarding to Telegram."""
     from common.httpmini import Request
-    from mint.server import Mint
+    from bridge.bridge import load_token
 
     rows = grant_rows(schema.load_dir(paths.MANIFEST_DIR))
     m = rows["trailcam-notifier"]
-    signer = tokens.Signer(tokens.generate_key())
-    token = Mint(signer, schema.ManifestIndex(rows), invocation_id=lambda _: None).mint_for(m, m.unit)
-    gate = server.Gate(signer.keyset, policy=policy(rows))
+    token = load_token(str(Path(os.environ["CREDENTIALS_DIRECTORY"]) / "run-token"))
+    if not token:
+        raise ValueError("the real mint did not supply the notifier credential")
+    gate = server.Gate(server.KeysetCache(paths.JWKS_PATH).get, policy=policy(rows))
     headers = [(paths.TOKEN_HEADER, token), ("content-type", "application/json")]
     def request(body):
         return Request("POST", "/telegram/send", "HTTP/1.1", headers, body)
     allowed = request(b'{"text":"test ready"}')
-    _, upstream, _ = gate.authorize(allowed, m.uid)
+    _, upstream, _ = gate.authorize(allowed, os.getuid())
     payload = json.loads(upstream.body)
     route = m.routes["telegram"]
     if (upstream.path != "/telegram/sendMessage" or payload["chat_id"] != str(route["chat_id"])

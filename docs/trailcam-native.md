@@ -4,7 +4,7 @@ This is a fresh, empty profile, not `install-core`, a migration, or an approval 
 
 ## Install
 
-Bring a reviewed public checkout and a locally staged agentgateway v1.7.0 linux-amd64 binary verified against [VENDOR.md](../VENDOR.md). Root must control the checkout, binary, and their parent directories; do not execute the installer from an operator-writable working tree. The install does not fetch anything. Prepare a Linux amd64 host with kernel 6.5+, cgroup v2, running systemd 255+, Python 3.11+ with `cryptography` and `jwt`, nftables, and the normal systemd, iproute2 and account tools. Use an existing non-root login with a non-root primary group. Status comes from the public provider supplied by `install-credential-status` in its provider-free configuration; this does not install an authority or change its state.
+Bring a reviewed public checkout and a locally staged agentgateway v1.7.0 linux-amd64 binary verified against [VENDOR.md](../VENDOR.md). Root must control the checkout, binary, and their parent directories; do not execute the installer from an operator-writable working tree. The install does not fetch anything. Prepare Linux amd64 with kernel 6.5+, cgroup v2, running systemd 255+, Python 3.11+ with `cryptography` and `jwt`, nftables, and normal systemd, iproute2 and account tools. Use an existing non-root login with a non-root primary group. The host must have non-delegated service IDs available and no competing site-specific unit overrides. The reader starts without an authority.
 
 From a root terminal whose current directory is the verified checkout, replacing `operator` and the binary path:
 

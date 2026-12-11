@@ -2,6 +2,7 @@
 import json
 import os
 import runpy
+import signal
 import socket
 import sys
 import time
@@ -39,10 +40,21 @@ def observation(read):
 
 
 def serve(listener, read):
+    # Providers are synchronous, trusted site adapters. A stalled observation must
+    # not monopolize the only reader or be mistaken for a locked authority.
+    def timed_out(*_):
+        raise TimeoutError("status provider did not respond")
+    signal.signal(signal.SIGALRM, timed_out)
+    def bounded_read():
+        signal.setitimer(signal.ITIMER_REAL, 0.1)
+        try:
+            return read()
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, 0)
     while True:
         conn, _ = listener.accept()
         with conn:
-            sample = observation(read)
+            sample = observation(bounded_read)
             if sample is not None:
                 try:
                     conn.setblocking(False)

@@ -24,6 +24,23 @@ safe_parent() {
         p=$(dirname "$p")
     done
 }
+no_unit() {
+    local u="$1" ext="${1##*.}" name d dirs
+    [[ $(systemctl show -p LoadState --value -- "$u") == not-found ]] || return 1
+    dirs=$(systemd-analyze unit-paths) || return 1
+    while IFS= read -r d; do
+        absent "$d/$u.d" || return 1
+        name=${u%.*}
+        while [[ "$name" == *-* ]]; do
+            name=${name%-*}
+            compgen -G "$d/$name-.$ext.d/*.conf" >/dev/null && return 1
+        done
+        case "$d/" in /etc/*|/run/*|/usr/local/*)
+            compgen -G "$d/$ext.d/*.conf" >/dev/null && return 1 ;;
+        esac
+    done <<<"$dirs"
+    return 0
+}
 '''
 
 
@@ -73,10 +90,7 @@ if [[ "$SIMULATE" != 1 ]]; then
     check 'client is unprivileged' test "$(id -u "$CLIENT")" -gt 0
     for cmd in systemctl runuser /usr/bin/python3; do check "available: $cmd" command -v "$cmd"; done
     for ext in socket service; do
-        check "no competing $ext unit" test "$(systemctl show -p LoadState --value "$UNIT.$ext")" = not-found
-        for dir in /etc/systemd/system /run/systemd/system /usr/local/lib/systemd/system /usr/lib/systemd/system; do
-            check "no $ext override in $dir" absent "$dir/$UNIT.$ext.d"
-        done
+        check "no competing $ext unit or site override" no_unit "$UNIT.$ext"
     done
     # Feed source over stdin because a verified install bundle can be in a root-private directory.
     # Never import or execute site provider code as root.

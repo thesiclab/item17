@@ -5,6 +5,7 @@ from pathlib import Path
 import socket
 import subprocess
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -23,6 +24,7 @@ class CredentialStatus(unittest.TestCase):
                 yield {'mode': 'active', 'seconds_left': 7, 'valid_for_ms': 1000}
                 yield None
                 yield {'mode': 'locked', 'seconds_left': None, 'valid_for_ms': 1000}
+                time.sleep(10)  # The reader's sample deadline interrupts a stuck adapter.
                 raise OSError('authority unavailable')
             process = multiprocessing.get_context('fork').Process(target=serve, args=(listener, samples().__next__))
             process.start()
