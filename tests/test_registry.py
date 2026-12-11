@@ -15,6 +15,7 @@ import threading
 import tomllib
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 from common import config, registry
 from common.httpmini import Request
@@ -397,22 +398,27 @@ class LoaderSafety(unittest.TestCase):
 # Every import in core is on this allowlist (stdlib, the core's own packages, the two pip deps),
 # including imports inside functions; none reaches a site package or a module that left core.
 CORE_PACKAGES = {"common", "mint", "gate", "bridge", "agentgateway", "manifest", "alert", "jread", "adapt", "backup",
-                 "install", "tools", "migrate", "inventory", "cli"}
+                 "install", "tools", "migrate", "inventory", "cli", "item17_client"}
 THIRD_PARTY = {"cryptography", "jwt"}
-CORE_DIRS = sorted(CORE_PACKAGES)
+
+
+def core_path(name: str) -> str:
+    parts = name.split(".")
+    # The bundled client is installed from its own Python import root.
+    return os.path.join(ROOT, "client" if parts[0] == "item17_client" else "", *parts)
 
 
 class CoreImports(unittest.TestCase):
     @staticmethod
     def exists(name: str) -> bool:
-        base = os.path.join(ROOT, *name.split("."))
+        base = core_path(name)
         return os.path.isfile(base + ".py") or os.path.isdir(base)
 
     def test_every_core_import_is_allowed(self):
         stdlib = set(sys.stdlib_module_names)
         bad = []
-        for d in CORE_DIRS:
-            for dirpath, dirnames, filenames in os.walk(os.path.join(ROOT, d)):
+        for d in sorted(CORE_PACKAGES):
+            for dirpath, dirnames, filenames in os.walk(core_path(d)):
                 dirnames[:] = [x for x in dirnames if x != "__pycache__"]
                 for n in filenames:
                     if not n.endswith(".py"):
@@ -437,11 +443,11 @@ class CoreImports(unittest.TestCase):
                         for mod, name in froms:
                             # `from <core package> import <x>`: x is a module of that package, or defined in its
                             # __init__ (a module that left core fails here)
-                            pkg = os.path.join(ROOT, *mod.split("."))
+                            pkg = core_path(mod)
                             if mod.split(".")[0] in CORE_PACKAGES and os.path.isdir(pkg) \
                                     and not self.exists(f"{mod}.{name}"):
-                                init = os.path.join(pkg, "__init__.py")
-                                text = open(init, encoding="utf-8").read() if os.path.isfile(init) else ""
+                                init = Path(pkg, "__init__.py")
+                                text = init.read_text(encoding="utf-8") if init.is_file() else ""
                                 if name not in text:
                                     bad.append(f"{where}: {mod}.{name}")
         self.assertEqual(bad, [])
