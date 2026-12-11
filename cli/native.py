@@ -1,0 +1,842 @@
+"""Install and manage the separate Trailcam native pipe profile."""
+import argparse
+import fcntl
+import grp
+import hashlib
+import json
+import os
+from pathlib import Path
+import platform
+import pwd
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import tomllib
+
+from cli import credential_status, preflight
+from cli.script import Bundle
+from common import config, paths
+from install import client_stamp, native_runtime, render
+from manifest import schema
+
+ENV = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C"}
+UNIT_DIR = "/etc/systemd/system"
+PY = "/usr/bin/python3"
+TG = "telegram-bot-token"
+
+ABSENCE = credential_status.SAFE_PATHS + r'''
+no_account() { ! getent passwd "$1" >/dev/null && ! getent group "$1" >/dev/null; }
+'''
+
+# The operation stores only its own files. A half-written snapshot is never used.
+SNAPSHOT = r'''
+save() {
+    mkdir -m 0700 -- "$SAVE"
+    for p in "${COPY[@]}"; do
+        if ! absent "$ROOT$p"; then
+            mkdir -p -- "$SAVE/$(dirname "$p")"
+            cp -a -- "$ROOT$p" "$SAVE$p"
+        fi
+    done
+}
+restore() {
+    for p in "${COPY[@]}"; do
+        rm -rf -- "$ROOT$p"
+        if ! absent "$SAVE$p"; then
+            mkdir -p -- "$ROOT/$(dirname "$p")"
+            cp -a -- "$SAVE$p" "$ROOT$p"
+        fi
+    done
+}
+'''
+
+
+def runtime(s):
+    return f"{s.fw_lib}/install/native_runtime.py"
+
+
+def site_text(repo, operator):
+    template = repo / "templates/install/trailcam-native.toml"
+    return template.read_text(encoding="utf-8").replace("@OPERATOR@", operator)
+
+
+def layout(s):
+    p = s.prefix
+    return (
+        [f"{p}-{suffix}" for suffix in ("mint", "gate", "agw", "adapt")],
+        [f"{p}-{suffix}" for suffix in ("nft.service", "mint.service", "agw.service", "gate.service")],
+        [f"{p}-adapt.socket", f"{p}-adapt.service"],
+        [s.etc, s.fw_lib, f"/var/lib/{p}-mint", f"/etc/credstore.encrypted/{p}-agw"],
+    )
+
+
+def native_state(s):
+    return f"/usr/local/lib/{s.prefix}-native-install"
+
+
+def profile_bundle(action, title, s):
+    b = Bundle(f"native-{action}", title, s)
+    b.rollback_on_failure = True
+    b.state_path = native_state(s)
+    b.var("PREFIX", s.prefix)
+    b.var("ETC", s.etc)
+    b.var("LIB_NATIVE", s.fw_lib)
+    b.var("NATIVE_PY", PY)
+    b.var("AGW_CONFIG", f"{s.etc}/agentgateway/config.yaml")
+    b.var("AGW_BIN", f"{s.fw_lib}/agentgateway/agentgateway")
+    b.var("SEAL", f"/etc/credstore.encrypted/{s.prefix}-agw/{TG}")
+    b.var("CREDS_DROPIN", f"{UNIT_DIR}/{s.prefix}-agw.service.d")
+    b.var("JOBS", f"{s.etc}/jobs")
+    b.var("RUNTIME", runtime(s))
+    b.var("OPERATOR", s.operator)
+    b.var("NATIVE_MARK", f"{s.etc}/native-owner")
+    b.var("UNIT_DIR", UNIT_DIR)
+    b.checks = ABSENCE + r'''
+check 'trusted undo directory' safe_parent "$STATE"
+check 'fresh undo path' absent "$UNDO"
+if [[ "$SIMULATE" != 1 ]]; then
+    [[ -t 0 ]] || die 'confirmation requires a terminal'
+fi
+'''
+    b.undo_prelude = ABSENCE + r'''
+check 'trusted undo directory' safe_parent "$STATE"
+((FAILS == 0)) || die 'unsafe undo directory'
+if [[ "$SIMULATE" != 1 ]]; then
+    [[ $(id -u) == 0 && ( -t 0 || ${ITEM17_ROLLBACK:-} == 1 ) ]] || die 'undo needs root and a terminal'
+    PATH=/usr/sbin:/usr/bin:/sbin:/bin
+    export PATH
+fi
+if [[ ${ITEM17_CONFIRMED:-} != 1 ]]; then
+    lock=/root
+    if [[ "$SIMULATE" == 1 ]]; then lock=$ROOT; else
+        [[ ! -L "$lock" && $(stat -c '%u:%a' "$lock") == 0:700 ]] || die 'expected private /root for the native operation lock'
+    fi
+    exec {native_lock}<"$lock"
+    flock -n "$native_lock" || die 'another native operation is running'
+fi
+'''
+    return b
+
+
+def framework_files(repo):
+    for dirname in ("common", "manifest", "mint", "gate", "bridge", "agentgateway", "client/item17_client"):
+        yield from sorted((repo / dirname).glob("*.py"))
+    yield repo / "adapt/telegram_shim.py"
+    yield repo / "install/native_runtime.py"
+    yield repo / "install/negtest_rules.py"
+    for name in ("tools/item17-native", "cli/native.py", "cli/script.py", "cli/preflight.py", "cli/credential_status.py",
+                 "install/client_stamp.py", "install/render.py", "templates/install/trailcam-native.toml"):
+        yield repo / name
+
+
+def unit_text(repo, s, suffix):
+    p = s.prefix
+    source = repo / f"templates/install/units/@PREFIX@-{suffix}"
+    text = render.fill(source.read_text(), s)
+    text = text.replace("RuntimeDirectoryPreserve=yes", "RuntimeDirectoryPreserve=restart")
+    if suffix in ("agw.service", "adapt.service", "mint.service", "gate.service"):
+        text = text.replace("[Service]\n", "[Service]\nLimitCORE=0\n")
+    if suffix == "gate.service":
+        text = text.replace(f"Wants={p}-agw.service", f"Requires={p}-mint.service {p}-agw.service")
+        text = text.replace(next(x for x in text.splitlines() if x.startswith("ExecStart=")),
+                            f"ExecStart={PY} -IB {runtime(s)} gate")
+        # Gate's existing TCP peer-UID check needs /proc/self/net/tcp.
+        text = text.replace("ProcSubset=pid\n", "")
+    elif suffix == "agw.service":
+        text = text.replace(f"/usr/local/lib/{p}-agw/current/agentgateway", f"{s.fw_lib}/agentgateway/agentgateway")
+        text = text.replace(f"+{s.fw_lib}/install/agw-negtest.sh", f"+{s.fw_lib}/install/native-isolation")
+        text = text.replace(f"Requires={p}-nft.service", f"Requires={p}-nft.service {p}-mint.service")
+    elif suffix == "nft.service":
+        text = text.replace("WantedBy=multi-user.target", "WantedBy=multi-user.target nftables.service")
+        text = text.replace(f"ExecStop=/usr/sbin/nft delete table inet {p}_agw",
+                            f"ExecStop={s.fw_lib}/install/native-isolation remove")
+    elif suffix == "adapt.service":
+        text = text.replace("/adapt/telegram_shim.py\n", "/adapt/telegram_shim.py --direct\n")
+    return text
+
+
+ISOLATION_TEST = r'''#!/bin/bash
+set -euo pipefail
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+case "$1" in
+remove) printf 'table inet TABLE_NAME\ndelete table inet TABLE_NAME\n' | /usr/sbin/nft -f -; exit ;;
+pre)
+    /usr/sbin/nft -j list table inet TABLE_NAME | /usr/bin/python3 -IB RULE_CHECK \
+        --gate "GATE_USER:$(id -u GATE_USER)" --agw "AGW_USER:$(id -u AGW_USER)" \
+        --gate-port AGW_PORT --agw-port ADAPT_PORT
+    exit ;;
+post) ;;
+*) exit 2 ;;
+esac
+connect() {
+    setpriv --reuid="$1" --regid="$(id -g "$1")" --clear-groups --no-new-privs -- \
+        timeout 1 bash -c 'exec 3<>/dev/tcp/127.0.0.1/AGW_PORT'
+}
+for ((i=0; i<40; ++i)); do
+    if ss -Hltn 'sport = :AGW_PORT' | grep -q .; then break; fi
+    sleep .1
+done
+connect GATE_USER
+rc=0
+connect nobody || rc=$?
+[[ "$rc" == 124 ]] || { echo 'TEST: direct gateway access was not dropped' >&2; exit 1; }
+'''
+
+
+def delegated_ids(etc=Path("/etc")):
+    for line in (etc / "nsswitch.conf").read_text().splitlines():
+        source, sep, backend = line.partition("#")[0].partition(":")
+        if sep and source.strip() == "subid" and backend.split() != ["files"]:
+            raise ValueError("cannot establish exclusive service identities with a non-file subordinate ID backend")
+    ranges = []
+    for name in ("subuid", "subgid"):
+        path = etc / name
+        if path.exists():
+            for line in path.read_text().splitlines():
+                if line and not line.startswith("#"):
+                    _, start, count = line.split(":")
+                    ranges.append(range(int(start), int(start) + int(count)))
+    return ranges
+
+
+def service_ids(count, etc=Path("/etc")):
+    limits = {}
+    for line in (etc / "login.defs").read_text().splitlines():
+        fields = line.partition("#")[0].split()
+        if len(fields) == 2 and fields[0] in ("UID_MIN", "GID_MIN", "SYS_UID_MIN", "SYS_UID_MAX", "SYS_GID_MIN", "SYS_GID_MAX"):
+            limits[fields[0]] = int(fields[1])
+    reserved = delegated_ids(etc)
+    low = max(limits.get(f"SYS_{k}_MIN", 101) for k in ("UID", "GID"))
+    high = min(limits.get(f"SYS_{k}_MAX", limits.get(f"{k}_MIN", 1000) - 1) for k in ("UID", "GID"))
+    ids = []
+    for candidate in range(high, max(low, 1) - 1, -1):
+        if any(candidate in block for block in reserved):
+            continue
+        for lookup in (pwd.getpwuid, grp.getgrgid):
+            try:
+                lookup(candidate)
+            except KeyError:
+                continue
+            break
+        else:
+            ids.append(candidate)
+            if len(ids) == count:
+                return ids
+    raise ValueError("insufficient unused, non-delegated system account IDs")
+
+
+def build_install(s, repo, gid, gateway, ids=()):
+    b = profile_bundle("install", "install empty Trailcam pipe", s)
+    status = credential_status.build(s, repo, provider=None, gid=gid)
+    for p, data in status.files.items():
+        b.add(p, data, status.modes[p])
+    b.vars.extend(status.vars)
+    b.arrays.extend(status.arrays)
+    users, core_units, adapter, trees = layout(s)
+    b.array("USERS", users)
+    b.array("IDS", ids)
+    b.array("CORE_UNITS", core_units)
+    b.array("ALL_UNITS", core_units + adapter)
+    b.array("TREES", trees)
+    b.array("CORE_PATHS", [f"{UNIT_DIR}/{u}" for u in core_units])
+    b.array("RUNTIME_DIRS", [f"/run/{u}" for u in users])
+    b.var("AGW_PORT", s.port("agw"))
+    b.var("ADAPT_PORT", s.port("telegram_shim"))
+    b.var("TABLE", f"{s.prefix}_agw")
+    b.var("GW_SHA", hashlib.sha256(gateway).hexdigest())
+    for source in framework_files(repo):
+        rel = source.relative_to(repo).as_posix()
+        if rel == "client/item17_client/_stamp.py":
+            b.add(f"{s.fw_lib}/{rel}", client_stamp.render(s))
+        else:
+            b.add(f"{s.fw_lib}/{rel}", source.read_bytes(), 0o755 if rel == "tools/item17-native" else 0o644)
+    b.add(f"{s.fw_lib}/SITE", f"{s.etc}/site.toml\n")
+    b.add(f"{s.etc}/site.toml", site_text(repo, s.operator))
+    b.add(f"{s.etc}/native-owner", s.operator + "\n")
+    b.add(f"{s.etc}/agentgateway/config.yaml", native_runtime.gateway_config({}))
+    b.add(f"{s.fw_lib}/agentgateway/agentgateway", gateway, 0o755)
+    p = s.prefix
+    iso = (ISOLATION_TEST.replace("TABLE_NAME", f"{p}_agw")
+           .replace("RULE_CHECK", f"{s.fw_lib}/install/negtest_rules.py")
+           .replace("ADAPT_PORT", str(s.port("telegram_shim"))).replace("AGW_PORT", str(s.port("agw")))
+           .replace("GATE_USER", f"{p}-gate").replace("AGW_USER", f"{p}-agw"))
+    b.add(f"{s.fw_lib}/install/native-isolation", iso, 0o755)
+    nft = (f'table inet {p}_agw\ndelete table inet {p}_agw\ntable inet {p}_agw {{\n'
+           ' chain output {\n  type filter hook output priority filter; policy accept;\n'
+           f'  oifname "lo" tcp dport {s.port("agw")} meta skuid != "{p}-gate" counter drop\n'
+           f'  oifname "lo" tcp dport {s.port("telegram_shim")} meta skuid != "{p}-agw" counter drop\n }}\n}}\n')
+    b.add(f"{s.etc}/nft/{p}_agw.nft", nft)
+    for unit in core_units:
+        b.add(f"{UNIT_DIR}/{unit}", unit_text(repo, s, unit.removeprefix(f"{p}-")))
+    for unit in adapter:
+        text = unit_text(repo, s, unit.removeprefix(f"{p}-"))
+        if unit.endswith(".socket"):
+            text = text.replace("[Socket]", f"DefaultDependencies=no\nAfter={p}-nft.service\n"
+                                f"BindsTo={p}-nft.service\nPartOf={p}-nft.service\n"
+                                "Conflicts=shutdown.target\nBefore=shutdown.target\n\n[Socket]")
+        b.add(f"{s.fw_lib}/install/{unit}", text)
+    b.array("NFILES", [p for p in b.files if p not in status.files])
+    b.array("NMODES", [f"{b.modes[p]:04o}" for p in b.files if p not in status.files])
+    b.checks += status.checks + r'''
+check 'no active install record' absent "$STATE/current"
+for p in "$LIB_NATIVE.d" "/usr/local/lib/$PREFIX-fw-install" "/usr/local/lib/$PREFIX-agw"; do
+    check "no full-core footprint $p" absent "$ROOT$p"
+done
+for p in "${TREES[@]}" "${CORE_PATHS[@]}" "${RUNTIME_DIRS[@]}" "$CREDS_DROPIN"; do
+    check "fresh native destination $p" absent "$ROOT$p"
+    check "trusted parent of $p" safe_parent "$(dirname "$ROOT$p")"
+done
+if [[ "$SIMULATE" != 1 ]]; then
+    for name in "${USERS[@]}"; do check "fresh account $name" no_account "$name"; done
+    check 'dedicated IDs reserved for all service accounts' test "${#IDS[@]}" = "${#USERS[@]}"
+    for uid in "${IDS[@]}"; do check "unused account ID $uid" no_account "$uid"; done
+    check 'no competing notifier account' no_account "job-$PREFIX-notifier"
+    for u in "${ALL_UNITS[@]}"; do check "fresh unit $u" no_unit "$u"; done
+    check 'no competing notifier unit' no_unit "$PREFIX-job-$PREFIX-notifier.service"
+    check 'no competing firewall table' absent_table
+    for port in "$AGW_PORT" "$ADAPT_PORT"; do
+        check "port $port is unused" port_unused "$port"
+    done
+fi
+'''
+    b.checks = ABS_TABLE + b.checks
+    b.plan = ["Install an empty Trailcam mint, gate and pinned standalone agentgateway; install the job client/bridge.",
+              "Install framework and config under $LIB_NATIVE and $ETC; add units under $UNIT_DIR.",
+              "Generate a local mint signing key and enable ${CORE_UNITS[*]}.",
+              "Create dedicated accounts and restrict local gateway access to the gate; no job, route, or seal is installed.",
+              *status.plan]
+    b.apply = r'''
+printf '%s\n%s\n' "$OPERATOR" "$(basename "$UNDO")" >"$STATE/current"
+for i in "${!USERS[@]}"; do
+    u=${USERS[i]}
+    if [[ "$SIMULATE" == 1 ]]; then uid=0; else uid=${IDS[i]}; fi
+    printf '%s %s %s\n' "$u" "$uid" "$uid" >>"$STATE/accounts-$TS"
+    root_cmd groupadd --system --gid "$uid" "$u"
+    root_cmd useradd --system --uid "$uid" --gid "$uid" --no-create-home --shell /usr/sbin/nologin "$u"
+done
+for i in "${!NFILES[@]}"; do
+    p=${NFILES[i]}
+    install -D -m "${NMODES[i]}" -- "$HERE/payload$p" "$ROOT$p"
+done
+install -d -m 0755 "$ROOT$JOBS" "$ROOT/var/lib/$PREFIX-mint" "$ROOT/var/lib/$PREFIX-mint/pub"
+install -d -m 0700 "$ROOT/var/lib/$PREFIX-mint/keys" "$(dirname "$ROOT$SEAL")"
+if [[ "$SIMULATE" != 1 ]]; then chown -R "$PREFIX-mint:$PREFIX-mint" "/var/lib/$PREFIX-mint"; fi
+if [[ "$SIMULATE" == 1 ]]; then
+    ITEM17_SITE="$ROOT$ETC/site.toml" "${NATIVE_SIM_PY:-$NATIVE_PY}" -IB "$ROOT$LIB_NATIVE/mint/server.py" keygen \
+        --key-dir "$ROOT/var/lib/$PREFIX-mint/keys" --jwks "$ROOT/var/lib/$PREFIX-mint/pub/jwks.json"
+else
+    runuser -u "$PREFIX-mint" -- "$NATIVE_PY" -IB "$LIB_NATIVE/mint/server.py" keygen
+fi
+root_cmd systemctl daemon-reload
+root_cmd systemctl enable --now "${CORE_UNITS[@]}"
+''' + status.apply + r'''
+find "${TREES[@]/#/$ROOT}" -printf '%y:%m:%p\0' | LC_ALL=C sort -z >"$STATE/paths-$TS"
+sha256sum -- "${NFILES[@]/#/$ROOT}" >"$STATE/payload-$TS.sha256"
+'''
+    b.verify = status.verify + r'''
+info 'TEST: empty policy, verified binary payload and no enrollment material'
+check_empty_config() {
+    "${NATIVE_SIM_PY:-$NATIVE_PY}" -IB -c 'import json,sys; d=json.loads(open(sys.argv[1]).read().split("\n",1)[1]); assert d["routes"] == [] and len(d["gateways"]) == 1' "$ROOT$AGW_CONFIG"
+}
+v 'no gateway routes' check_empty_config
+v 'no classes' test -z "$(ls -A -- "$ROOT$JOBS")"
+v 'no seals' test -z "$(ls -A -- "$(dirname "$ROOT$SEAL")")"
+v 'gateway has the staged digest' test "$(sha256sum <"$ROOT$AGW_BIN" | cut -d' ' -f1)" = "$GW_SHA"
+v 'mint public keys exist' test -s "$ROOT/var/lib/$PREFIX-mint/pub/jwks.json"
+if [[ "$SIMULATE" != 1 ]]; then
+    "$NATIVE_PY" -IB "$RUNTIME" test
+fi
+'''
+    b.undo_prelude += REMOVAL_PATHS
+    b.undo_prelude += r'''
+if [[ ${ITEM17_ROLLBACK:-} != 1 ]]; then
+    [[ $(sed -n '2p' "$STATE/current") == "undo-native-install-$TS.sh" ]] || die 'not the active install undo'
+fi
+for p in "${FILES[@]}" "$LIB" "$RUNDIR"; do
+    safe_parent "$(dirname "$ROOT$p")" || die "unsafe status parent: $p"
+done
+'''
+    b.undo = ('say "Remove the empty native pipe: ${CORE_UNITS[*]}, $LIB_NATIVE, $ETC and its mint keys."\n'
+              + status.undo + '\n' + REMOVE_CORE)
+    return b
+
+
+ABS_TABLE = '''absent_table() {
+    local tables
+    tables=$(nft list tables) || return 1
+    ! grep -Fxq "table inet $TABLE" <<<"$tables"
+}
+port_unused() {
+    local sockets
+    sockets=$(ss -Htan "sport = :$1") || return 1
+    [[ -z "$sockets" ]]
+}
+'''
+
+
+REMOVAL_PATHS = r'''
+for p in "${TREES[@]}" "${CORE_PATHS[@]}" "$CREDS_DROPIN"; do
+    safe_parent "$(dirname "$ROOT$p")" || die "unsafe parent of $p"
+    [[ ! -L "$ROOT$p" ]] || die "replaced path: $p"
+done
+if [[ ${ITEM17_ROLLBACK:-} != 1 ]]; then
+    [[ $(cat "$ROOT$NATIVE_MARK") == "$OPERATOR" ]] || die 'native install does not belong to this operator'
+    absent "$STATE/enrollment" || die 'finish the outstanding enrollment undo first'
+    for p in "$JOBS" "$(dirname "$SEAL")"; do
+        safe_parent "$ROOT$p" || die "unsafe directory: $p"
+        [[ -d "$ROOT$p" && -z $(ls -A -- "$ROOT$p") ]] || die "remove classes and seals first: $p"
+    done
+    absent "$ROOT$CREDS_DROPIN" || die 'gateway credential override still present'
+    installation=$(sed -n '2p' "$STATE/current")
+    installation=${installation#undo-native-install-}
+    find "${TREES[@]/#/$ROOT}" -printf '%y:%m:%p\0' | LC_ALL=C sort -z | \
+        cmp -s -- "$STATE/paths-${installation%.sh}" - || die 'installed paths changed; preserve local changes before removal'
+    sha256sum --check --quiet -- "$STATE/payload-${installation%.sh}.sha256" || die 'preserve changed native files before removal'
+    if [[ "$SIMULATE" != 1 ]]; then
+        while read -r u uid gid; do
+            [[ $(id -u "$u") == "$uid" && $(id -g "$u") == "$gid" ]] || die "service identity changed: $u"
+            [[ $(getent group "$u" | cut -d: -f3) == "$gid" ]] || die "service group changed: $u"
+        done <"$STATE/accounts-${installation%.sh}"
+    fi
+fi
+'''
+
+
+REMOVE_CORE = r'''
+for ((i=${#CORE_UNITS[@]}-1; i>=0; --i)); do
+    u=${CORE_UNITS[i]}
+    if [[ -f "$ROOT$UNIT_DIR/$u" ]]; then root_cmd systemctl disable --now "$u"; fi
+done
+rm -f -- "${CORE_PATHS[@]/#/$ROOT}"
+for p in "${TREES[@]}"; do rm -rf -- "$ROOT$p"; done
+root_cmd systemctl daemon-reload
+if [[ -f "$STATE/accounts-$TS" ]]; then
+    while read -r u uid gid; do
+        if [[ "$SIMULATE" == 1 ]]; then
+            root_cmd userdel "$u"
+        else
+            if getent passwd "$u" >/dev/null; then
+                [[ $(id -u "$u") == "$uid" && $(id -g "$u") == "$gid" ]] || die "account changed: $u"
+                userdel "$u"
+            fi
+            if group=$(getent group "$u"); then
+                [[ $(cut -d: -f3 <<<"$group") == "$gid" ]] || die "group changed: $u"
+                groupdel "$u"
+            fi
+        fi
+    done <"$STATE/accounts-$TS"
+fi
+rm -f -- "$STATE/current"
+for p in "${CORE_PATHS[@]}" "${TREES[@]}" "$STATE/current"; do
+    absent "$ROOT${p#"$ROOT"}" || die "native path still present: $p"
+done
+info 'TEST: native pipe removed.'
+'''
+
+
+def profile_paths(b, s):
+    users, core, adapter, trees = layout(s)
+    b.array("USERS", users)
+    b.array("CORE_UNITS", core)
+    b.array("ALL_UNITS", core + adapter)
+    b.array("TREES", trees)
+    b.array("CORE_PATHS", [f"{UNIT_DIR}/{u}" for u in core])
+    return core, adapter, trees
+
+
+def owned_profile(root, s):
+    p = root / s.etc.lstrip("/") / "native-owner"
+    for d in (p.parent, *p.parent.parents):
+        if d == root:
+            break
+        secure(d, os.geteuid(), directory=True)
+    secure(p, os.geteuid())
+    if p.read_text() != s.operator + "\n":
+        raise ValueError("native install does not belong to this operator")
+
+
+def build_uninstall(s, root):
+    owned_profile(root, s)
+    state = root / native_state(s).lstrip("/")
+    for d in state.parents:
+        if d == root:
+            break
+        secure(d, os.geteuid(), directory=True)
+    secure(state, os.geteuid(), directory=True)
+    current = state / "current"
+    secure(current, os.geteuid())
+    operator, filename = current.read_text().splitlines()
+    if operator != s.operator or not re.fullmatch(r"undo-native-install-[0-9T]+\.sh", filename):
+        raise ValueError("invalid native install record")
+    installed = state / filename
+    secure(installed, os.geteuid())
+    b = profile_bundle("uninstall", "uninstall empty Trailcam pipe", s)
+    status_unit = credential_status.UNIT
+    units = [f"{status_unit}.socket", f"{status_unit}.service"]
+    core, _, trees = profile_paths(b, s)
+    b.var("INSTALL_UNDO", installed.name)
+    b.var("STATUS_DIR", f"/run/{status_unit}")
+    b.array("COPY", trees + [credential_status.LIB] + [f"{UNIT_DIR}/{u}" for u in core + units])
+    b.array("ENABLE", core + units[:1])
+    b.var("STATUS_SERVICE", units[1])
+    b.var("STATUS_LIB", credential_status.LIB)
+    b.checks += REMOVAL_PATHS
+    b.checks += r'''
+for p in "${COPY[@]}" "$STATUS_DIR"; do
+    check "trusted parent of $p" safe_parent "$(dirname "$ROOT$p")"
+    [[ ! -L "$ROOT$p" ]] || die "replaced path: $p"
+done
+check 'no site-managed status provider' absent "$ROOT$STATUS_LIB/provider.py"
+'''
+    b.plan = ["Remove only this profile using its install undo; no job classes or seals may remain.",
+              "Save the empty profile and service account IDs privately so a failed removal can be reversed."]
+    b.apply = SNAPSHOT + r'''
+SAVE="$STATE/uninstall-$TS.before"
+save
+cp -- "$STATE/current" "$SAVE/current"
+cp -- "$STATE/accounts-${installation%.sh}" "$SAVE/accounts"
+touch -- "$SAVE/removing"
+ITEM17_CONFIRMED=1 bash "$STATE/$INSTALL_UNDO" --yes
+'''
+    b.var("TABLE", f"{s.prefix}_agw")
+    b.verify = ABS_TABLE + r'''
+info 'TEST: native payload and active services removed'
+v 'removed active profile record' absent "$STATE/current"
+for p in "${COPY[@]}"; do v "removed $p" absent "$ROOT$p"; done
+v 'removed status runtime directory' absent "$ROOT$STATUS_DIR"
+for u in "${USERS[@]}"; do v "removed runtime directory $u" absent "$ROOT/run/$u"; done
+if [[ "$SIMULATE" != 1 ]]; then
+    v 'native firewall table removed' absent_table
+    for u in "${USERS[@]}"; do v "removed account $u" no_account "$u"; done
+    inactive() { ! systemctl is-active --quiet "$1"; }
+    for u in "${ENABLE[@]}" "$STATUS_SERVICE"; do v "inactive $u" inactive "$u"; done
+fi
+'''
+    b.undo = SNAPSHOT + r'''
+SAVE="$STATE/uninstall-$TS.before"
+[[ -f "$SAVE/removing" ]] || exit 0
+say 'Restore the saved empty native pipe (including its original mint keys)'
+if [[ ${ITEM17_ROLLBACK:-} != 1 ]]; then
+    absent "$STATE/current" || die 'another native install is active'
+    for p in "${COPY[@]}"; do absent "$ROOT$p" || die "refusing to replace $p"; done
+    confirm
+fi
+for p in "${COPY[@]}"; do safe_parent "$(dirname "$ROOT$p")" || die "unsafe restore parent: $p"; done
+if [[ "$SIMULATE" != 1 ]]; then
+    while read -r name uid gid; do
+        if ! getent group "$name" >/dev/null; then groupadd --system --gid "$gid" "$name"; fi
+        if ! getent passwd "$name" >/dev/null; then
+            useradd --system --uid "$uid" --gid "$gid" --no-create-home --shell /usr/sbin/nologin "$name"
+        fi
+        [[ $(id -u "$name") == "$uid" && $(id -g "$name") == "$gid" ]] || die "account collision: $name"
+    done <"$SAVE/accounts"
+fi
+restore
+cp -- "$SAVE/current" "$STATE/current"
+root_cmd systemctl daemon-reload
+root_cmd systemctl enable --now "${ENABLE[@]}"
+root_cmd systemctl start "$STATUS_SERVICE"
+if [[ "$SIMULATE" != 1 ]]; then "$NATIVE_PY" -IB "$RUNTIME" test; fi
+rm -f -- "$SAVE/removing"
+info 'TEST: empty native pipe restored'
+'''
+    return b
+
+
+NOTIFIER = "trailcam-notifier"
+
+
+def notifier(s, uid, chat, topic):
+    command = [PY, "-IB", runtime(s), "notify"]
+    return (f'schema = 1\nclass = "{NOTIFIER}"\nuid = {uid}\ncommand = {json.dumps(command)}\n'
+            f'[token]\nttl_seconds = {native_runtime.MAX_TTL}\nmax_lifetime_seconds = {native_runtime.MAX_TTL}\n'
+            '[routes.telegram]\nverbs = ["sendMessage"]\ncontent = "restricted"\nwords = ["test", "ready"]\n'
+            f'chat_id = "{chat}"\ntopic = {topic}\nmax_bytes = 256\n')
+
+
+def notifier_unit(s, m, *, offline=False):
+    p = s.prefix
+    return f'''[Unit]
+Description=Trailcam Telegram notifier (one fixed destination)
+Requires={p}-gate.service {p}-adapt.socket
+After={p}-gate.service {p}-adapt.socket
+
+[Service]
+Type=oneshot
+User={m.user}
+Group={m.user}
+LoadCredential=run-token:{paths.MINT_SOCKET}
+RuntimeDirectory={p}-notifier
+RuntimeDirectoryMode=0700
+TemporaryFileSystem=/run:ro
+BindReadOnlyPaths=/run/{p}-mint /run/{p}-gate
+BindPaths=/run/{p}-notifier
+LimitCORE=0
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+SystemCallFilter=@system-service
+SystemCallArchitectures=native
+TimeoutStartSec=45s
+ExecStart={PY} -IB {s.fw_lib}/bridge/bridge.py --listen-unix /run/{p}-notifier/bridge.sock -- {" ".join([*m.command[:-1], "test-notifier"] if offline else m.command)}
+'''
+
+
+def build_enroll(s, uid, chat, topic):
+    b = profile_bundle("enroll-telegram", "enroll first Trailcam Telegram notifier", s)
+    b.undo_prelude = """[[ "$SIMULATE" != 1 ]] || die 'Telegram enrollment undo cannot run in simulation'\n""" + b.undo_prelude
+    if not (chat and -10**20 < chat < 10**20 and 0 <= topic < 10**9):
+        raise ValueError("expected a nonzero numeric Telegram chat and a nonnegative topic ID below 1000000000")
+    spec = notifier(s, uid, chat, topic)
+    m = schema.parse(tomllib.loads(spec))
+    cfg = native_runtime.gateway_config({m.job_class: m})
+    p = s.prefix
+    adapter = layout(s)[2]
+    job = f"{UNIT_DIR}/{m.unit}"
+    cfg_path = f"{s.etc}/agentgateway/config.yaml"
+    manifest = f"{s.etc}/jobs/{m.job_class}.toml"
+    paths_ = [f"{UNIT_DIR}/{u}" for u in adapter]
+    b.var("CLASS_USER", m.user)
+    b.var("CLASS_UID", uid)
+    b.var("JOB_UNIT", m.unit)
+    b.var("MANIFEST", manifest)
+    b.var("SOCKET_UNIT", adapter[0])
+    b.var("SHIM_UNIT", adapter[1])
+    b.var("JOB_PATH", job)
+    b.array("ADAPTER_PATHS", paths_)
+    b.array("COPY", [cfg_path, manifest, job, *paths_, f"/etc/credstore.encrypted/{p}-agw/{TG}",
+                     f"{UNIT_DIR}/{p}-agw.service.d/10-native.conf"])
+    b.add(manifest, spec)
+    b.add(cfg_path, cfg)
+    b.add(job, notifier_unit(s, m))
+    b.add(f"{s.etc}/staging/test-notifier.service", notifier_unit(s, m, offline=True))
+    b.add(f"{s.etc}/staging/credentials.conf", f"[Unit]\nBindsTo={adapter[0]}\nAfter={adapter[0]}\n\n"
+          f"[Service]\nLoadCredentialEncrypted={TG}:/etc/credstore.encrypted/{p}-agw/{TG}\n")
+    profile_paths(b, s)
+    b.var("ADAPT_PORT", s.port("telegram_shim"))
+    b.checks = ABS_TABLE + b.checks + REMOVAL_PATHS + r'''
+for unit in "$JOB_UNIT" "$SOCKET_UNIT" "$SHIM_UNIT"; do
+    check "fresh unit $unit" no_unit "$unit"
+    check "fresh file $unit" absent "$ROOT$UNIT_DIR/$unit"
+done
+check 'fresh class account' no_account "$CLASS_USER"
+check 'unused class uid' no_account "$CLASS_UID"
+check 'fresh notifier runtime directory' absent "/run/$PREFIX-notifier"
+check 'unused Telegram shim port' port_unused "$ADAPT_PORT"
+test -s /var/lib/systemd/credential.secret || die 'host credential key is required; see the enrollment guide'
+'''
+    b.plan = [f"Grant {m.user} (uid {uid}) POST /telegram/send for exactly chat {chat}, topic {topic} (0 means none).",
+              "Read the bot credential from the terminal without echo; seal it for this host and load it only in agentgateway.",
+              "Verify the local pipe and notifier grant offline. No message is sent and no timer is enabled."]
+    b.apply = SNAPSHOT + r'''
+SAVE="$STATE/enroll-$TS.before"
+save
+cp -- "$STATE/current" "$SAVE/current"
+read -r -s -p 'Telegram bot token (hidden): ' secret
+printf '\n'
+[[ "$secret" =~ ^[0-9]{5,16}:[A-Za-z0-9_-]{6,64}$ ]] || die 'not a Telegram bot token'
+printf '%s\n' "$TS" >"$STATE/enrollment"
+printf '%s\n' "$CLASS_UID" >"$SAVE/class-gid"
+groupadd --system --gid "$CLASS_UID" "$CLASS_USER"
+useradd --system --uid "$CLASS_UID" --gid "$CLASS_UID" --no-create-home --shell /usr/sbin/nologin "$CLASS_USER"
+printf '%s' "$secret" | systemd-creds encrypt --with-key=host --name=telegram-bot-token - "$SEAL"
+unset secret
+chmod 0600 "$SEAL"
+for p in "$MANIFEST" "$AGW_CONFIG"; do install -m 0644 -- "$HERE/payload$p" "$p"; done
+install -m 0644 -- "$HERE/payload$ETC/staging/test-notifier.service" "$JOB_PATH"
+for p in "${ADAPTER_PATHS[@]}"; do install -m 0644 -- "$LIB_NATIVE/install/$(basename "$p")" "$p"; done
+install -D -m 0644 -- "$HERE/payload$ETC/staging/credentials.conf" "$CREDS_DROPIN/10-native.conf"
+systemctl daemon-reload
+systemctl restart "$PREFIX-mint.service" "$PREFIX-agw.service" "$PREFIX-gate.service"
+'''
+    b.verify = r'''
+info 'TEST: check local services, isolation, unit and installed notifier policy without sending to Telegram'
+"$NATIVE_PY" -IB "$RUNTIME" test
+"$LIB_NATIVE/install/native-isolation" pre
+systemd-analyze verify "$JOB_PATH"
+systemctl start "$JOB_UNIT"
+install -m 0644 -- "$HERE/payload$JOB_PATH" "$JOB_PATH"
+systemctl daemon-reload
+sha256sum -- "${COPY[@]}" >"$SAVE/enrolled.sha256"
+'''
+    b.undo = SNAPSHOT + r'''
+SAVE="$STATE/enroll-$TS.before"
+[[ -f "$STATE/enrollment" && $(cat "$STATE/enrollment") == "$TS" ]] || exit 0
+say 'Withdraw the notifier grant and remove its seal, job and Telegram shim'
+if [[ ${ITEM17_ROLLBACK:-} != 1 ]]; then
+    [[ $(cat "$NATIVE_MARK") == "$OPERATOR" ]] || die 'native install does not belong to this operator'
+    cmp -s -- "$STATE/current" "$SAVE/current" || die 'not the active installation'
+    for path in "${COPY[@]}"; do
+        safe_parent "$(dirname "$path")" && [[ ! -L "$path" && -f "$path" ]] || die "replaced enrollment file: $path"
+    done
+    sha256sum --check --quiet -- "$SAVE/enrolled.sha256" || die 'preserve modified enrollment files before undo'
+    [[ -z $(find "$CREDS_DROPIN" -mindepth 1 -maxdepth 1 ! -name 10-native.conf -print -quit) ]] || die 'preserve other gateway drop-ins before undo'
+    [[ $(id -u "$CLASS_USER") == "$CLASS_UID" && $(id -g "$CLASS_USER") == "$CLASS_UID" ]] || die 'class identity changed'
+    confirm
+fi
+if [[ $(systemctl show -p LoadState --value "$JOB_UNIT") == loaded ]]; then systemctl stop "$JOB_UNIT"; fi
+systemctl stop "$PREFIX-gate.service" "$PREFIX-agw.service" "$PREFIX-mint.service"
+for u in "$SOCKET_UNIT" "$SHIM_UNIT"; do
+    if [[ $(systemctl show -p LoadState --value "$u") == loaded ]]; then systemctl stop "$u"; fi
+done
+restore
+if [[ -d "$CREDS_DROPIN" ]]; then rmdir -- "$CREDS_DROPIN" || die 'preserve other gateway drop-ins before undo'; fi
+if [[ -s "$SAVE/class-gid" ]]; then
+    gid=$(cat "$SAVE/class-gid")
+    if getent passwd "$CLASS_USER" >/dev/null; then
+        [[ $(id -u "$CLASS_USER") == "$CLASS_UID" && $(id -g "$CLASS_USER") == "$gid" ]] || die 'notifier account changed'
+        userdel "$CLASS_USER"
+    fi
+    if group=$(getent group "$CLASS_USER"); then
+        [[ $(cut -d: -f3 <<<"$group") == "$gid" ]] || die 'notifier group changed'
+        groupdel "$CLASS_USER"
+    fi
+fi
+systemctl daemon-reload
+systemctl start "$PREFIX-mint.service" "$PREFIX-agw.service" "$PREFIX-gate.service"
+"$NATIVE_PY" -IB "$RUNTIME" test
+rm -f -- "$STATE/enrollment"
+info 'TEST: empty native pipe restored'
+'''
+    return b
+
+
+def secure(path, owner, directory=False):
+    st = path.lstat()
+    if (path.is_symlink() or st.st_uid != owner or st.st_mode & 0o022
+            or not (path.is_dir() if directory else path.is_file())):
+        raise ValueError(f"untrusted {'directory' if directory else 'file'}: {path}")
+
+
+def prerequisites(action):
+    if action == "uninstall":
+        if not Path("/run/systemd/system").is_dir():
+            raise ValueError("uninstall needs the host systemd manager; installed undo records are retained")
+        return
+    if action == "enroll-telegram":
+        safe, requirement, detail, *_ = preflight.core_pattern_check(preflight.Host())
+        if not safe:
+            raise ValueError(f"{requirement}: {detail}")
+    if platform.system() != "Linux" or platform.machine() != "x86_64":
+        raise ValueError("Linux x86-64 is required")
+    if preflight.version_tuple(platform.release()) < preflight.version_tuple(preflight.MIN_KERNEL):
+        raise ValueError(f"kernel >= {preflight.MIN_KERNEL} is required")
+    if not Path("/sys/fs/cgroup/cgroup.controllers").is_file():
+        raise ValueError("cgroup v2 is required")
+    for name in ("bash", "systemctl", "systemd-analyze", "nft", "ss", "setpriv", "runuser", "useradd", "userdel",
+                 "groupadd", "groupdel", "getent", "timeout", "systemd-creds", "flock"):
+        if not shutil.which(name, path=ENV["PATH"]):
+            raise ValueError(f"missing prerequisite: {name}")
+    if sys.version_info < preflight.MIN_PYTHON:
+        raise ValueError(f"{PY} must be Python {'.'.join(map(str, preflight.MIN_PYTHON))} or newer")
+    version = subprocess.check_output(["systemctl", "--version"], env=ENV, text=True).split()[1]
+    if preflight.version_tuple(version) < (preflight.MIN_SYSTEMD,):
+        raise ValueError(f"systemd >= {preflight.MIN_SYSTEMD} is required")
+    state = subprocess.run(["systemctl", "is-system-running"], env=ENV, capture_output=True, text=True, timeout=10)
+    if state.stdout.strip() not in {"running", "degraded"} or not Path("/run/systemd/system").is_dir():
+        raise ValueError("the host systemd manager must be running")
+    if action != "uninstall" and not os.access("/usr/sbin/nologin", os.X_OK):
+        raise ValueError("missing /usr/sbin/nologin")
+
+
+def read_gateway(path, simulate=False):
+    path = Path(os.path.abspath(path))
+    if not simulate:
+        for parent in path.parents:
+            secure(parent, 0, directory=True)
+        secure(path, 0)
+    elif not path.is_file():
+        raise ValueError("gateway must be a regular file")
+    data = path.read_bytes()
+    if hashlib.sha256(data).hexdigest() != preflight.AGW_SHA256:
+        raise ValueError("gateway does not match the agentgateway v1.7.0 linux-amd64 SHA-256 in VENDOR.md")
+    return data
+
+
+def parser():
+    ap = argparse.ArgumentParser(description=__doc__)
+    subs = ap.add_subparsers(dest="action", required=True)
+    for action in ("install", "uninstall", "enroll-telegram"):
+        p = subs.add_parser(action, allow_abbrev=False)
+        p.add_argument("--operator", required=True)
+        if action != "enroll-telegram":
+            p.add_argument("--simulate", action="store_true")
+            p.add_argument("--root", type=Path)
+        if action == "install":
+            p.add_argument("--gateway", required=True, type=Path)
+        elif action == "enroll-telegram":
+            p.add_argument("--uid", required=True, type=int)
+            p.add_argument("--chat", required=True, type=int)
+            p.add_argument("--topic", type=int, default=0)
+    return ap
+
+
+def run_bundle(bundle, root, simulate, lock_fd):
+    env = ENV.copy()
+    if simulate:
+        env.update(SIMULATE="1", ROOT=str(root), NATIVE_SIM_PY=sys.executable)
+    with tempfile.TemporaryDirectory(prefix=".native-", dir=root if simulate else "/run") as staging:
+        dest = bundle.write(staging)
+        return subprocess.run(["bash", f"{dest}/run.sh"], env=env, pass_fds=(lock_fd,)).returncode
+
+
+def main(argv=None, *, repo):
+    ap = parser()
+    a = ap.parse_args(argv)
+    simulate = getattr(a, "simulate", False)
+    supplied_root = getattr(a, "root", None)
+    if simulate != (supplied_root is not None):
+        ap.error("--simulate and --root DIR are required together")
+    if not config.USER_RE.fullmatch(a.operator):
+        ap.error("--operator must be a Unix login name")
+    try:
+        gateway = read_gateway(a.gateway, simulate) if a.action == "install" else None
+        root = supplied_root.resolve(strict=True) if simulate else Path("/")
+        if simulate:
+            if root == Path("/"):
+                raise ValueError("simulation cannot use the live root")
+            secure(root, os.geteuid(), directory=True)
+        else:
+            if os.geteuid() or not sys.stdin.isatty():
+                raise ValueError("real changes require root and a terminal")
+            prerequisites(a.action)
+        operator = pwd.getpwnam(a.operator)
+        if not operator.pw_uid or not operator.pw_gid:
+            raise ValueError("operator must have a non-root uid and primary gid")
+        grp.getgrgid(operator.pw_gid)
+        s = config.loads(site_text(repo, a.operator))
+        with config.using(s):
+            # Lock an existing directory: the plan and its checks create no lock file or other host state.
+            if not simulate and (Path("/root").is_symlink() or Path("/root").stat().st_mode & 0o077):
+                raise ValueError("expected private /root for the native operation lock")
+            fd = os.open(root if simulate else "/root", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                if a.action == "install":
+                    ids = () if simulate else service_ids(len(layout(s)[0]))
+                    b = build_install(s, repo, operator.pw_gid, gateway, ids)
+                elif a.action == "uninstall":
+                    b = build_uninstall(s, root)
+                else:
+                    owned_profile(root, s)
+                    if any(a.uid in block for block in delegated_ids()):
+                        raise ValueError("notifier UID or GID is delegated to another user")
+                    b = build_enroll(s, a.uid, a.chat, a.topic)
+                return run_bundle(b, root, simulate, fd)
+            finally:
+                os.close(fd)
+    except (OSError, ValueError, KeyError, config.SiteError, schema.ManifestError, subprocess.SubprocessError) as e:
+        print(f"item17-native: {e}", file=sys.stderr)
+        return 1

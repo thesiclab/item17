@@ -1,0 +1,27 @@
+#!/usr/bin/python3 -IB
+"""Native Trailcam profile entry point."""
+import os
+import sys
+from pathlib import Path
+
+repo = Path(__file__).resolve().parent.parent
+if "--simulate" in sys.argv[1:] and os.geteuid() == 0:
+    sys.exit("Run simulations as a non-root user.")
+if "--simulate" not in sys.argv[1:]:
+    if os.geteuid() != 0 or Path.cwd() != repo:
+        sys.exit("Run as root from the verified, root-controlled checkout (cwd must be that checkout).")
+    for directory in (repo, *repo.parents):
+        st = directory.stat()
+        if st.st_uid != 0 or st.st_mode & 0o022:
+            sys.exit(f"Untrusted checkout ancestor: {directory}")
+    for directory, dirs, files in os.walk(repo):
+        for name in dirs + files:
+            p = Path(directory, name)
+            st = p.lstat()
+            if p.is_symlink() or st.st_uid != 0 or st.st_mode & 0o022 or not (p.is_dir() or p.is_file()):
+                sys.exit(f"Untrusted checkout entry: {p}")
+
+sys.path.insert(0, str(repo))
+from cli.native import main
+
+sys.exit(main(repo=repo))

@@ -1,0 +1,14 @@
+schema = 1
+
+[site]
+name = "trailcam"
+prefix = "trailcam"
+
+[operator]
+user = "@OPERATOR@"
+
+[ports]
+agw = 16100
+telegram_shim = 16110
+adapt = 16120
+fetch_shim = 16130

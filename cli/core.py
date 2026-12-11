@@ -356,6 +356,7 @@ def build_install_core(s: "config.Site", fw_src: str, site_toml: str, agw_bin: s
         b.var(k, v)
 
     b.checks = preflight.bash_checks(s) + r"""
+check "not a Trailcam native install" test ! -e "$ROOT$ETC/native-owner" -a ! -L "$ROOT$ETC/native-owner"
 check "agentgateway binary present ($AGW_SRC)" test -x "$AGW_SRC"
 agw_got="$(sha256sum "$AGW_SRC" 2>/dev/null | cut -d' ' -f1 || true)"
 if [[ "$SIMULATE" == 1 && -n "${AGW_SHA256_OVERRIDE:-}" ]]; then AGW_SHA256="$AGW_SHA256_OVERRIDE"; fi
@@ -765,6 +766,7 @@ def build_uninstall(s: "config.Site", purge: bool = False) -> Bundle:
                             f"/etc/credstore.encrypted/{p}-alert-bot", f"{s.fw_lib}.d", state_dir(s)])
     b.var("OPERATOR", s.operator)
     b.checks = r"""RECORD="$STATE/install-core.files"
+check "not a Trailcam native install" test ! -e "$ROOT$ETC/native-owner" -a ! -L "$ROOT$ETC/native-owner"
 check "install record present ($RECORD)" test -s "$RECORD"
 JOBS=()
 if [[ -d "$ROOT$ETC/jobs" ]]; then
@@ -870,6 +872,7 @@ def build_upgrade(s: "config.Site", fw_src: str) -> Bundle:
     b.array("RESTART", [f"{p}-mint.service", f"{p}-gate.service", f"{p}-agw.service", f"{p}-adapt.service",
                         f"{p}-fetch.service", f"{p}-alert.service"])
     b.checks = r"""check "framework source complete" test -f "$SRC/mint/server.py" -a -f "$SRC/gate/server.py" -a -f "$SRC/install/agw-negtest.sh" -a -f "$SRC/client/item17_client/_stamp.py"
+check "not a Trailcam native install" test ! -e "$ROOT$ETC/native-owner" -a ! -L "$ROOT$ETC/native-owner"
 check "an installed framework at $FW_LINK" test -e "$ROOT$FW_LINK"
 check "the site config $SITE_ENV" test -s "$ROOT$SITE_ENV"
 OLD=""

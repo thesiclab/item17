@@ -96,7 +96,11 @@ confirm() {
 	if [[ "$YES" != 1 ]]; then
 		printf "Go ahead? [y/N] "
 		# from the terminal when stdin carries data (item17 seal reads a value from stdin)
-		if [[ -t 0 || ! -r /dev/tty ]]; then read -r ans; else read -r ans </dev/tty; fi
+		if [[ "$SIMULATE" == 1 || -t 0 ]]; then
+			IFS= read -r ans || ans=
+		else
+			{ IFS= read -r ans </dev/tty; } 2>/dev/null || ans=
+		fi
 		[[ "$ans" == y || "$ans" == Y ]] || { echo "Stopped. Nothing was changed."; exit 0; }
 	fi
 }
@@ -134,6 +138,9 @@ class Bundle:
         self.arrays: list[tuple[str, list[str]]] = []
         self.checks = ""
         self.plan: list[str] = []
+        self.rollback_on_failure = False
+        self.undo_prelude = ""
+        self.state_path = state_dir(self.site)
         self.apply = ""
         self.verify = ""
         self.undo = ""
@@ -163,10 +170,9 @@ class Bundle:
                 f"# Simulation (unprivileged, every path under ROOT): SIMULATE=1 ROOT=<tmp> bash run.sh --yes\n")
 
     def script(self) -> str:
-        s = self.site
         out = [self._header(), PRELUDE]
         out.append('TS="${SIM_NOW:-${ITEM17_TS:-$(date +%Y%m%dT%H%M%S)}}"\n')
-        out.append(f'STATE="$ROOT{state_dir(s)}"\n')
+        out.append(f'STATE="$ROOT{self.state_path}"\n')
         out.append(f'UNDO="$STATE/undo-{self.ident}-$TS.sh"\n')
         for name, value in self.vars:
             out.append(f"{name}={q(value)}\n")
@@ -189,8 +195,25 @@ class Bundle:
         out.append('\nsay "3/5 undo script first"\n')
         if self.undo_needed:
             out.append('mkdir -p "$STATE"\nchmod 0700 "$STATE" 2>/dev/null || true\n')
-            out.append('sed "s/@TS@/$TS/g" "$HERE/undo.sh.in" >"$UNDO"\n')
-            out.append('chmod 0700 "$UNDO"\nbash -n "$UNDO" || die "the undo script does not parse; nothing was changed"\n')
+            out.append('bash -n "$HERE/undo.sh.in" || die "the undo script does not parse; nothing was changed"\n')
+            out.append('(umask 077; sed "s/@TS@/$TS/g" "$HERE/undo.sh.in" >"$UNDO")\n')
+            out.append('chmod 0700 "$UNDO"\n')
+            if self.rollback_on_failure:
+                out.append(r'''rollback() {
+    local rc=$?
+    trap - EXIT
+    if ((rc != 0)); then
+        say "Apply or TEST failed; running the recorded undo"
+        if ! ITEM17_CONFIRMED=1 ITEM17_ROLLBACK=1 bash "$UNDO" --yes; then
+            echo "ERROR: rollback did not finish; review $UNDO" >&2
+        fi
+    fi
+    exit "$rc"
+}
+trap rollback EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+''')
             out.append('info "wrote $UNDO"\n')
         else:
             out.append('info "nothing to undo for this command"\n')
@@ -202,7 +225,10 @@ class Bundle:
         out.append(self.verify.rstrip("\n") + "\n" if self.verify else "")
         out.append('say "done ($VFAIL verify failure(s))"\n')
         if self.undo_needed:
-            out.append('echo "Undo: sudo bash $UNDO   (or: item17 undo run $(basename "$UNDO" .sh))"\n')
+            if self.state_path == state_dir(self.site):
+                out.append('echo "Undo: sudo bash $UNDO   (or: item17 undo run $(basename "$UNDO" .sh))"\n')
+            else:
+                out.append('echo "Undo (from a root terminal): bash $UNDO"\n')
         out.append('((VFAIL == 0)) || exit 1\n')
         return "".join(out)
 
@@ -214,10 +240,11 @@ class Bundle:
                 f"# Shows what it reverses, asks y/N, then reverses it. SIMULATE=1 ROOT=<tmp> bash <this> --yes in tests.\n"
                 + PRELUDE
                 + 'TS="@TS@"\n'
-                + f'STATE="$ROOT{state_dir(s)}"\n'
+                + f'STATE="$ROOT{self.state_path}"\n'
                 + "".join(f"{n}={q(v)}\n" for n, v in self.vars)
                 + "".join(f"{n}=({words(v)})\n" for n, v in self.arrays)
                 + SIM_PY
+                + self.undo_prelude.rstrip("\n") + "\n"
                 + self.undo.rstrip("\n") + "\n")
 
     # ------------------------------------------------------------ writing
