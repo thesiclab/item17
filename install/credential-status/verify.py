@@ -33,10 +33,10 @@ def check(reader, expected):
             if len(data) > 256:
                 raise ValueError('oversized reply')
     elapsed = (time.monotonic() - start) * 1000
-    if expected == 'unconfigured':
+    if expected in ('unconfigured', 'null'):
         if data or elapsed >= 250:
-            raise ValueError('expected a prompt empty response without a configured authority')
-        print('TEST: status unavailable (no authority configured)')
+            raise ValueError('expected a prompt empty response without an authority observation')
+        print('TEST: status unavailable (no fresh authority observation)')
         return
     expected = json.loads(expected)
     sample = json.loads(data)

@@ -10,6 +10,23 @@ LIB = '/usr/local/lib/item17-credential-status'
 UNITS = '/etc/systemd/system'
 
 
+SAFE_PATHS = r'''
+absent() { [[ ! -e "$1" && ! -L "$1" ]]; }
+safe_parent() {
+    local p="$1" owner=0
+    [[ "$SIMULATE" != 1 ]] || owner=$(id -u)
+    while [[ "$p" != "$ROOT" && -n "$p" ]]; do
+        if ! absent "$p"; then
+            [[ ! -L "$p" && -d "$p" && $(stat -c %u "$p") == "$owner" ]] || return 1
+            (( (8#$(stat -c %a "$p") & 022) == 0 )) || return 1
+        fi
+        [[ "$p" != / ]] || break
+        p=$(dirname "$p")
+    done
+}
+'''
+
+
 def build(site, repo, provider, gid):
     if not 0 < gid < 2**32 - 1 or not re.fullmatch('[a-z_][a-z0-9_-]*[$]?', site.operator):
         raise ValueError('a non-root primary gid and a client login name are required')
@@ -33,21 +50,15 @@ def build(site, repo, provider, gid):
     bundle.var('RUNDIR', f'/run/{UNIT}')
     bundle.array('FILES', bundle.files)
     bundle.array('SUMS', [sha256(v if isinstance(v, bytes) else v.encode()).hexdigest() for v in bundle.files.values()])
-    bundle.checks = r'''
-absent() { [[ ! -e "$1" && ! -L "$1" ]]; }
-# Check all existing components, not just the leaf. The undo must never traverse a link.
-safe_parent() {
-    local p="$1" owner=0
-    [[ "$SIMULATE" != 1 ]] || owner=$(id -u)
-    while [[ "$p" != "$ROOT" && -n "$p" ]]; do
-        if ! absent "$p"; then
-            [[ ! -L "$p" && -d "$p" && $(stat -c %u "$p") == "$owner" ]] || return 1
-            (( (8#$(stat -c %a "$p") & 022) == 0 )) || return 1
-        fi
-        [[ "$p" != / ]] || break
-        p=$(dirname "$p")
-    done
-}
+    bundle.rollback_on_failure = True
+    bundle.undo_prelude = SAFE_PATHS + r'''
+[[ "$SIMULATE" == 1 || $(id -u) == 0 ]] || die 'undo requires root'
+for p in "$LIB" "$RUNDIR" "${FILES[@]}"; do
+    safe_parent "$(dirname "$ROOT$p")" || die "unsafe status parent: $p"
+    [[ ! -L "$ROOT$p" ]] || die "replaced path: $p"
+done
+'''
+    bundle.checks = SAFE_PATHS + r'''
 for p in "$LIB" "$RUNDIR" "${FILES[@]}"; do
     check "fresh destination $p" absent "$ROOT$p"
     check "trusted parents of $p" safe_parent "$(dirname "$ROOT$p")"
@@ -71,7 +82,7 @@ if [[ "$SIMULATE" != 1 ]]; then
     # Never import or execute site provider code as root.
     if [[ "$HAS_PROVIDER" == 1 ]]; then
     check 'authority can be sampled without privilege' runuser -u nobody -- /usr/bin/python3 -ISB -c \
-        'import sys; d={}; exec(compile(sys.stdin.buffer.read(), "<provider>", "exec"),d); assert d["read_observation"]() is not None' <"$HERE/payload$LIB/provider.py"
+        'import sys; d={}; exec(compile(sys.stdin.buffer.read(), "<provider>", "exec"),d); assert callable(d["read_observation"]); d["read_observation"]()' <"$HERE/payload$LIB/provider.py"
     fi
 fi'''
     bundle.plan = ['Install the read-only credential indicator and two systemd units. No existing files are replaced.',
@@ -106,7 +117,7 @@ printf '    %s\n' "${FILES[@]}"
 for i in "${!FILES[@]}"; do
     p="$ROOT${FILES[i]}"
     [[ ! -L "$p" ]] || die "refusing a replaced path: $p"
-    [[ ! -e "$p" || $(sha256sum <"$p" | cut -d' ' -f1) == "${SUMS[i]}" ]] || die "installed file changed: $p"
+    [[ ${ITEM17_ROLLBACK:-} == 1 || ! -e "$p" || $(sha256sum <"$p" | cut -d' ' -f1) == "${SUMS[i]}" ]] || die "installed file changed: $p"
 done
 if [[ "$HAS_PROVIDER" == 0 && ( -e "$ROOT$LIB/provider.py" || -L "$ROOT$LIB/provider.py" ) ]]; then
     die "remove the site-managed provider before undo"

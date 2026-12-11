@@ -80,6 +80,8 @@ class NativeTests(unittest.TestCase):
             state = root / native.native_state(self.site).lstrip('/')
             undo = next(state.glob('undo-native-install-*.sh'))
             self.assertEqual(state.stat().st_mode & 0o777, 0o700)
+            unrelated = units / 'trailcam-adapt.socket'
+            unrelated.write_text('owned by another local component')
             self.assertEqual(undo.stat().st_mode & 0o777, 0o700)
             result = self.run_bundle(bundle, root)
             self.assertNotEqual(result.returncode, 0, result.stdout)
@@ -114,6 +116,7 @@ class NativeTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertEqual(key.read_bytes(), original_key)
             self.assertTrue(cfg.exists())
+            self.assertEqual(unrelated.read_text(), 'owned by another local component')
 
     def test_failed_install_and_failed_uninstall_restore(self):
         with tempfile.TemporaryDirectory(dir=REPO) as scratch:
@@ -188,6 +191,24 @@ class NativeTests(unittest.TestCase):
         gate.policy = native_runtime.policy({})
         with self.assertRaisesRegex(Reject, 'no matching native grant'):
             gate.authorize(request(), m.uid)
+
+    @unittest.skipUnless(HAVE_BIN, 'stage the pinned gateway to check a real empty startup')
+    def test_empty_gateway_reports_ready_but_exposes_no_route(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ready = tmp + '/ready.sock'
+            cfg = gen.generate({}, port=free_port(), readiness='unix:' + ready)
+            gateway = Agw(cfg, tmp)
+            try:
+                gateway.start()
+                self.assertTrue(native_runtime.probe(ready, 'GET', '/healthz/ready', 200))
+                conn = http.client.HTTPConnection('127.0.0.1', gateway.port, timeout=2)
+                try:
+                    conn.request('POST', '/telegram/sendMessage', b'{}')
+                    self.assertEqual(conn.getresponse().status, 404)
+                finally:
+                    conn.close()
+            finally:
+                gateway.stop()
 
     def test_offline_enrollment_check_uses_installed_table(self):
         for topic in (0, 103):

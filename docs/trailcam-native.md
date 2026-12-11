@@ -14,12 +14,15 @@ tools/item17-native install --operator operator --gateway /root/stage/agentgatew
 
 Review the printed plan and answer `y` to proceed; everything else declines. The installer refuses existing paths, units, users, and competing listeners rather than adopting them. TEST verifies the empty policy, status, and running pipe, including a denied direct gateway connection. `--simulate --root DIR` uses an existing private scratch directory instead of the system. It still checks the binary digest and asks for confirmation, but does not run systemd, nftables, or account changes.
 
-The profile uses `/etc/trailcam`, `/usr/local/lib/trailcam-fw`, and root-only `/usr/local/lib/trailcam-native-install` for undo records. Keep the local firewall table intact; do not flush active rules manually. If a firewall reload removes it, the native reload check stops the gateway and Telegram shim; restore the native firewall service before restarting the pipe. Local root or a user with firewall administration remains trusted.
+The profile owns `/etc/trailcam`, `/usr/local/lib/trailcam-fw`, and root-only `/usr/local/lib/trailcam-native-install` for undo records. `trailcam-nft.service` loads only its own table in one atomic transaction. It is ordered after `nftables.service`; a systemd reload or restart reapplies the native table. A host-wide flush and this reapplication are separate transactions. If an administrator runs `nft flush ruleset` outside systemd, **restart `trailcam-nft.service`** before relying on the pipe. For planned manual firewall changes, stop the pipe first. The installer does not edit the host firewall configuration.
+
+The fresh credential reader returns no claim. If the site later supplies a read-only authority, place its reviewed `read_observation()` adapter at `/usr/local/lib/item17-credential-status/provider.py` (root-owned, readable by the unprivileged service) and restart `trailcam-credential-status.service`. Do not run a second installer over the native reader. Remove this site-owned adapter before uninstalling the pipe.
 
 ## First service: Telegram notifier
 
 1. Prepare a dedicated Telegram bot and add it only to the receiving chat, with permission to post there. Get the numeric chat ID and, for a forum, the numeric thread ID. Omit `--topic` for an ordinary chat; this binds the default/no-thread destination. Use a dedicated unused numeric UID in 20000–29999. The bot token must not be in the checkout, shell history, environment, or arguments.
 2. Prepare systemd's host credential key as a separate host prerequisite. If `/var/lib/systemd/credential.secret` does not already exist, review the host-wide change before having root run `systemd-creds setup`. This key is not owned or removed by the profile. Host-only sealing is not TPM binding and does not protect against root or theft of the host key alongside the seal.
+   Enrollment also checks that the host's crash collector respects service core-dump limits and that the class UID is not delegated by a subordinate-ID provider. It does not change either system policy.
 3. In a root terminal, use the **installed root-owned tool**, substituting the login used for installation and your destination:
 
    ```sh

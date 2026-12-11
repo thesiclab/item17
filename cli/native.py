@@ -130,8 +130,10 @@ if [[ "$SIMULATE" != 1 ]]; then
     export PATH
 fi
 if [[ ${ITEM17_CONFIRMED:-} != 1 ]]; then
-    lock=/run/lock
-    [[ "$SIMULATE" != 1 ]] || lock=$ROOT
+    lock=/root
+    if [[ "$SIMULATE" == 1 ]]; then lock=$ROOT; else
+        [[ ! -L "$lock" && $(stat -c '%u:%a' "$lock") == 0:700 ]] || die 'expected private /root for the native operation lock'
+    fi
     exec {native_lock}<"$lock"
     flock -n "$native_lock" || die 'another native operation is running'
 fi
@@ -155,6 +157,8 @@ def unit_text(repo, s, suffix):
     source = repo / f"templates/install/units/@PREFIX@-{suffix}"
     text = render.fill(source.read_text(), s)
     text = text.replace("RuntimeDirectoryPreserve=yes", "RuntimeDirectoryPreserve=restart")
+    if suffix in ("agw.service", "adapt.service", "mint.service", "gate.service"):
+        text = text.replace("[Service]\n", "[Service]\nLimitCORE=0\n")
     if suffix == "gate.service":
         text = text.replace(f"Wants={p}-agw.service", f"Requires={p}-mint.service {p}-agw.service")
         text = text.replace(next(x for x in text.splitlines() if x.startswith("ExecStart=")),
@@ -165,11 +169,9 @@ def unit_text(repo, s, suffix):
         text = text.replace(f"/usr/local/lib/{p}-agw/current/agentgateway", f"{s.fw_lib}/agentgateway/agentgateway")
         text = text.replace(f"+{s.fw_lib}/install/agw-negtest.sh", f"+{s.fw_lib}/install/native-isolation")
         text = text.replace(f"Requires={p}-nft.service", f"Requires={p}-nft.service {p}-mint.service")
-        text = text.replace("IPAddressDeny=link-local multicast", "IPAddressDeny=any\nIPAddressAllow=localhost")
     elif suffix == "nft.service":
-        loader = f"{s.fw_lib}/install/native-isolation"
-        text = text.replace(f"/usr/sbin/nft -f {s.etc}/nft/{p}_agw.nft", f"{loader} load", 1)
-        text = text.replace(f"/usr/sbin/nft -f {s.etc}/nft/{p}_agw.nft", f"{loader} reload", 1)
+        text = text.replace("WantedBy=multi-user.target", "WantedBy=multi-user.target nftables.service")
+        text = text.replace("ExecStop=/usr/sbin/nft delete table", "ExecStop=/usr/sbin/nft destroy table")
     elif suffix == "adapt.service":
         text = text.replace("/adapt/telegram_shim.py\n", "/adapt/telegram_shim.py --direct\n")
     return text
@@ -179,13 +181,6 @@ ISOLATION_TEST = r'''#!/bin/bash
 set -euo pipefail
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 case "$1" in
-load) exec /usr/sbin/nft -f NFT_FILE ;;
-reload)
-    if ! "$0" pre; then
-        systemctl --no-block stop AGW_USER.service ADAPT_USER.socket ADAPT_USER.service
-        exit 1
-    fi
-    exit ;;
 pre)
     /usr/sbin/nft -j list table inet TABLE_NAME | /usr/bin/python3 -IB RULE_CHECK \
         --gate "GATE_USER:$(id -u GATE_USER)" --agw "AGW_USER:$(id -u AGW_USER)" \
@@ -221,7 +216,7 @@ def build_install(s, repo, gid, gateway):
     b.array("CORE_UNITS", core_units)
     b.array("ALL_UNITS", core_units + adapter)
     b.array("TREES", trees)
-    b.array("CORE_PATHS", [f"{UNIT_DIR}/{u}" for u in core_units + adapter])
+    b.array("CORE_PATHS", [f"{UNIT_DIR}/{u}" for u in core_units])
     b.array("RUNTIME_DIRS", [f"/run/{u}" for u in users])
     b.var("AGW_PORT", s.port("agw"))
     b.var("ADAPT_PORT", s.port("telegram_shim"))
@@ -241,11 +236,10 @@ def build_install(s, repo, gid, gateway):
     p = s.prefix
     iso = (ISOLATION_TEST.replace("TABLE_NAME", f"{p}_agw")
            .replace("RULE_CHECK", f"{s.fw_lib}/install/negtest_rules.py")
-           .replace("NFT_FILE", f"{s.etc}/nft/{p}_agw.nft")
            .replace("ADAPT_PORT", str(s.port("telegram_shim"))).replace("AGW_PORT", str(s.port("agw")))
-           .replace("GATE_USER", f"{p}-gate").replace("AGW_USER", f"{p}-agw").replace("ADAPT_USER", f"{p}-adapt"))
+           .replace("GATE_USER", f"{p}-gate").replace("AGW_USER", f"{p}-agw"))
     b.add(f"{s.fw_lib}/install/native-isolation", iso, 0o755)
-    nft = (f'create table inet {p}_agw\ntable inet {p}_agw {{\n'
+    nft = (f'table inet {p}_agw\ndelete table inet {p}_agw\ntable inet {p}_agw {{\n'
            ' chain output {\n  type filter hook output priority filter; policy accept;\n'
            f'  oifname "lo" tcp dport {s.port("agw")} meta skuid != "{p}-gate" counter drop\n'
            f'  oifname "lo" tcp dport {s.port("telegram_shim")} meta skuid != "{p}-agw" counter drop\n }}\n}}\n')
@@ -255,8 +249,9 @@ def build_install(s, repo, gid, gateway):
     for unit in adapter:
         text = unit_text(repo, s, unit.removeprefix(f"{p}-"))
         if unit.endswith(".socket"):
-            text = text.replace("[Socket]", f"Requires={p}-nft.service\nAfter={p}-nft.service\n"
-                                f"BindsTo={p}-nft.service\nPartOf={p}-nft.service\n\n[Socket]")
+            text = text.replace("[Socket]", f"DefaultDependencies=no\nAfter={p}-nft.service\n"
+                                f"BindsTo={p}-nft.service\nPartOf={p}-nft.service\n"
+                                "Conflicts=shutdown.target\nBefore=shutdown.target\n\n[Socket]")
         b.add(f"{s.fw_lib}/install/{unit}", text)
     b.array("NFILES", [p for p in b.files if p not in status.files])
     b.array("NMODES", [f"{b.modes[p]:04o}" for p in b.files if p not in status.files])
@@ -363,6 +358,7 @@ for p in "${TREES[@]}" "${CORE_PATHS[@]}" "$CREDS_DROPIN"; do
 done
 if [[ ${ITEM17_ROLLBACK:-} != 1 ]]; then
     [[ $(cat "$ROOT$NATIVE_MARK") == "$OPERATOR" ]] || die 'native install does not belong to this operator'
+    absent "$STATE/enrollment" || die 'finish the outstanding enrollment undo first'
     for p in "$JOBS" "$(dirname "$SEAL")"; do
         safe_parent "$ROOT$p" || die "unsafe directory: $p"
         [[ -d "$ROOT$p" && -z $(ls -A -- "$ROOT$p") ]] || die "remove classes and seals first: $p"
@@ -377,8 +373,8 @@ fi
 
 
 REMOVE_CORE = r'''
-for ((i=${#ALL_UNITS[@]}-1; i>=0; --i)); do
-    u=${ALL_UNITS[i]}
+for ((i=${#CORE_UNITS[@]}-1; i>=0; --i)); do
+    u=${CORE_UNITS[i]}
     if [[ -f "$ROOT$UNIT_DIR/$u" ]]; then root_cmd systemctl disable --now "$u"; fi
 done
 rm -f -- "${CORE_PATHS[@]/#/$ROOT}"
@@ -414,7 +410,7 @@ def profile_paths(b, s):
     b.array("CORE_UNITS", core)
     b.array("ALL_UNITS", core + adapter)
     b.array("TREES", trees)
-    b.array("CORE_PATHS", [f"{UNIT_DIR}/{u}" for u in core + adapter])
+    b.array("CORE_PATHS", [f"{UNIT_DIR}/{u}" for u in core])
     return core, adapter, trees
 
 
@@ -543,6 +539,10 @@ Group={m.user}
 LoadCredential=run-token:{paths.MINT_SOCKET}
 RuntimeDirectory={p}-notifier
 RuntimeDirectoryMode=0700
+TemporaryFileSystem=/run:ro
+BindReadOnlyPaths=/run/{p}-mint /run/{p}-gate
+BindPaths=/run/{p}-notifier
+LimitCORE=0
 PrivateNetwork=yes
 RestrictAddressFamilies=AF_UNIX
 IPAddressDeny=any
@@ -603,6 +603,11 @@ check 'unused class uid' no_account "$CLASS_UID"
 check 'unused as a subordinate uid' "$NATIVE_PY" -IB -c '
 import pathlib, sys
 uid = int(sys.argv[1])
+nss = pathlib.Path("/etc/nsswitch.conf").read_text().splitlines()
+for line in nss:
+    source, sep, backend = line.partition("#")[0].partition(":")
+    if sep and source.strip() == "subid" and backend.split() != ["files"]:
+        sys.exit("non-file subordinate ID backend; cannot verify exclusive class identity")
 p = pathlib.Path("/etc/subuid")
 if p.exists():
     for line in p.read_text().splitlines():
@@ -625,7 +630,7 @@ cp -- "$STATE/current" "$SAVE/current"
 read -r -s -p 'Telegram bot token (hidden): ' secret
 printf '\n'
 [[ "$secret" =~ ^[0-9]{5,16}:[A-Za-z0-9_-]{6,64}$ ]] || die 'not a Telegram bot token'
-touch -- "$SAVE/applying"
+printf '%s\n' "$TS" >"$STATE/enrollment"
 useradd --system --uid "$CLASS_UID" --user-group --no-create-home --shell /usr/sbin/nologin "$CLASS_USER"
 id -g "$CLASS_USER" >"$SAVE/class-gid"
 printf '%s' "$secret" | systemd-creds encrypt --with-key=host --name=telegram-bot-token - "$SEAL"
@@ -646,7 +651,7 @@ systemd-analyze verify "$JOB_PATH"
 '''
     b.undo = SNAPSHOT + r'''
 SAVE="$STATE/enroll-$TS.before"
-[[ -f "$SAVE/applying" ]] || exit 0
+[[ -f "$STATE/enrollment" && $(cat "$STATE/enrollment") == "$TS" ]] || exit 0
 say 'Withdraw the notifier grant and remove its seal, job and Telegram shim'
 if [[ ${ITEM17_ROLLBACK:-} != 1 ]]; then
     [[ $(cat "$NATIVE_MARK") == "$OPERATOR" ]] || die 'native install does not belong to this operator'
@@ -673,7 +678,7 @@ fi
 systemctl daemon-reload
 systemctl start "$PREFIX-mint.service" "$PREFIX-agw.service" "$PREFIX-gate.service"
 "$NATIVE_PY" -IB "$RUNTIME" test
-rm -f -- "$SAVE/applying"
+rm -f -- "$STATE/enrollment"
 info 'TEST: empty native pipe restored'
 '''
     return b
@@ -691,6 +696,10 @@ def prerequisites(action):
         if not Path("/run/systemd/system").is_dir():
             raise ValueError("uninstall needs the host systemd manager; installed undo records are retained")
         return
+    if action == "enroll-telegram":
+        safe, requirement, detail, *_ = preflight.core_pattern_check(preflight.Host())
+        if not safe:
+            raise ValueError(f"{requirement}: {detail}")
     if platform.system() != "Linux" or platform.machine() != "x86_64":
         raise ValueError("Linux x86-64 is required")
     if preflight.version_tuple(platform.release()) < preflight.version_tuple(preflight.MIN_KERNEL):
@@ -781,7 +790,9 @@ def main(argv=None, *, repo):
         s = config.loads(site_text(repo, a.operator))
         with config.using(s):
             # Lock an existing directory: the plan and its checks create no lock file or other host state.
-            fd = os.open(root if simulate else "/run/lock", os.O_RDONLY | os.O_DIRECTORY)
+            if not simulate and (Path("/root").is_symlink() or Path("/root").stat().st_mode & 0o077):
+                raise ValueError("expected private /root for the native operation lock")
+            fd = os.open(root if simulate else "/root", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 if a.action == "install":
