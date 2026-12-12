@@ -1,0 +1,41 @@
+# @PREFIX@-approve: the approval service (docs/approve.md). Root, outside the agent's process; one Unix socket,
+# no network listener. The installer renders this file and creates the state folders first.
+[Unit]
+Description=@PREFIX_TITLE@ approval service (requests, the window, cards and cancel on one Unix socket)
+
+[Service]
+Type=simple
+RuntimeDirectory=@PREFIX@-approve
+RuntimeDirectoryMode=0755
+StateDirectory=@PREFIX@-approve
+StateDirectoryMode=0755
+UMask=0077
+ExecStart=@PY@ -I @FW_LIB@/adapt/approve_gate.py
+Restart=always
+RestartSec=2
+ReadWritePaths=/etc/@PREFIX@/approve
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any
+PrivateNetwork=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+LimitCORE=0
+SystemCallFilter=@system-service
+SystemCallArchitectures=native
+Environment=PYTHONDONTWRITEBYTECODE=1 PYTHONNOUSERSITE=1
+
+[Install]
+WantedBy=multi-user.target

@@ -96,3 +96,33 @@ same process:
 
 Gate state is in `/var/lib/<prefix>-approve/gate` (root 0755, files root 0644) so doors and the session hook can read
 it; the verifier's own state is in `/var/lib/<prefix>-approve/exec` (root 0700).
+
+## The approval service and its socket
+
+`adapt/approve_gate.py` is the approval service: root, on the machine where the agent runs, outside the agent's
+process (`templates/approve/@PREFIX@-approve.service`). It keeps the waiting requests (`state.json`, root 0600), makes
+the record a key signs, hands each proof to the executor and answers the doors. It opens no network port: everything
+goes through one Unix socket, `/run/<prefix>-approve/approve.sock` (0666 in a root 0755 folder), and the kernel names
+each caller (SO_PEERCRED). The caller's user decides what it may ask:
+
+| Caller | Line | Ops |
+| --- | --- | --- |
+| a door user (`[approve] door_users`) | `{"v":1,"op":...}` (`common/door.py`) | `park`, `status`, `use`, `cancel` (its own requests only) |
+| the operator (`[operator] user`) and root | `{"v":1,"op":...,"body":{...}}` | `reviews`, `pending`, `state`, `status`, `approvers`, `tiers`, `window/begin`, `tier/begin`, `lock_up`, `cancel`, `cancel/all` |
+| root and `[approve] signer_users` | the same | also `begin`, `finish`, `finish_batch` |
+
+A door parks a call with its rows and the SHA-256 of its exact arguments; the service decides the tier itself
+(`common/tiers_decide.py`) and answers `run`, or `park` with a request id. After a touch the executor writes a grant
+for exactly that call; the door's `use` spends it once, through the executor. `reviews` are the cards the operator's
+terminal shows: who asks (the door's user name, from the kernel), the row and the door's own first summary line,
+never the model's words; secret-shaped text is shown as `[redacted]`. `cancel` needs no key; an approval already
+being delivered wins over it.
+
+Every answer is one canonical JSON line; a refusal is `{"v":1,"ok":false,"reason":...}`.
+
+Run it with `[approve] rp_id` set; the installer creates `/etc/<prefix>/approve/` (root 0755, `tiers.json` from
+`tools/tiers-seed`), `/var/lib/<prefix>-approve/exec` (root 0700) and enables the unit.
+
+`tools/approve-enroll --desk LABEL` enrols a YubiKey plugged into the machine: one touch creates the key, a second
+proves it, and the TEST asks the service which keys it sees. `--list`, `--remove LABEL` and `--remove-all` (the last
+key goes only with the recovery phrase) complete it.

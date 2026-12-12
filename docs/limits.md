@@ -28,6 +28,10 @@ not make root on the box safe, and it cannot stop a job from misusing what its o
   signal that something was turned off.
   _What you can do:_ send the alerts somewhere the session cannot quietly silence (for example a Telegram chat with
   its own bot) and act on a missing line, not only on a red one.
+- **The approval socket trusts the operator's user.** Any program running as the operator user can ask what the
+  operator's terminal asks: list the cards, request the window or a looser tier, lock up, cancel. None of that
+  approves anything: only a touch of an enrolled key (or the recovery phrase) does. A desk touch is presence only and
+  signs the waiting record the card shows: if the card is not what you asked for, cancel instead of touching.
 
 ## 2. Secrets and the TPM
 
