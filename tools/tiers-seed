@@ -1,0 +1,55 @@
+#!/usr/bin/env python3
+"""tiers-seed: build tiers.json from the catalog and the answers file (docs/approve.md).
+
+  tools/tiers-seed --catalog templates/approve/tiers-catalog.json
+                   --answers templates/approve/tiers-answers.json --out F
+  tools/tiers-seed --check F        # parse an existing tiers.json strictly, print the counts
+
+Writes only --out (refuses to overwrite it). The installer runs it and installs the result root 0644 at
+/etc/<prefix>/approve/tiers.json when no tier list exists there yet.
+"""
+import argparse
+import json
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from common import tiers  # noqa: E402
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--catalog")
+    ap.add_argument("--answers")
+    ap.add_argument("--out")
+    ap.add_argument("--check")
+    a = ap.parse_args(argv)
+    try:
+        if a.check:
+            with open(a.check, "rb") as fh:
+                doc = tiers.parse(fh.read())
+            print(f"ok {len(doc['rows'])} rows {json.dumps(tiers.counts(doc), sort_keys=True)}")
+            return 0
+        if not (a.catalog and a.answers and a.out):
+            ap.error("--catalog, --answers and --out (or --check)")
+        with open(a.catalog, encoding="utf-8") as fh:
+            cat = json.load(fh)
+        with open(a.answers, encoding="utf-8") as fh:
+            ans = json.load(fh)
+        doc = tiers.seed(cat, ans)
+        data = tiers.dumps(doc)
+        fd = os.open(a.out, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+        fixed = sorted(r["id"] for r in doc["rows"] if r["fixed"])
+        print(f"wrote {a.out}: {len(doc['rows'])} rows {json.dumps(tiers.counts(doc), sort_keys=True)}; "
+              f"fixed: {' '.join(fixed)}")
+        return 0
+    except (OSError, ValueError, tiers.TierError) as e:
+        print(f"tiers-seed: {e}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

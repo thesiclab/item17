@@ -16,6 +16,15 @@ Every action a door or the session hook can take has a row in the tier list (`ti
 Loosening a row takes a touch; tightening is free. Both are logged in the row's history. Fixed rows (the approval
 system's own actions) stay Touch for good. Cancelling a waiting request needs no key: it only removes power.
 
+`common/tiers.py` is the file format and its pure edits; `common/tiers_decide.py` decides one call (the strictest
+row it matches wins; a row that is not in the list counts as Touch) and whether a grant covers exactly one call.
+
+The laptop policy is `templates/approve/tiers-catalog.json` with `tiers-answers.json`: the door rows (GitHub reads
+Free; issue, comment, pull request and push Touch; merge Touch and fixed), the generic routes (reads Free, writes
+Touch; a preset may mark an AI completion call as a read), lending a key (Touch), Sas Mode on (Touch, fixed), and
+the session hook's rows. `tools/tiers-seed --catalog ... --answers ... --out tiers.json` builds the list once; it never
+overwrites one.
+
 ## The record and the envelope
 
 A request becomes a record (canonical JSON, `common/approve_canon.py`):

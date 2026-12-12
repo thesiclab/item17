@@ -6,6 +6,9 @@ change only with a migration note.
 
 ## Unreleased
 
+- Approval core, part 2: the tier list (`common/tiers.py`), the decision for one call and one grant
+  (`common/tiers_decide.py`), the laptop policy (`templates/approve/tiers-catalog.json`, `tiers-answers.json`) and
+  `tools/tiers-seed`.
 - Approval core, part 1: `common/approve_canon.py` (canonical JSON) and `common/approve_verify.py` (the verifier of an
   approval record: WebAuthn ES256 and Ed25519 assertions, a desk proof, the recovery phrase, one touch for a batch,
   nonce and counter under one state lock) and `common/approve_desk.py` (a YubiKey's presence-only assertion
