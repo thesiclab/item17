@@ -15,7 +15,7 @@ import sys
 import tempfile
 import tomllib
 
-from cli import credential_status, preflight
+from cli import credential_status, ops, preflight
 from cli.script import Bundle
 from common import config, paths
 from install import client_stamp, native_runtime, render
@@ -126,7 +126,8 @@ def framework_files(repo):
     yield repo / "adapt/telegram_shim.py"
     yield repo / "install/native_runtime.py"
     yield repo / "install/negtest_rules.py"
-    for name in ("tools/item17-native", "cli/native.py", "cli/script.py", "cli/preflight.py", "cli/credential_status.py",
+    for name in ("tools/item17-native", "cli/native.py", "cli/ops.py", "cli/script.py", "cli/preflight.py",
+                 "cli/credential_status.py",
                  "install/client_stamp.py", "install/render.py", "templates/install/trailcam-native.toml"):
         yield repo / name
 
@@ -713,6 +714,20 @@ info 'TEST: empty native pipe restored'
     return b
 
 
+def build_seal(s, name):
+    """Seal one gateway credential for this profile; its undo also drops a credential drop-in left empty."""
+    b = ops.build_seal(s, name, "gateway", negtest=f"{s.fw_lib}/install/native-isolation")
+    b.state_path = native_state(s)
+    b.undo += r'''dropin="$ROOT/etc/systemd/system/$SERVICE.service.d"
+if [[ -f "$dropin/10-credentials.conf" ]] && ! grep -q '^LoadCredentialEncrypted=' "$dropin/10-credentials.conf"; then
+    rm -f -- "$dropin/10-credentials.conf"
+    if [[ -z $(ls -A -- "$dropin") ]]; then rmdir -- "$dropin"; fi
+    root_cmd systemctl daemon-reload
+fi
+'''
+    return b
+
+
 def secure(path, owner, directory=False):
     st = path.lstat()
     if (path.is_symlink() or st.st_uid != owner or st.st_mode & 0o022
@@ -768,7 +783,7 @@ def read_gateway(path, simulate=False):
 def parser():
     ap = argparse.ArgumentParser(description=__doc__)
     subs = ap.add_subparsers(dest="action", required=True)
-    for action in ("install", "uninstall", "enroll-telegram"):
+    for action in ("install", "uninstall", "enroll-telegram", "seal"):
         p = subs.add_parser(action, allow_abbrev=False)
         p.add_argument("--operator", required=True)
         if action != "enroll-telegram":
@@ -776,6 +791,8 @@ def parser():
             p.add_argument("--root", type=Path)
         if action == "install":
             p.add_argument("--gateway", required=True, type=Path)
+        elif action == "seal":
+            p.add_argument("name")
         elif action == "enroll-telegram":
             p.add_argument("--uid", required=True, type=int)
             p.add_argument("--chat", required=True, type=int)
@@ -829,6 +846,9 @@ def main(argv=None, *, repo):
                     b = build_install(s, repo, operator.pw_gid, gateway, ids)
                 elif a.action == "uninstall":
                     b = build_uninstall(s, root)
+                elif a.action == "seal":
+                    owned_profile(root, s)
+                    b = build_seal(s, a.name)
                 else:
                     owned_profile(root, s)
                     if any(a.uid in block for block in delegated_ids()):
@@ -837,6 +857,7 @@ def main(argv=None, *, repo):
                 return run_bundle(b, root, simulate, fd)
             finally:
                 os.close(fd)
-    except (OSError, ValueError, KeyError, config.SiteError, schema.ManifestError, subprocess.SubprocessError) as e:
+    except (OSError, ValueError, KeyError, config.SiteError, schema.ManifestError, subprocess.SubprocessError,
+            ops.OpError) as e:
         print(f"item17-native: {e}", file=sys.stderr)
         return 1

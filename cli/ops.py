@@ -71,12 +71,14 @@ def seal_target(s: "config.Site", name: str, target: str) -> dict:
     raise OpError("--for must be gateway, alert, class:<class> or adapter:<service>")
 
 
-def build_seal(s: "config.Site", name: str, target: str, pcrs: str | None = None) -> Bundle:
+def build_seal(s: "config.Site", name: str, target: str, pcrs: str | None = None,
+               negtest: str | None = None) -> Bundle:
     t = seal_target(s, name, target)
     b = Bundle(f"seal-{name}", f"seal {name} for {target}", s)
     b.undo_what = f"seal {name} for {target} (the previous sealed file comes back, or the new one goes)"
     b.var("PREFIX", s.prefix)
     b.var("FW_LINK", s.fw_lib)
+    b.var("NEGTEST", negtest or f"{s.fw_lib}/install/agw-negtest.sh")
     b.var("NAME", t["cred_name"])
     b.var("CRED", t["path"])
     b.var("SERVICE", t["service"])
@@ -136,7 +138,8 @@ printf '%s' "$VALUE" | systemd-creds encrypt "--with-key=$KEY" "${pcr_args[@]}" 
 unset VALUE
 chmod 0600 "$ROOT$CRED"
 chown root:root "$ROOT$CRED" 2>/dev/null || true
-info "sealed $CRED (key mode $KEY)"
+if [[ "$KEY" == host+tpm2 ]]; then info "sealed to the TPM: $CRED"
+else info "sealed with the host key (trial mode, weaker: a copy of this disk can open it): $CRED"; fi
 if [[ -n "$DROPIN_DIR" ]]; then write_dropin; fi
 if [[ -n "$SERVICE" && -e "$ROOT/etc/systemd/system/$SERVICE.service" ]]; then
 	root_cmd systemctl daemon-reload
@@ -152,7 +155,7 @@ else
 	v "$NAME opens in a throwaway unit (non-empty, not read)" opens
 	if [[ -n "$SERVICE" && -e "/etc/systemd/system/$SERVICE.service" ]]; then
 		v "$SERVICE active" systemctl is-active --quiet "$SERVICE.service"
-		if [[ -n "$DROPIN_DIR" ]]; then v "negative test" "$FW_LINK/install/agw-negtest.sh" post; fi
+		if [[ -n "$DROPIN_DIR" ]]; then v "negative test" "$NEGTEST" post; fi
 	fi
 fi
 """

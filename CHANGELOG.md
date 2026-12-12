@@ -6,6 +6,10 @@ change only with a migration note.
 
 ## Unreleased
 
+- Native profile: `tools/item17-native seal NAME --operator USER` seals one agentgateway credential with
+  `ops.build_seal` (`cli/ops.py` now ships with the profile); its undo also removes a credential drop-in it leaves
+  empty, so uninstall works after the seals are undone. Without a TPM, seals and preflight say "trial mode, weaker:
+  a copy of this disk can open it" (or "sealed keys"); with one, "sealed to the TPM". `docs/trailcam-native.md`.
 - `common/upgrade_verbs.py`: the upgrade gate's verb table (status, apt, compose, Helm, cluster image and binary
   verbs with their undo verbs), built-in deny lists a site can only add to (`extra_deny`), and the gate's RESULT
   line and exit codes. Pure, shared by the upgrade adapter and the host gate. `docs/upgrade.md`.
