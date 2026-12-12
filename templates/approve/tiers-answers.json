@@ -1,0 +1,8 @@
+{
+ "v": 1,
+ "note": "The laptop policy: door rows (GitHub, generic routes, key lending, Sas Mode) and the session hook's rows. Merge and Sas Mode stay Touch for good.",
+ "fixed": ["github-pr-merge", "sas-on"],
+ "add": [],
+ "split": [],
+ "set": []
+}
