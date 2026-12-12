@@ -25,13 +25,16 @@ A request becomes a record (canonical JSON, `common/approve_canon.py`):
 ```
 
 - `kind`: `touch` (one parked action), `window-open`, `tier-change` (loosen one row), `key-add`, `key-remove`.
+- a `touch` subject names every row the call matched (`actions`), the row its grant names (`action`, one of them),
+  the argument hash, the door and the summary.
 - `request`: `q<UTC yyyymmddHHMMSS>-<8 hex>`; the 8 hex name the subject (or, for `key-remove`, the key).
 - `host`: the site's host label; `rp_id` and `origin`: the WebAuthn relying party.
 - A record lives at most 300 seconds and carries a fresh 16-byte nonce.
 
 A key signs `SHA-256("item17-approve/v2\n" + canonical(record))`. One touch may approve several waiting `touch`
 and `window-open` items: it signs `SHA-256("item17-approve-batch/v1\n" + challenge_1 + ... + challenge_n)`, and
-each member is still its own envelope, nonce and commit. A fixed row never joins a batch.
+each member is still its own envelope, nonce and commit. A `touch` that matched a fixed row, or a row not in the
+tier list, never joins a batch.
 
 The envelope the executor receives: `{"v":2,"record","proof"}` (plus `new_key` for `key-add`), where the proof is
 a WebAuthn assertion, a desk assertion with the touch service's co-signature, or the recovery phrase.

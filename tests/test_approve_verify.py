@@ -123,7 +123,7 @@ def master_envelope(record, password="correct horse battery staple") -> bytes:
 
 
 SUBJECTS = {
-    "touch": {"action": "github-write", "args_sha256": "ab" * 32, "door": "github",
+    "touch": {"action": "github-write", "actions": ["github-write"], "args_sha256": "ab" * 32, "door": "github",
               "summary": ["open an issue on example/repo", "title: a test"]},
     "window-open": {"window_s": 28800},
     "tier-change": {"row": "route-write", "from": "window", "to": "free"},
@@ -659,6 +659,15 @@ class TestOrderAndState(KeysMixin, unittest.TestCase):
         self.assertIn("22" * 16, n)
         self.assertEqual(n[rec["nonce"]], rec["not_after"])
 
+    def test_state_never_written_past_the_reader_limit(self):
+        # a file the reader would refuse is never written: the old one stays and commit refuses with nothing spent
+        big = {f"{i:032x}": NOW + 100 for i in range(av.STATE_FILE_MAX // 40)}
+        with self.assertRaises(av.Refused) as cm:
+            self.fx.put_state("used_nonces.json", {"v": 1, "nonces": big})
+        self.assertEqual(cm.exception.reason, "too_big")
+        self.assertFalse(os.path.exists(os.path.join(self.fx.statedir, "used_nonces.json")))
+        self.assertEqual([n for n in os.listdir(self.fx.statedir) if n.startswith(".")], [])
+
 
 # ------------------------------------------------------------------ the kinds
 
@@ -686,6 +695,15 @@ class TestKeyRemove(KeysMixin, unittest.TestCase):
         self.fx.run(envelope(rec, self.es256.assert_record(rec)))              # count 2 accepted first
         self.fx.run(env_rev, "key-remove")                                  # still accepted
         self.assertEqual(self.fx.state.read("counters.json")["credentials"][self.es256.id]["count"], 2)
+
+    def test_removal_keeps_the_signers_counter(self):
+        # the removal's count is observed: an older assertion by the same (still enrolled) key is a clone signal
+        rec_old = self.fx.record()
+        env_old = envelope(rec_old, self.es256.assert_record(rec_old))          # count 1, held back
+        rec_rev = self.rec(self.fx, self.ed)
+        self.fx.run(envelope(rec_rev, self.es256.assert_record(rec_rev)), "key-remove")   # count 2
+        self.assertEqual(self.fx.state.read("counters.json")["credentials"][self.es256.id]["count"], 2)
+        self.fx.refused("clone_signal", env_old)
 
     def test_already_revoked_answers_ok_and_changes_nothing(self):
         self.fx.put_state("revoked.json", {"v": 1, "revoked": [{"credential_id": self.ed.id, "at": NOW - 5,
@@ -736,6 +754,9 @@ class TestGateKinds(KeysMixin, unittest.TestCase):
             ("touch", dict(S["touch"], extra=1)), ("touch", dict(S["touch"], summary=[])),
             ("touch", dict(S["touch"], summary=["x"] * 13)), ("touch", dict(S["touch"], summary=["a\nb"])),
             ("touch", dict(S["touch"], action="Bad Row")), ("touch", dict(S["touch"], args_sha256="x")),
+            ("touch", dict(S["touch"], action="github-read")),           # the grant's row is not one it matched
+            ("touch", dict(S["touch"], actions=[])), ("touch", dict(S["touch"], actions=["a"] * 2)),
+            ("touch", {k: v for k, v in S["touch"].items() if k != "actions"}),
             ("touch", dict(S["touch"], door="Gh")),
             ("window-open", {"window_s": 9 * 3600}), ("window-open", {"window_s": "8h"}),
             ("tier-change", dict(S["tier-change"], to="bogus")),
@@ -855,7 +876,8 @@ class TestApprovers(KeysMixin, unittest.TestCase):
 
 
 def touch_record(fx, n, action="github-write"):
-    return fx.record("touch", subject=dict(SUBJECTS["touch"], action=action, summary=[f"open issue #{n}"]))
+    return fx.record("touch", subject=dict(SUBJECTS["touch"], action=action, actions=[action],
+                                           summary=[f"open issue #{n}"]))
 
 
 class TestBatch(KeysMixin, unittest.TestCase):

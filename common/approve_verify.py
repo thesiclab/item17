@@ -74,6 +74,7 @@ LOCK_WAIT_S = 10.0
 OPENSSL_TIMEOUT_S = 10
 MASTER_MAX = 256               # the typed recovery phrase, characters (24 EFF words of up to 9 letters + spaces = 239)
 SUMMARY_LINES = 12
+ACTIONS_MAX = 8                # the rows one parked call may match (common/tiers_decide.decide)
 SUMMARY_CHARS = 300
 WINDOW_S_RANGE = (600, 12 * 3600)
 
@@ -334,8 +335,13 @@ def check_subject(kind: str, subj, cfg: Config) -> None:
     if not isinstance(subj, dict):
         raise bad
     if kind == "touch":
-        if set(subj) != {"action", "args_sha256", "door", "summary"} or \
-                not isinstance(subj["action"], str) or not ROW_RE.fullmatch(subj["action"]) or \
+        # actions: every row the parked call matched (the executor and the service judge a batch over all of them);
+        # action: the one row the grant names, one of them
+        acts = subj.get("actions")
+        if set(subj) != {"action", "actions", "args_sha256", "door", "summary"} or \
+                not isinstance(acts, list) or not 1 <= len(acts) <= ACTIONS_MAX or \
+                not all(isinstance(a, str) and ROW_RE.fullmatch(a) for a in acts) or len(set(acts)) != len(acts) or \
+                subj["action"] not in acts or \
                 not _hex64(subj["args_sha256"]) or not isinstance(subj["door"], str) or \
                 not DOOR_RE.fullmatch(subj["door"]):
             raise bad
@@ -763,6 +769,8 @@ class State:
             raise Refused("bad_shape", "state written without the lock")
         _check_state(name, doc)
         data = canon.canonical(doc)
+        if len(data) > STATE_FILE_MAX:   # the reader refuses such a file: refuse it here and keep the old one
+            raise Refused("too_big", f"state {name} would pass {STATE_FILE_MAX} bytes")
         dfd = self._dirfd()
         tmp = f".{name}.tmp.{os.getpid()}"
         try:
@@ -1027,6 +1035,10 @@ def commit(v: Verified, state: State, lock: StateLock, now: int) -> Committed:
         lst = list(revoked["revoked"]) + [{"credential_id": rec["target_credential"], "at": now, "by": "page",
                                            "record_nonce": rec["nonce"]}]
         state.write(lock, "revoked.json", {"v": 1, "revoked": lst})
+        if not master and v.sign_count > stored:   # a delayed removal is accepted; its counter is still observed
+            cs = dict(counters["credentials"])
+            cs[cred.id] = {"count": v.sign_count, "last": now}
+            state.write(lock, "counters.json", {"v": 1, "credentials": cs})
     elif not master and not same_batch:
         if batches is not None:   # before the counter: a crash between the two leaves the batch's members usable
             bs = {k: e for k, e in batches["batches"].items() if e["until"] >= now}
