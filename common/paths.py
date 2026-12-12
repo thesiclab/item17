@@ -40,6 +40,10 @@ def table(s: "config.Site | None" = None) -> dict:
         "MANIFEST_DIR": f"{s.etc}/jobs",
         "ETC": s.etc,
         "FW_LIB": s.fw_lib,
+        "APPROVE_ETC": f"{s.etc}/approve",                     # approvers, recovery phrase hash, tier list (root)
+        "APPROVE_STATE": f"/var/lib/{p}-approve",              # exec/ (0700) and gate/ (0755, read by the doors)
+        "APPROVE_SOCKET": f"/run/{p}-approve/approve.sock",    # the approval service's one Unix socket
+        "SAS_APPROVAL_SOCKET": f"/run/{p}-sas-approval/approval.sock",
         "SITE_LIB": s.site_lib,
         "CREDSTORE": "/etc/credstore.encrypted",
         "TOKEN_HEADER": f"x-{p}-token",

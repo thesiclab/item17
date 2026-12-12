@@ -92,3 +92,5 @@ wrangler.jsonc	*	developers.cloudflare.com	Cloudflare documentation links
 .github/workflows/deploy-site.yml	*	developers.cloudflare.com	Cloudflare documentation link
 site/README.md	*	item17.thesiclab.ai	the site's public hostname
 common/approve_verify.py	*	cred.be	the credential's backup-eligible flag (WebAuthn BE), not a domain
+common/approve_enroll.py	*	new.be	the new key's backup-eligible flag (WebAuthn BE), not a domain
+tests/test_approve_enroll.py	*	0a0b0c0d0e0f	the AAGUID made from bytes 0..15 in the registration vector, not a MAC address

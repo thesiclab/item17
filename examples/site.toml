@@ -83,6 +83,15 @@ cacert = ""                      # the rest-server's certificate (pinned), root-
 host = ""                        # restic --host; empty = [operator] host_label
 excludes_owner = ""              # the user whose excludes file is honoured; empty = [operator] user
 
+[approve]                        # the approval service (docs/approve.md)
+rp_id = ""                       # the WebAuthn relying party, a host name (e.g. "approve.example.com"); empty = off
+window_s = 28800                 # one touch opens the window for 8 hours
+grant_life_s = 7200              # a touch's single-use grant waits this long for its door
+request_life_s = 7200            # a parked request waits this long for a touch
+max_pending = 50                 # waiting requests at most
+door_users = []                  # system users whose processes may park actions (the doors)
+signer_users = []                # system users that may deliver a proof (a touch service); root always may
+
 [site_package]                   # optional: your private adapters, rules and plugins (examples/site-package)
 path = ""                        # empty = no site package
 entry_points = {}                # e.g. { adapters = "mysite.adapters", compare_rules = "mysite.compare" }

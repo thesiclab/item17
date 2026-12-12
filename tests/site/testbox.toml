@@ -121,3 +121,7 @@ host = "127.0.0.1:15160"
 tls = false
 path = "/mcp"
 read_tools = ["search", "get_message", "list_folders"]
+
+[approve]
+rp_id = "approve.example.com"
+door_users = ["gate"]

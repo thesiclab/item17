@@ -62,3 +62,17 @@ A desk proof (`common/approve_desk.py`) is a YubiKey plugged into the machine: `
 only, and the touch service signs the assertion with its own Ed25519 key, so the executor accepts a desk key only with
 both signatures. The touch is presence only, so the card shown before the touch is the only description: if it is not
 what you asked for, cancel instead of touching.
+
+## Keys and the recovery phrase
+
+`common/approve_enroll.py` checks a new key's registration answer (WebAuthn `none` attestation, or the raw answer
+of `fido2-cred` for a desk YubiKey), keeps the enrolled key list (`approvers.json`, root 0644) and owns the recovery
+phrase (`master.json`, root 0600: an scrypt hash, never the words). Five wrong tries in an hour lock the phrase for an
+hour. A used phrase is spent: approving with it once (for example removing the last key) means making a new one.
+
+`tools/approve-master-set` makes the phrase: it shows 24 words from the EFF large word list once ("Write these 24
+words down. They let you enrol a new key if you lose yours."), clears the screen, asks four of them back, saves the
+old hash as its undo and installs and tests the new one. Run it as root at the terminal; it refuses without one.
+
+Site values: `[approve]` in `site.toml` (`rp_id`, the window, grant and request lives, the door and signer users);
+files under `/etc/<prefix>/approve/` and `/var/lib/<prefix>-approve/`.

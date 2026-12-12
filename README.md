@@ -128,6 +128,7 @@ or connect to an authorization service. An indicator is not proof that a particu
 | `templates/` | unit, nft, sysusers and tmpfiles templates (`@PREFIX@` and friends) |
 | `adapt/aws_ebs.py`, `docs/aws-ebs.md` | an optional AWS login adapter: grow a cloud data volume and its filesystem through fixed verbs, with an identity the session never holds |
 | `common/upgrade_verbs.py`, `docs/upgrade.md` | the upgrade gate's verb table: the fixed strings an upgrade adapter sends to a host's forced-command gate, their deny lists and the gate's answer (the adapter and the host gate come next) |
+| `common/approve_enroll.py`, `tools/approve-master-set` | enrolment of approval keys and the 24-word recovery phrase |
 | `common/tiers.py`, `common/tiers_decide.py`, `templates/approve/`, `tools/tiers-seed` | the tier list (Free, Window, Touch per action), the pure decision for one call, and the laptop policy the list is seeded from |
 | `common/approve_canon.py`, `common/approve_verify.py`, `common/approve_desk.py`, `docs/approve.md` | the approval core: canonical records and the verifier of a touch (WebAuthn assertion, recovery phrase, one touch for a batch) the root executor runs before it acts |
 | `examples/` | a commented `site.toml` and five example classes |
