@@ -89,6 +89,7 @@ def profile_bundle(action, title, s):
     b.var("SEAL", f"/etc/credstore.encrypted/{s.prefix}-agw/{TG}")
     b.var("CREDS_DROPIN", f"{UNIT_DIR}/{s.prefix}-agw.service.d")
     b.var("JOBS", f"{s.etc}/jobs")
+    b.var("DOORS", f"{s.etc}/doors")
     b.var("RUNTIME", runtime(s))
     b.var("OPERATOR", s.operator)
     b.var("NATIVE_MARK", f"{s.etc}/native-owner")
@@ -126,7 +127,7 @@ def framework_files(repo):
     yield repo / "adapt/telegram_shim.py"
     yield repo / "install/native_runtime.py"
     yield repo / "install/negtest_rules.py"
-    for name in ("tools/item17-native", "cli/native.py", "cli/script.py", "cli/preflight.py", "cli/credential_status.py",
+    for name in ("tools/item17-native", "tools/item17-door", "tools/door.py", "cli/door.py", "cli/native.py", "cli/script.py", "cli/preflight.py", "cli/credential_status.py",
                  "install/client_stamp.py", "install/render.py", "templates/install/trailcam-native.toml"):
         yield repo / name
 
@@ -251,11 +252,13 @@ def build_install(s, repo, gid, gateway, ids=()):
         if rel == "client/item17_client/_stamp.py":
             b.add(f"{s.fw_lib}/{rel}", client_stamp.render(s))
         else:
-            b.add(f"{s.fw_lib}/{rel}", source.read_bytes(), 0o755 if rel == "tools/item17-native" else 0o644)
+            b.add(f"{s.fw_lib}/{rel}", source.read_bytes(), 0o755 if rel in ("tools/item17-native", "tools/item17-door") else 0o644)
     b.add(f"{s.fw_lib}/SITE", f"{s.etc}/site.toml\n")
     b.add(f"{s.etc}/site.toml", site_text(repo, s.operator))
     b.add(f"{s.etc}/native-owner", s.operator + "\n")
-    b.add(f"{s.etc}/agentgateway/config.yaml", native_runtime.gateway_config({}))
+    cfg, record = native_runtime.gateway_config({})
+    b.add(f"{s.etc}/agentgateway/config.yaml", cfg)
+    b.add(f"{s.etc}/agentgateway/config.yaml.sha256", record)
     b.add(f"{s.fw_lib}/agentgateway/agentgateway", gateway, 0o755)
     p = s.prefix
     iso = (ISOLATION_TEST.replace("TABLE_NAME", f"{p}_agw")
@@ -320,7 +323,7 @@ for i in "${!NFILES[@]}"; do
     p=${NFILES[i]}
     install -D -m "${NMODES[i]}" -- "$HERE/payload$p" "$ROOT$p"
 done
-install -d -m 0755 "$ROOT$JOBS" "$ROOT/var/lib/$PREFIX-mint" "$ROOT/var/lib/$PREFIX-mint/pub"
+install -d -m 0755 "$ROOT$JOBS" "$ROOT$DOORS" "$ROOT/var/lib/$PREFIX-mint" "$ROOT/var/lib/$PREFIX-mint/pub"
 install -d -m 0700 "$ROOT/var/lib/$PREFIX-mint/keys" "$(dirname "$ROOT$SEAL")"
 if [[ "$SIMULATE" != 1 ]]; then chown -R "$PREFIX-mint:$PREFIX-mint" "/var/lib/$PREFIX-mint"; fi
 if [[ "$SIMULATE" == 1 ]]; then
@@ -384,9 +387,9 @@ done
 if [[ ${ITEM17_ROLLBACK:-} != 1 ]]; then
     [[ $(cat "$ROOT$NATIVE_MARK") == "$OPERATOR" ]] || die 'native install does not belong to this operator'
     absent "$STATE/enrollment" || die 'finish the outstanding enrollment undo first'
-    for p in "$JOBS" "$(dirname "$SEAL")"; do
+    for p in "$JOBS" "$DOORS" "$(dirname "$SEAL")"; do
         safe_parent "$ROOT$p" || die "unsafe directory: $p"
-        [[ -d "$ROOT$p" && -z $(ls -A -- "$ROOT$p") ]] || die "remove classes and seals first: $p"
+        [[ -d "$ROOT$p" && -z $(ls -A -- "$ROOT$p") ]] || die "remove classes, doors and seals first: $p"
     done
     absent "$ROOT$CREDS_DROPIN" || die 'gateway credential override still present'
     installation=$(sed -n '2p' "$STATE/current")
@@ -594,14 +597,14 @@ ExecStart={PY} -IB {s.fw_lib}/bridge/bridge.py --listen-unix /run/{p}-notifier/b
 '''
 
 
-def build_enroll(s, uid, chat, topic):
+def build_enroll(s, uid, chat, topic, root=""):
     b = profile_bundle("enroll-telegram", "enroll first Trailcam Telegram notifier", s)
     b.undo_prelude = """[[ "$SIMULATE" != 1 ]] || die 'Telegram enrollment undo cannot run in simulation'\n""" + b.undo_prelude
     if not (chat and -10**20 < chat < 10**20 and 0 <= topic < 10**9):
         raise ValueError("expected a nonzero numeric Telegram chat and a nonnegative topic ID below 1000000000")
     spec = notifier(s, uid, chat, topic)
     m = schema.parse(tomllib.loads(spec))
-    cfg = native_runtime.gateway_config({m.job_class: m})
+    cfg, record = native_runtime.gateway_config({m.job_class: m}, root)
     p = s.prefix
     adapter = layout(s)[2]
     job = f"{UNIT_DIR}/{m.unit}"
@@ -616,10 +619,11 @@ def build_enroll(s, uid, chat, topic):
     b.var("SHIM_UNIT", adapter[1])
     b.var("JOB_PATH", job)
     b.array("ADAPTER_PATHS", paths_)
-    b.array("COPY", [cfg_path, manifest, job, *paths_, f"/etc/credstore.encrypted/{p}-agw/{TG}",
+    b.array("COPY", [cfg_path, cfg_path + ".sha256", manifest, job, *paths_, f"/etc/credstore.encrypted/{p}-agw/{TG}",
                      f"{UNIT_DIR}/{p}-agw.service.d/10-native.conf"])
     b.add(manifest, spec)
     b.add(cfg_path, cfg)
+    b.add(cfg_path + ".sha256", record)
     b.add(job, notifier_unit(s, m))
     b.add(f"{s.etc}/staging/test-notifier.service", notifier_unit(s, m, offline=True))
     b.add(f"{s.etc}/staging/credentials.conf", f"[Unit]\nBindsTo={adapter[0]}\nAfter={adapter[0]}\n\n"
@@ -654,7 +658,7 @@ useradd --system --uid "$CLASS_UID" --gid "$CLASS_UID" --no-create-home --shell 
 printf '%s' "$secret" | systemd-creds encrypt --with-key=host --name=telegram-bot-token - "$SEAL"
 unset secret
 chmod 0600 "$SEAL"
-for p in "$MANIFEST" "$AGW_CONFIG"; do install -m 0644 -- "$HERE/payload$p" "$p"; done
+for p in "$MANIFEST" "$AGW_CONFIG" "$AGW_CONFIG.sha256"; do install -m 0644 -- "$HERE/payload$p" "$p"; done
 install -m 0644 -- "$HERE/payload$ETC/staging/test-notifier.service" "$JOB_PATH"
 for p in "${ADAPTER_PATHS[@]}"; do install -m 0644 -- "$LIB_NATIVE/install/$(basename "$p")" "$p"; done
 install -D -m 0644 -- "$HERE/payload$ETC/staging/credentials.conf" "$CREDS_DROPIN/10-native.conf"
@@ -780,7 +784,86 @@ def parser():
             p.add_argument("--uid", required=True, type=int)
             p.add_argument("--chat", required=True, type=int)
             p.add_argument("--topic", type=int, default=0)
+    door = subs.add_parser("door", allow_abbrev=False, help="add, remove or check a door (docs/doors.md)")
+    ds = door.add_subparsers(dest="door", required=True)
+    add = ds.add_parser("add", allow_abbrev=False)
+    add.add_argument("file", help="the door file, or - to read it from stdin (the key is then read from the terminal)")
+    rm = ds.add_parser("remove", allow_abbrev=False)
+    rm.add_argument("name")
+    rm.add_argument("--description", type=Path, help="the door file kept by `door add` (its undo passes it)")
+    ds.add_parser("doctor", allow_abbrev=False)
+    seal = subs.add_parser("seal", allow_abbrev=False, help="seal a key for HOST: a generic door (docs/doors.md)")
+    seal.add_argument("name")
+    seal.add_argument("--for", dest="host", required=True, help="the service's host name (https)")
+    seal.add_argument("--test", required=True, help="a read path that answers 200 with the key, e.g. /user")
+    seal.add_argument("--header", default="Authorization")
+    for p in (door, seal):
+        p.add_argument("--operator", help="ignored: the door belongs to the installed profile's operator")
     return ap
+
+
+def confirm(question):
+    with open("/dev/tty", "r+") as tty:
+        tty.write(f"{question} [y/N] ")
+        tty.flush()
+        return tty.readline().strip() == "y"
+
+
+def door_main(a, stdin=sys.stdin):
+    """door add | remove | doctor, seal: the one way a door is made (cli/door.py). Root, the installed profile."""
+    from cli import door as dm
+    from common import doors
+    if os.geteuid():
+        raise ValueError("doors are changed by root: sudo")
+    s = config.site()
+    with config.using(s):
+        p = dm.Pipeline(dm.Host(s))
+        if a.action == "door" and a.door == "doctor":
+            lines, probs = p.doctor()
+            for line in lines or ["no doors"]:
+                print(line)
+            for line in probs:
+                print(f"PROBLEM: {line}")
+            return 1 if probs else 0
+        if not os.isatty(0) and not Path("/dev/tty").exists():
+            raise ValueError("a terminal is required")
+        fd = os.open("/root", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if a.action == "door" and a.door == "remove":
+                d = doors.load(str(a.description)) if a.description else doors.load_door(a.name)
+                if d.name != a.name:
+                    raise ValueError(f"{a.description} describes door {d.name}, not {a.name}")
+                print(f"Remove door {d.name}: route door-{d.name}, then tier rows {', '.join(d.row_ids())}, "
+                      f"then the sealed key {d.cred}.")
+                if os.environ.get("ITEM17_CONFIRMED") != "1" and not confirm("Go ahead?"):
+                    print("Stopped. Nothing was changed.")
+                    return 0
+                return p.remove(d)
+            from_stdin = a.action == "door" and a.file == "-"
+            if a.action == "seal":
+                d = doors.generic(a.name, a.host, a.test, a.header)
+            elif from_stdin:
+                d = doors.loads(stdin.buffer.read(doors.FILE_MAX + 1), "stdin")
+            else:
+                d = doors.load(a.file)
+            try:
+                p.check_add(d)
+            except dm.StepFailed as e:
+                raise ValueError(str(e)) from None
+            for line in p.plan(d):
+                print(line)
+            if not confirm("Go ahead?"):
+                print("Stopped. Nothing was changed.")
+                return 0
+            if from_stdin or stdin.isatty():
+                import getpass
+                value = getpass.getpass(f"key for {d.name} (not shown): ").strip().encode()
+            else:
+                value = dm.read_value(stdin)
+            return p.add(d, value)
+        finally:
+            os.close(fd)
 
 
 def run_bundle(bundle, root, simulate, lock_fd):
@@ -795,6 +878,12 @@ def run_bundle(bundle, root, simulate, lock_fd):
 def main(argv=None, *, repo):
     ap = parser()
     a = ap.parse_args(argv)
+    if a.action in ("door", "seal"):
+        try:
+            return door_main(a)
+        except (OSError, ValueError, KeyError, config.SiteError) as e:
+            print(f"item17-native: {e}", file=sys.stderr)
+            return 1
     simulate = getattr(a, "simulate", False)
     supplied_root = getattr(a, "root", None)
     if simulate != (supplied_root is not None):
@@ -833,7 +922,7 @@ def main(argv=None, *, repo):
                     owned_profile(root, s)
                     if any(a.uid in block for block in delegated_ids()):
                         raise ValueError("notifier UID or GID is delegated to another user")
-                    b = build_enroll(s, a.uid, a.chat, a.topic)
+                    b = build_enroll(s, a.uid, a.chat, a.topic, str(root) if simulate else "")
                 return run_bundle(b, root, simulate, fd)
             finally:
                 os.close(fd)

@@ -1,0 +1,21 @@
+{
+  "v": 1,
+  "door": "github",
+  "service": "GitHub REST and GraphQL API",
+  "upstream": "https://api.github.com",
+  "auth": {"header": "Authorization", "prefix": "Bearer "},
+  "rows": [
+    {"id": "github-read", "methods": ["GET", "HEAD"], "tier": "free",
+     "action": "Read GitHub",
+     "what": "Reads repositories, issues, pull requests and checks the key can see."},
+    {"id": "github-write", "methods": ["POST", "PUT", "PATCH", "DELETE"], "tier": "touch",
+     "action": "Write to GitHub (issue, pull request, comment, push)",
+     "what": "Opens or edits issues and pull requests, comments, and changes repository content."},
+    {"id": "github-merge", "methods": ["PUT", "POST"], "paths": ["/repos/*/pulls/*/merge", "/graphql"], "tier": "touch",
+     "action": "Merge a pull request on GitHub",
+     "what": "Merges a pull request (REST merge, or a GraphQL call, which can merge)."}
+  ],
+  "test": {"method": "GET", "path": "/rate_limit", "expect": 200},
+  "limits": ["git push and clone over ssh need the git listener (the GitHub door, G3)"],
+  "probe": {"path": "/user", "account": "login", "access": "read and write, as the key's scopes allow"}
+}

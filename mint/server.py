@@ -16,8 +16,10 @@ Rule, all must hold:
 Socket 2, /run/i17-mint/refresh.sock: one JSON line in, one out.
   {"op": "refresh", "token": T}                                 -> {"token": T2}
   {"op": "narrow", "token": T, "scope": [...], "tctx": {...}, "ttl": N} -> {"token": T3}
-Accepted only for a valid token whose uid equals the caller's SO_PEERCRED uid, and whose unit still belongs to the
-same installed class with the same uid. A refresh carries the grant of the class as installed NOW (scope and tctx
+  {"op": "issue"}                                               -> {"token": T}
+The issue op is the operator's door pass (common/doors.py): only the site operator's uid gets one, scoped to the doors
+installed now, five minutes, never refreshed. The rest are accepted only for a valid token whose uid equals the
+caller's SO_PEERCRED uid, and whose unit still belongs to the same installed class with the same uid. A refresh carries the grant of the class as installed NOW (scope and tctx
 from the manifest), never the old token's copy; a narrowed token refreshes only while it still fits that grant.
 Tokens signed by the previous key (the JWKS holds the newest two) still refresh after a key rotation.
 """
@@ -45,6 +47,7 @@ from common import paths  # noqa: E402
 from manifest.schema import ManifestError, ManifestIndex, resolve_private  # noqa: E402
 
 CREDENTIAL_ID = "run-token"
+SESSION_TTL = 300      # a door pass: the session asks for a fresh one per call, it is never refreshed
 
 
 class Refused(Exception):
@@ -183,8 +186,28 @@ class Mint:
 
     # ------------------------------------------------------------ refresh / narrow socket
 
+    def issue_session(self, caller_uid: int, req: dict) -> dict:
+        """{"op": "issue"} from the operator's own uid: a short pass for the operator's session, scoped to the doors
+        installed now (common/doors.py). Nobody else gets one; a door's route admits only this identity."""
+        from common import config, doors
+        if set(req) != {"op"}:
+            raise Refused("bad issue request")
+        operator = config.site().operator
+        if self.uid_of(operator) != caller_uid:
+            raise Refused(f"uid {caller_uid} is not the operator {operator}: no door pass")
+        names = doors.door_names()
+        if not names:
+            raise Refused("no door is installed")
+        claims = tokens.build_claims(tokens.MintRequest(
+            job_class=doors.session_class(operator), unit=doors.SESSION_UNIT, uid=caller_uid, scope=names, tctx={},
+            ttl=SESSION_TTL, max_lifetime=SESSION_TTL), now=int(self.clock()))
+        self.log.event("issue", cls=claims["sub"], uid=caller_uid, txn=claims["txn"])
+        return {"token": self.signer.sign(claims), "exp": claims["exp"]}
+
     def handle_request(self, caller_uid: int, req: dict) -> dict:
         op = req.get("op")
+        if op == "issue":
+            return self.issue_session(caller_uid, req)
         tok = req.get("token")
         if op not in ("refresh", "narrow") or not isinstance(tok, str):
             raise Refused("bad request")

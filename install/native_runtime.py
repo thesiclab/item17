@@ -1,5 +1,6 @@
 """Runtime pieces for the empty Trailcam profile. No site packages or dynamic upstreams."""
 import argparse
+import hashlib
 import http.client
 import json
 import os
@@ -12,7 +13,7 @@ import time
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from agentgateway import gen
-from common import paths, tokens
+from common import doors, paths, tokens
 from gate import server, verbs
 from manifest import schema
 
@@ -29,6 +30,8 @@ def grant_rows(manifests):
 
 def policy(rows):
     def authorize(req, uid, route, claims):
+        if route in doors.door_names() and tokens.job_class(claims) == doors.session_class():
+            return      # the operator's door pass: the mint gave it to the operator's uid only (Gate checked the uid)
         m = rows.get(tokens.job_class(claims))
         if (m is None or m.uid != uid or claims.get("req_wl") not in m.units
                 or route not in m.scope or (route == "telegram" and req.target != req.path)
@@ -39,8 +42,10 @@ def policy(rows):
     return authorize
 
 
-def gateway_config(manifests):
-    return gen.render(gen.generate(grant_rows(manifests)))
+def gateway_config(manifests, root=""):
+    """The config with the installed doors (common/doors.py) kept, and its record."""
+    text = gen.render(gen.generate(grant_rows(manifests), doors=doors.load_all(root)[0]))
+    return text, hashlib.sha256(text.encode()).hexdigest() + "\n"
 
 
 def gate_main():
