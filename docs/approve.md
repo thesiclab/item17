@@ -132,3 +132,14 @@ Run it with `[approve] rp_id` set; the installer creates `/etc/<prefix>/approve/
 `tools/approve-enroll --desk LABEL` enrols a YubiKey plugged into the machine: one touch creates the key, a second
 proves it before it is written to the enrolled list, and the TEST asks the service which keys it sees. `--list`, `--remove LABEL` and `--remove-all` (the last
 key goes only with the recovery phrase) complete it.
+
+## The session hook
+
+`hooks/session_gate.py` is the guard every tool call of the agent's session passes through (Trailcam's Item 17
+extension runs it as its `guard`; a Claude Code site can run it as a managed `PreToolUse` hook). It is a tripwire, not
+a door: it never parks. For the operator's account (`[operator] user`, enrolled by uid in the root-owned
+`/etc/<prefix>/approve/session-gate.json`) it maps a call to the tier list's session rows (editing the harness's own
+settings or hooks, a headless agent run, adding MCP servers, messages to another session, scheduled cloud agents, a
+remote sub-agent, an unknown connector tool) and denies one that needs the window or a touch, with the way forward
+in the reason. Other users pass untouched. In Sas Mode it also refuses delegated agent work and background root
+commands. It reads the site config the framework's `SITE` file names, never the environment, and stays under 200 ms.

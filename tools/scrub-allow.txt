@@ -95,3 +95,4 @@ common/approve_verify.py	*	cred.be	the credential's backup-eligible flag (WebAut
 common/approve_enroll.py	*	new.be	the new key's backup-eligible flag (WebAuthn BE), not a domain
 tests/test_approve_enroll.py	*	0a0b0c0d0e0f	the AAGUID made from bytes 0..15 in the registration vector, not a MAC address
 adapt/approve_gate.py	*	cred.be	the credential's backup-eligible flag (WebAuthn BE), not a domain
+tests/test_session_gate.py	*	settings.local	the harness's settings.local.json file name, not a domain

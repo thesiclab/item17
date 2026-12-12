@@ -6,6 +6,9 @@ change only with a migration note.
 
 ## Unreleased
 
+- Approval core, part 6: the session hook (`hooks/session_gate.py`), the guard each of the agent's tool calls passes
+  through. It maps a call to the tier list's session rows and denies what needs the window or a touch, with the way
+  forward in the reason; site names come from the config the framework's `SITE` file names.
 - Approval core, part 5: the approval service (`adapt/approve_gate.py`) on one root-owned Unix socket, no network
   port. Doors park, check, spend and cancel through `common/door.py`; the operator lists cards, requests the window or
   a looser tier, tightens a tier, locks up and cancels; root and signer users begin and finish with a proof, one touch
