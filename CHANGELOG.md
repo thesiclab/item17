@@ -21,7 +21,6 @@ change only with a migration note.
   config (`config.yaml.sha256`), and keeps the last good config. The mint gives the operator's uid a five-minute door
   pass (`{"op": "issue"}`); the gate decides each door request from its tier rows and the window. The session calls
   a door with `tools/item17-door NAME METHOD /PATH`. New `[approve] tiers` site key (the tier list's path).
-
 - Approval core, part 5: the approval service (`adapt/approve_gate.py`) on one root-owned Unix socket, no network
   port. Doors park, check, spend and cancel through `common/door.py`; the operator lists cards, requests the window or
   a looser tier, tightens a tier, locks up and cancels; root and signer users begin and finish with a proof, one touch

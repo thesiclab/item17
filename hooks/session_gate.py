@@ -15,7 +15,7 @@ Order of things:
 3. a Sas Mode session refuses only what would outlive the hour: scheduled tasks and background root commands. Sas
    Mode only adds, so agents start as they do with it off. All other calls use the same fixed row mapping
    below; everything else is not this hook's business.
-4. tiers_decide.decide over /etc/<prefix>/approve/tiers.json, with the window from
+4. tiers_decide.decide over the tier list ([approve] tiers), with the window from
    /var/lib/<prefix>-approve/gate/window.json closed by lockup.json beside it (at >= opened, or the marker
    unreadable). The tier list unreadable: every row counts as Touch. run -> no output; park -> a PreToolUse deny
    decision whose reason shows the way.
@@ -547,7 +547,7 @@ def _configure() -> None:
         raise ValueError("no SITE file")
     s = config.load(pointer)
     p, etc = s.prefix, s.etc
-    TIERS_FILE, UID_FILE = f"{etc}/approve/tiers.json", f"{etc}/approve/session-gate.json"
+    TIERS_FILE, UID_FILE = s.v("approve", "tiers"), f"{etc}/approve/session-gate.json"
     WINDOW_FILE, LOCKUP_FILE = f"/var/lib/{p}-approve/gate/window.json", f"/var/lib/{p}-approve/gate/lockup.json"
     LOG_TAG, OPERATOR = f"{p}-session-gate", s.operator
     SAS_ROOT_COMMAND, SAS_ROOT_SOCKET = f"{p}-sas-root", f"/run/{p}-sas-elevate/command.sock"
