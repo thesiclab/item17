@@ -114,7 +114,11 @@ def parse(b: bytes) -> dict:
 
 
 def dumps(doc: dict) -> bytes:
-    return canon.canonical(check(doc))
+    """The bytes every writer stores; never more than a reader accepts (FILE_MAX)."""
+    data = canon.canonical(check(doc))
+    if len(data) > FILE_MAX:
+        raise TierError("bad_shape", f"tiers.json would pass {FILE_MAX} bytes")
+    return data
 
 
 def read(path: str, owner_uid: int = 0) -> dict:

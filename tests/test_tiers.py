@@ -78,6 +78,19 @@ class TestLaptopPolicy(unittest.TestCase):
             p = subprocess.run([sys.executable, SEED, "--check", out], capture_output=True, text=True, check=True)
             self.assertTrue(p.stdout.startswith("ok 16 rows"))
 
+    def test_seed_never_writes_a_list_the_readers_refuse(self):
+        # every row valid on its own, the whole file over FILE_MAX: tiers-seed refuses and writes nothing
+        _d, cat, _a = seeded()
+        big = cat + [dict(cat[0], id=f"bulk-{i:04d}", what="x" * tiers.TEXT_MAX) for i in range(1900)]
+        with tempfile.TemporaryDirectory() as d:
+            catp, out = os.path.join(d, "cat.json"), os.path.join(d, "tiers.json")
+            with open(catp, "w") as f:
+                json.dump(big, f)
+            p = subprocess.run([sys.executable, SEED, "--catalog", catp, "--answers", ANSWERS, "--out", out],
+                               capture_output=True, text=True)
+            self.assertNotEqual(p.returncode, 0)
+            self.assertFalse(os.path.exists(out))
+
 
 class TestChange(unittest.TestCase):
     def setUp(self):
