@@ -165,6 +165,9 @@ class Gate:
             raise verbs.Reject(403, f"caller uid {uid} does not own this token (uid {claims['uid']})")
         if route not in tokens.scopes(claims):
             raise verbs.Reject(403, f"route {route} not in scope")
+        from common import doors
+        if route in doors.door_names() and tokens.job_class(claims) != doors.session_class():
+            raise verbs.Reject(403, f"door {route}: only the operator's session pass opens a door")
         if self.policy is not None:
             self.policy(req, uid, route, claims)
         up = verbs.build(req, route, claims.get("tctx", {}), self.resolver)

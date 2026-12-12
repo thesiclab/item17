@@ -34,6 +34,13 @@ The fresh credential reader returns no claim. If the site later supplies a read-
 
 The class's installed manifest is the grant row. The mint issues a five-minute pass to the systemd executor for that class; the in-unit Unix bridge attaches it to the request. The gate verifies the signature, issuer, audience, expiry, kernel UID, unit, operation, and exact signed destination against the row. The request body cannot override the destination or add a document, reaction, or reply. Agentgateway matches only the scoped `sendMessage` route and loads the sealed token; the socket-activated Telegram shim converts the injected credential header into the Bot API URL. The class has no IP sockets or direct Telegram egress. It does not receive the bot token.
 
+## Doors
+
+Doors let the operator's session use an HTTP service without holding its key. Add, remove and check them with
+`tools/item17-native door add|remove|doctor` and `seal NAME --for HOST --test PATH`, as root from the installed tool
+(`/usr/local/lib/trailcam-fw`); see [doors.md](doors.md). A door needs the tier list, so install the approval service
+first.
+
 ## Remove
 
 Run the exact `undo-native-enroll-telegram-…sh` path printed by enrollment, as root from a terminal, and confirm the plan. It withdraws the grant, stops its units, removes the seal and account, and checks that the empty pipe answers. Revoke the bot token with Telegram if it is no longer needed. Then use `trailcam item17 uninstall` as the original user, or from the verified checkout as root:
@@ -42,7 +49,7 @@ Run the exact `undo-native-enroll-telegram-…sh` path printed by enrollment, as
 tools/item17-native uninstall --operator operator
 ```
 
-Uninstall refuses if a class or seal remains. It keeps a root-only undo snapshot of the empty pipe including its mint key; retain it for rollback, or dispose of it using your retention policy once rollback is no longer needed. Use the printed uninstall undo path for restoration. Do not run historical undo scripts against a new installation.
+Uninstall refuses if a class, door or seal remains: `door remove` each door first. It keeps a root-only undo snapshot of the empty pipe including its mint key; retain it for rollback, or dispose of it using your retention policy once rollback is no longer needed. Use the printed uninstall undo path for restoration. Do not run historical undo scripts against a new installation.
 
 ## Release
 

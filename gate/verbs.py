@@ -1,7 +1,8 @@
 """Fixed verbs per route. No passthrough: every upstream request is BUILT here from the
 job's small JSON input plus the token's tctx. Client headers are never copied, except the anthropic
 route's Authorization and anthropic-beta, which pass through unchanged by design (the gateway
-never adds or swaps a credential).
+never adds or swaps a credential), and a door's Content-Type and Accept (common/doors.py): a door passes the
+operator session's request through once its tier rows allow it.
 """
 
 from __future__ import annotations
@@ -10,6 +11,7 @@ import base64
 import json
 import re
 import secrets
+import time
 import urllib.parse
 from dataclasses import dataclass, field
 from typing import Callable
@@ -500,6 +502,9 @@ def route_prefixes() -> dict[str, str]:
             out[p] = r
     for r in registry.route_adapters():
         out[f"/{r}/"] = r
+    from common import doors
+    for d in doors.door_names():
+        out.setdefault(f"/{d}/", d)
     return out
 
 
@@ -516,7 +521,55 @@ def route_for(path: str) -> str | None:
     return None
 
 
+DOOR_BODY_MAX = 1 << 20
+DOOR_RESPONSE_MAX = 16 << 20
+DOOR_HEADERS = ("content-type", "accept")
+DOOR_STATE_OWNER = 0          # the owner of the tier list and the window file (root; a test sets its own)
+
+
+def door(req: Request, route: str, now: int | None = None) -> Upstream:
+    """A door's request (common/doors.py): the rows it takes decide (common/tiers_decide.py) against the tier list and
+    the window; a run passes the method, path, query, body and Content-Type/Accept to agentgateway's /<door>/ route,
+    which adds the sealed key."""
+    from common import doors, paths, tiers, tiers_decide
+    try:
+        d = doors.load_door(route)
+    except (OSError, doors.DoorError):
+        raise Reject(404, f"{route}: no such door") from None
+    if req.method not in doors.METHODS:
+        raise Reject(405, f"{route}: {req.method} is not a door method")
+    if len(req.body) > DOOR_BODY_MAX:
+        raise Reject(413, "body over the door's cap")
+    inner = req.path[len(route) + 1:] or "/"
+    rows = d.rows_for(req.method, inner)
+    now = int(time.time()) if now is None else now
+    try:
+        doc = tiers.read(paths.TIERS, DOOR_STATE_OWNER)
+    except tiers.TierError as e:
+        raise Reject(503, f"{route}: the tier list is unreadable ({e.reason}); `door doctor` says why") from None
+    window = None
+    if any((r := tiers.row(doc, i)) is not None and r["tier"] == "window" for i in rows):
+        try:
+            from adapt.approve_gate import read_window
+        except ImportError:     # no approval service installed: no window can be open
+            read_window = None
+        if read_window is not None:
+            gate_dir = paths.APPROVE_STATE + "/gate"
+            window = read_window(gate_dir + "/window.json", gate_dir + "/lockup.json", DOOR_STATE_OWNER, now)
+    dec = tiers_decide.decide(rows, doc, window, now)
+    if dec.verdict != "run":
+        need = "an open window" if dec.reason == "window_closed" else "a touch"
+        raise Reject(403, f"{route}: {req.method} {inner} takes row {', '.join(rows)} ({dec.tier}): it needs {need}; "
+                          "the gate does not park door requests, so it is refused")
+    headers = [(h, v) for h in DOOR_HEADERS if (v := req.header(h)) is not None]
+    return Upstream(route=route, method=req.method, path=req.target, headers=headers, body=req.body,
+                    response_cap=DOOR_RESPONSE_MAX)
+
+
 def build(req: Request, route: str, tctx: dict, resolver=system_resolver) -> Upstream:
+    from common import doors
+    if route in doors.door_names():
+        return door(req, route)
     if route not in tctx:
         raise Reject(403, f"{route}: no parameters in the token")
     if route == "fetch":

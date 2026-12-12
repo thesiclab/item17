@@ -12,6 +12,16 @@ change only with a migration note.
 - Approval core, part 6: the session hook (`hooks/session_gate.py`), the guard each of the agent's tool calls passes
   through. It maps a call to the tier list's session rows and denies what needs the window or a touch, with the way
   forward in the reason; site names come from the config the framework's `SITE` file names.
+- Doors (`docs/doors.md`): one door file per door (service, upstream, auth header, tier rows, TEST call, probe for
+  the access map). `tools/item17-native door add` runs mint (seal the key) -> gate (add the tier rows) ->
+  agentgateway (generate and load the route, TEST as the operator, `nobody` refused), undo written first, stops at
+  the first failure and takes back what it did; `door remove` runs it in reverse; `door doctor` reports any door
+  missing a step; `seal NAME --for HOST --test PATH` is a generic door through the same pipeline. `agentgateway/gen.py
+  --doors` writes a door route only with its sealed key and tier rows, refuses a key with no route and a hand-edited
+  config (`config.yaml.sha256`), and keeps the last good config. The mint gives the operator's uid a five-minute door
+  pass (`{"op": "issue"}`); the gate decides each door request from its tier rows and the window. The session calls
+  a door with `tools/item17-door NAME METHOD /PATH`. New `[approve] tiers` site key (the tier list's path).
+
 - Approval core, part 5: the approval service (`adapt/approve_gate.py`) on one root-owned Unix socket, no network
   port. Doors park, check, spend and cancel through `common/door.py`; the operator lists cards, requests the window or
   a looser tier, tightens a tier, locks up and cancels; root and signer users begin and finish with a proof, one touch

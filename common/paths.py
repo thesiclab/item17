@@ -15,6 +15,8 @@ _ENV_OVERRIDES = {
     "MINT_SOCKET": "MINT_SOCKET", "REFRESH_SOCKET": "REFRESH_SOCKET", "JWKS_PATH": "JWKS",
     "GATE_SOCKET": "GATE_SOCKET", "AGW_PORT": "AGW_PORT",
     "ALERT_SOCKET": "ALERT_SOCKET", "MANIFEST_DIR": "MANIFEST_DIR",
+    "DOORS_DIR": "DOORS_DIR", "TIERS": "TIERS", "AGW_CONFIG": "AGW_CONFIG", "CREDSTORE": "CREDSTORE",
+    "APPROVE_STATE": "APPROVE_STATE",
 }
 
 
@@ -41,6 +43,9 @@ def table(s: "config.Site | None" = None) -> dict:
         "ETC": s.etc,
         "FW_LIB": s.fw_lib,
         "APPROVE_ETC": f"{s.etc}/approve",                     # approvers, recovery phrase hash, tier list (root)
+        "TIERS": s.v("approve", "tiers"),                      # the tier list (common/tiers.py)
+        "DOORS_DIR": f"{s.etc}/doors",                         # one description per door (common/doors.py)
+        "AGW_CONFIG": f"{s.etc}/agentgateway/config.yaml",     # the generated agentgateway config
         "APPROVE_STATE": f"/var/lib/{p}-approve",              # exec/ (0700) and gate/ (0755, read by the doors)
         "APPROVE_SOCKET": f"/run/{p}-approve/approve.sock",    # the approval service's one Unix socket
         "SAS_APPROVAL_SOCKET": f"/run/{p}-sas-approval/approval.sock",

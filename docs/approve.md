@@ -75,7 +75,8 @@ and refuses it for every other kind. A used phrase is spent: enrolling with it o
 words down. They let you enrol a new key if you lose yours."), clears the screen, asks four of them back, saves the
 old hash as its undo and installs and tests the new one. Run it as root at the terminal; it refuses without one.
 
-Site values: `[approve]` in `site.toml` (`rp_id`, the window, grant and request lives, the door and signer users);
+Site values: `[approve]` in `site.toml` (`rp_id`, the window, grant and request lives, the door and signer users,
+`tiers`: the tier list's path, default `/etc/<prefix>/approve/tiers.json`);
 files under `/etc/<prefix>/approve/` and `/var/lib/<prefix>-approve/`.
 
 ## The executor

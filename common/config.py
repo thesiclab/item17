@@ -139,6 +139,7 @@ SCHEMA: dict[str, dict[str, tuple[str, Any]]] = {
     },
     "approve": {                                # the approval service (docs/approve.md)
         "rp_id": ("str", ""),                   # WebAuthn relying party (host name); empty: no service
+        "tiers": ("path", "/etc/<prefix>/approve/tiers.json"),  # the tier list every door and the gate read
         "window_s": ("int", 28800),             # how long one touch opens the window
         "grant_life_s": ("int", 7200),          # how long a touch's single-use grant waits for its door
         "request_life_s": ("int", 7200),        # how long a parked request waits for a touch

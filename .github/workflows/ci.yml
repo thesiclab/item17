@@ -3,7 +3,7 @@
 # - python -m unittest with two hash-pinned dependencies (requirements-ci.txt), not pytest and an editable install;
 #   the simulated installer stages run their Python steps under the matrix interpreter (SIM_PY) and take the
 #   host's systemd, kernel and cgroup answers from the test (SIM_*), so each leg tests its own Python, not the runner's;
-# - a live-test job that fetches the pinned agentgateway binary (sha256 checked) and runs its tests;
+# - a live-test job that fetches the pinned agentgateway binary (sha256 checked) and runs its tests (and the doors' end to end);
 # - a scrub job: tools/scrub-check with the public shape rules (no private list in CI);
 # - an informational job on the newest Python with current, unpinned libraries (it does not block).
 # Actions are pinned to full-length commit SHAs. Read-only token; no repository secrets.
@@ -59,7 +59,7 @@ jobs:
       - name: Fetch agentgateway (pinned sha256)
         run: tools/fetch-agentgateway.sh
       - name: Test
-        run: python -m unittest -v tests.test_agentgateway_live
+        run: python -m unittest -v tests.test_agentgateway_live tests.test_doors
 
   scrub:
     name: Scrub check

@@ -1,0 +1,22 @@
+{
+  "v": 1,
+  "door": "open-webui",
+  "service": "Open WebUI admin API, as its admin account",
+  "upstream": "http://127.0.0.1:3000",
+  "auth": {"header": "Authorization", "prefix": "Bearer "},
+  "rows": [
+    {"id": "open-webui-read", "methods": ["GET", "HEAD"], "tier": "free",
+     "action": "Read Open WebUI (admin API)",
+     "what": "Reads models, users, settings and chats as the admin account."},
+    {"id": "open-webui-secret-read", "methods": ["GET", "HEAD"],
+     "paths": ["*api_key*", "*apikey*", "*config*", "*secret*", "*token*", "*/keys*"], "tier": "window",
+     "action": "Read Open WebUI keys or settings",
+     "what": "A read that can answer with a key or secret config (an API key, connection keys, a config export)."},
+    {"id": "open-webui-write", "methods": ["POST", "PUT", "PATCH", "DELETE"], "tier": "window",
+     "action": "Change Open WebUI (admin API)",
+     "what": "Creates, edits or deletes Open WebUI models, users, settings or chats as the admin account."}
+  ],
+  "test": {"method": "GET", "path": "/api/models", "expect": 200},
+  "limits": ["reads that can return a key or secret config need the window too"],
+  "probe": {"path": "/api/v1/users/all", "access": "admin"}
+}

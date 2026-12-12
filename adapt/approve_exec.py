@@ -46,7 +46,7 @@ class Paths:
     def site(cls, root: str = "") -> "Paths":
         """The site's paths (common/paths.py), under `root` (a test or simulation prefix)."""
         etc, var = root + paths.APPROVE_ETC, root + paths.APPROVE_STATE
-        return cls(state=f"{var}/exec", gate_dir=f"{var}/gate", tiers=f"{etc}/tiers.json",
+        return cls(state=f"{var}/exec", gate_dir=f"{var}/gate", tiers=root + paths.TIERS,
                    approvers=f"{etc}/approvers.json", master=f"{etc}/master.json",
                    master_attempts=f"{var}/exec/master_attempts.json", desk_pub=f"{etc}/desk.pub")
 

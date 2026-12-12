@@ -227,6 +227,19 @@ def add_rows(doc: dict, rows: list, *, now: int) -> dict:
     return check(out)
 
 
+def remove_rows(doc: dict, ids: list) -> dict:
+    """A new doc without the rows `ids` (a door's own rows, when the door is removed). An id that is not there is
+    skipped; a fixed row is never removed (`fixed_row`)."""
+    check(doc)
+    drop = set(ids)
+    for r in doc["rows"]:
+        if r["id"] in drop and r["fixed"]:
+            raise TierError("fixed_row", f"{r['id']!r} is part of the approval system")
+    out = canon.parse(canon.canonical(doc))
+    out["rows"] = [r for r in out["rows"] if r["id"] not in drop]
+    return check(out)
+
+
 # ------------------------------------------------------------------ the seed (the catalog and the answers file)
 
 
