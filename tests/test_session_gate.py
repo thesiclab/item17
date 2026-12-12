@@ -113,6 +113,15 @@ class TestSasDispatch(HookCase):
             for command in ("echo tbx-sas-root &", "sleep 1 &"):
                 self.assertEqual(self.run_hook(event("Bash", command=command)), (0, ""))
 
+    def test_a_supervised_service_launch_is_background(self):
+        # Trailcam's Bash starts a long-lived service when `name` is set: no `&`, no run_in_background
+        with mock.patch.object(sg, "_is_sas_session", return_value=True):
+            _, out = self.run_hook(event("Bash", command="tbx-sas-root -- 'id -u'", name="svc"))
+            self.assertIn("run root commands in the foreground", self.reason_of(out))
+            for name in ("", "  "):
+                self.assertEqual(self.run_hook(event("Bash", command="tbx-sas-root -- 'id -u'", name=name)), (0, ""))
+            self.assertEqual(self.run_hook(event("Bash", command="sleep 100", name="svc")), (0, ""))
+
     def test_sas_session_still_applies_ordinary_rows(self):
         with mock.patch.object(sg, "_is_sas_session", return_value=True):
             _, out = self.run_hook(event("SendMessage", to="other-session"))
@@ -269,6 +278,41 @@ class TestSettingsWrites(HookCase):
                 self.assertEqual(self.run_hook(event(tool, **ti)), (0, ""))
 
 
+class TestProtectedPaths(HookCase):
+    """The same settings file gets the same decision however it is spelled: relative to the tool's cwd, through a
+    symlink, or with $HOME pointing elsewhere."""
+
+    def setUp(self):
+        super().setUp()
+        self.home = os.path.join(self.tmp, "home")
+        os.makedirs(os.path.join(self.home, ".claude", "hooks"))
+        self.enterContext(mock.patch.object(sg, "_home", return_value=self.home))
+        self.enterContext(mock.patch.dict(os.environ, {"HOME": os.path.join(self.tmp, "elsewhere")}))
+
+    def denied(self, tool, cwd=None, **ti):
+        ev = dict(event(tool, **ti), cwd=cwd or self.tmp)
+        return self.reason_of(self.run_hook(ev)[1]) == TOUCH_TEXT.format(row="edit-settings-hooks")
+
+    def test_relative_symlinked_and_home_independent(self):
+        claude = os.path.join(self.home, ".claude")
+        link = os.path.join(self.tmp, "innocent.json")
+        os.symlink(os.path.join(claude, "settings.json"), link)
+        hooks_link = os.path.join(self.tmp, "h")
+        os.symlink(os.path.join(claude, "hooks"), hooks_link)
+        self.assertTrue(self.denied("Edit", cwd=claude, file_path="settings.json"))
+        self.assertTrue(self.denied("Write", cwd=self.home, file_path=".claude.json"))
+        self.assertTrue(self.denied("Write", cwd=self.home, path="./.claude/settings.local.json"))
+        self.assertTrue(self.denied("Edit", file_path=link))
+        self.assertTrue(self.denied("Write", file_path=os.path.join(hooks_link, "x.sh")))
+        self.assertTrue(self.denied("Edit", file_path="~/.claude/settings.json"))     # ~ is the account's home
+        self.assertTrue(self.denied("Bash", cwd=claude, command="echo x > settings.json"))
+        self.assertTrue(self.denied("Bash", command=f"cp a {link}"))
+        for ti in ({"file_path": os.path.join(self.tmp, "elsewhere", ".claude.json")},
+                   {"file_path": "settings.json"}):
+            with self.subTest(ti=ti):
+                self.assertEqual(self.run_hook(dict(event("Edit", **ti), cwd=self.tmp)), (0, ""))
+
+
 class TestReasonsAndInput(HookCase):
     def test_journal_line_holds_no_arguments(self):
         self.run_hook(event("Bash", command="claude -p 'secret words here'"))
@@ -285,6 +329,14 @@ class TestReasonsAndInput(HookCase):
         rc, out = self.run_hook(json.dumps(over).encode())
         self.assertEqual(rc, 0)
         self.assertIn("session-gate-input", self.reason_of(out))
+
+    def test_a_trailcam_message_write_is_a_cross_session_send(self):
+        # the payload Trailcam's Item 17 extension sends for a Write to agent://<id>: no file_path
+        ev = {"cwd": self.tmp, "session_id": "s", "hook_event_name": "PreToolUse", "tool_name": "Write",
+              "tool_input": {"path": "agent://Main", "content": "hello"}, "tool_use_id": "t1"}
+        self.assertIn("cross-session-send needs the approval window", self.reason_of(self.run_hook(ev)[1]))
+        self.window_open()
+        self.assertEqual(self.run_hook(ev), (0, ""))
 
     def test_send_message_never_infers_membership_from_spelling(self):
         for to in ("main", "agent-abc123", "api-worker", None):

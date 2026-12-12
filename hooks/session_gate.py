@@ -31,7 +31,12 @@ Shapes this hook assumes:
 - PreToolUse deny: {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
   "permissionDecisionReason": ...}} on stdout, exit 0.
 - SendMessage's `to` is an ID or name; the payload does not attest membership, so every recipient gates at
-  cross-session-send. Never infer trust from spelling.
+  cross-session-send. Never infer trust from spelling. Trailcam sends the same message as a Write whose
+  tool_input.path is agent://<id> (no file target): it gates at cross-session-send too.
+- Trailcam's Bash starts a supervised long-lived service when tool_input.name is set: in a Sas Mode session that
+  counts as background, like run_in_background.
+- A file path is taken from tool_input file_path, notebook_path or path, relative to the event's cwd, with ~ as the
+  account's home from the password database.
 - RemoteTrigger's action field is `action`. The read words (list, get, list_runs, get_run_log) are Free; every other
   word (or a missing or new one) gates at cloud-schedule.
 - Agent tool_input.isolation is "worktree" | "remote"; remote -> unknown-agent-remote.
@@ -180,12 +185,7 @@ def _unquote(word: str) -> str:
     return word
 
 
-def _protected(path, home: str) -> bool:
-    """The settings/hooks surface: ~/.claude/settings*.json, ~/.claude.json
-    (its mcpServers), any CLAUDE.md, ~/.claude/hooks/ and ~/.claude/scripts/."""
-    if not isinstance(path, str) or not path:
-        return False
-    p = os.path.normpath(os.path.expanduser(_unquote(path)))
+def _protected_at(p: str, home: str) -> bool:
     if p == os.path.join(home, ".claude.json"):
         return True
     if os.path.basename(p) == "CLAUDE.md":
@@ -198,40 +198,55 @@ def _protected(path, home: str) -> bool:
     return False
 
 
+def _protected(path, home: str, cwd: str) -> bool:
+    """The settings/hooks surface: ~/.claude/settings*.json, ~/.claude.json
+    (its mcpServers), any CLAUDE.md, ~/.claude/hooks/ and ~/.claude/scripts/. `home` is the account's home from the
+    password database (never $HOME); a relative path is taken from the tool's working directory `cwd`; both the
+    named path and where it resolves to (symlinks followed) are checked, against the home and its resolved form."""
+    if not isinstance(path, str) or not path:
+        return False
+    p = _unquote(path)
+    if p == "~" or p.startswith("~/"):
+        p = home + p[1:]
+    p = os.path.normpath(os.path.join(cwd, p))
+    homes = {home, os.path.realpath(home)}
+    return any(_protected_at(q, h) for q in (p, os.path.realpath(p)) for h in homes)
+
+
 def _sed_in_place(flags) -> bool:
     return any(u == "--in-place" or (u.startswith("-i") and len(u) <= 8) for u in flags)
 
 
-def _writer_hit(tokens: list, home: str) -> bool:
+def _writer_hit(tokens: list, home: str, cwd: str) -> bool:
     for i, t in enumerate(tokens):
         base = os.path.basename(t)
         operands = [u for u in tokens[i + 1:] if not u.startswith("-")]
-        if base == "tee" and any(_protected(u, home) for u in operands):
+        if base == "tee" and any(_protected(u, home, cwd) for u in operands):
             return True
-        if base in ("cp", "mv") and operands and _protected(operands[-1], home):
+        if base in ("cp", "mv") and operands and _protected(operands[-1], home, cwd):
             return True
-        if base == "sed" and _sed_in_place(tokens[i + 1:]) and any(_protected(u, home) for u in operands):
+        if base == "sed" and _sed_in_place(tokens[i + 1:]) and any(_protected(u, home, cwd) for u in operands):
             return True
     return False
 
 
-def _writes_settings(cmd: str, home: str) -> bool:
+def _writes_settings(cmd: str, home: str, cwd: str) -> bool:
     for seg in _segments(cmd):
         for m in _REDIRECT_TARGET.finditer(seg):
-            if _protected(m.group(1), home):
+            if _protected(m.group(1), home, cwd):
                 return True
         toks = _split(seg)
-        if _writer_hit(toks, home):
+        if _writer_hit(toks, home, cwd):
             return True
         if len(toks) >= 3 and os.path.basename(toks[0]) in _SHELLS and toks[1] == "-c":
-            if _writes_settings(toks[2], home):
+            if _writes_settings(toks[2], home, cwd):
                 return True
     return False
 
 
-def _bash_rows(cmd: str, home: str) -> list:
+def _bash_rows(cmd: str, home: str, cwd: str) -> list:
     rows = []
-    if _writes_settings(cmd, home):
+    if _writes_settings(cmd, home, cwd):
         rows.append(EDIT_ROW)
     for seg in _segments(cmd):
         toks = _command_tokens(seg)
@@ -245,8 +260,9 @@ def _bash_rows(cmd: str, home: str) -> list:
     return out
 
 
-def rows_for(tool: str, ti: dict) -> list:
-    """The fixed table. Pure: no file is read, no decision is made here."""
+def rows_for(tool: str, ti: dict, home: str, cwd: str) -> list:
+    """The fixed table. No file is read (a path is only resolved) and no decision is made here. `home`: the
+    account's home; `cwd`: the tool's working directory, for relative paths."""
     if tool.startswith("mcp__claude_ai_"):
         server, _, name = tool[len("mcp__claude_ai_"):].partition("__")
         return [_mcp_unknown("claude-ai-" + re.sub("[^a-z0-9-]", "-", server.lower()), name or tool)]
@@ -254,15 +270,16 @@ def rows_for(tool: str, ti: dict) -> list:
         return _remote_trigger(ti)
     if tool == "SendMessage":
         return _send_message(ti)
+    if tool == "Write" and isinstance(ti.get("path"), str) and ti["path"].startswith("agent://"):
+        return _send_message(ti)          # Trailcam: a Write to agent://<id> is a message to another agent
     if tool == "Agent":
         return _agent(ti)
     if tool == "Bash":
         cmd = ti.get("command")
-        return _bash_rows(cmd, os.path.expanduser("~")) if isinstance(cmd, str) else []
+        return _bash_rows(cmd, home, cwd) if isinstance(cmd, str) else []
     if tool in _FILE_TOOLS:
-        home = os.path.expanduser("~")
-        for key in ("file_path", "notebook_path"):
-            if _protected(ti.get(key), home):
+        for key in ("file_path", "notebook_path", "path"):
+            if _protected(ti.get(key), home, cwd):
                 return [EDIT_ROW]
     return []
 
@@ -434,7 +451,8 @@ def _sas_dispatch_reason(tool, ti):
         background, root, claude = _sas_shell(ti["command"])
         if claude:
             return "sas_scope"
-        if root and (background or ti.get("run_in_background") is True):
+        supervised = isinstance(ti.get("name"), str) and bool(ti["name"].strip())   # Trailcam: a named service
+        if root and (background or ti.get("run_in_background") is True or supervised):
             return "sas_background_root"
     return None
 
@@ -468,7 +486,10 @@ def _gate(*, sas_session=False) -> int:
         ti = {}
     if sas_session and (reason := _sas_dispatch_reason(tool, ti)):
         return _deny(tool, "sas-background", reason)
-    rows = rows_for(tool, ti)
+    cwd = event.get("cwd")
+    if not (isinstance(cwd, str) and os.path.isabs(cwd)):
+        cwd = os.getcwd()              # the guard runs in the tool's working directory
+    rows = rows_for(tool, ti, _home(), cwd)
     if not rows:
         return 0
     now = int(time.time())
@@ -487,6 +508,12 @@ def _gate(*, sas_session=False) -> int:
         return 0
     row = next((a for a in rows if tier_of(a) == dec.tier), rows[0])
     return _deny(tool, row, dec.reason)
+
+
+def _home() -> str:
+    """This account's home from the password database: the session sets $HOME, so it never decides."""
+    import pwd
+    return pwd.getpwuid(os.getuid()).pw_dir
 
 
 def _is_agent_by_name() -> bool:
