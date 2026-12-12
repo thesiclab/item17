@@ -51,9 +51,11 @@ class NativeTests(unittest.TestCase):
     def model(self, uid=20042, chat=-42, topic=103):
         return schema.parse(tomllib.loads(native.notifier(self.site, uid, chat, topic)))
 
-    def run_bundle(self, bundle, root, answer='y', suffix='01'):
+    def run_bundle(self, bundle, root, answer='y', suffix='01', path=None):
         env = dict(native.ENV, SIMULATE='1', ROOT=str(root), NATIVE_SIM_PY=sys.executable,
                    SIM_NOW='20261211T0000' + suffix)
+        if path:
+            env['PATH'] = f"{path}:{env['PATH']}"
         with tempfile.TemporaryDirectory(dir=root) as stage:
             dest = bundle.write(stage)
             return subprocess.run(['bash', str(Path(dest) / 'run.sh')], input=answer + '\n', text=True,
@@ -144,6 +146,63 @@ class NativeTests(unittest.TestCase):
             self.assertIn('empty native pipe restored', result.stdout)
             self.assertTrue((root / 'etc/trailcam/native-owner').exists())
             self.assertTrue((root / credential_status.LIB.lstrip('/')).is_dir())
+
+    def creds_stub(self, root, tpm):
+        # systemd-creds: has-tpm2 answers as asked; encrypt writes a marker (never the value) to its output
+        stubs = root / 'stubs'
+        stubs.mkdir()
+        (stubs / 'systemd-creds').write_text(
+            f'#!/bin/bash\n[[ "$1" == has-tpm2 ]] && exit {0 if tpm else 1}\n'
+            'if [[ "$1" == encrypt ]]; then v="$(cat)"; printf "sealed:%s" "${#v}" >"${!#}"; fi\n')
+        (stubs / 'systemd-creds').chmod(0o755)
+        return stubs
+
+    def test_seal_then_undo_then_uninstall(self):
+        with tempfile.TemporaryDirectory(dir=REPO) as scratch:
+            root = Path(scratch)
+            self.assertEqual(self.run_bundle(self.install_bundle(root), root).returncode, 0)
+            stubs = self.creds_stub(root, tpm=False)
+            result = self.run_bundle(native.build_seal(self.site, 'github-token'), root, answer='y\ns3cret',
+                                     suffix='02', path=stubs)
+            self.assertEqual(result.returncode, 0, result.stdout)
+            self.assertIn('sealed with the host key (trial mode, weaker: a copy of this disk can open it)', result.stdout)
+            self.assertNotIn('s3cret', result.stdout)
+            sealed = root / 'etc/credstore.encrypted/trailcam-agw/github-token'
+            self.assertEqual(sealed.read_text(), 'sealed:6')
+            dropin = root / 'etc/systemd/system/trailcam-agw.service.d'
+            self.assertIn('LoadCredentialEncrypted=github-token:', (dropin / '10-credentials.conf').read_text())
+            result = self.run_bundle(native.build_uninstall(self.site, root), root, suffix='03')
+            self.assertNotEqual(result.returncode, 0, result.stdout)
+            self.assertTrue(sealed.exists())
+            state = root / native.native_state(self.site).lstrip('/')
+            undo = next(state.glob('undo-seal-github-token-*.sh'))
+            result = subprocess.run(['bash', str(undo), '--yes'], text=True, capture_output=True, timeout=10,
+                                    env=dict(native.ENV, SIMULATE='1', ROOT=str(root)))
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertFalse(sealed.exists())
+            self.assertFalse(dropin.exists())
+            result = self.run_bundle(native.build_uninstall(self.site, root), root, suffix='04')
+            self.assertEqual(result.returncode, 0, result.stdout)
+            self.assertFalse((root / 'etc/trailcam').exists())
+
+    def test_seal_with_a_tpm_says_so(self):
+        with tempfile.TemporaryDirectory(dir=REPO) as scratch:
+            root = Path(scratch)
+            self.assertEqual(self.run_bundle(self.install_bundle(root), root).returncode, 0)
+            result = self.run_bundle(native.build_seal(self.site, 'github-token'), root, answer='y\nv',
+                                     suffix='02', path=self.creds_stub(root, tpm=True))
+            self.assertEqual(result.returncode, 0, result.stdout)
+            self.assertIn('sealed to the TPM', result.stdout)
+            self.assertNotIn('weaker', result.stdout)
+
+    def test_native_seal_needs_the_installed_profile(self):
+        with tempfile.TemporaryDirectory(dir=REPO) as scratch:
+            root = Path(scratch) / 'root'
+            root.mkdir()
+            p = subprocess.run([str(REPO / 'tools/item17-native'), 'seal', 'github-token', '--operator', 'nobody',
+                                '--simulate', '--root', str(root)], text=True, capture_output=True, timeout=5)
+            self.assertNotEqual(p.returncode, 0)
+            self.assertEqual(list(root.iterdir()), [])
 
     def test_service_ids_exclude_delegated_user_and_group_ranges(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -1,6 +1,6 @@
 # Trailcam native pipe
 
-This is a fresh, empty profile, not `install-core`, a migration, or an approval or hardware authority. It installs the mint, gate, pinned standalone agentgateway, read-only credential status, and the client/bridge files. There are no job classes, routes, grants, plaintext provider credentials, or seals. A dedicated firewall table restricts the loopback gateway listener to the gate's Unix UID. The profile does not change the operator's groups, home, or egress. Do not run the full installer or its `install-class`, `seal`, `upgrade`, and `uninstall` commands against this profile.
+This is a fresh, empty profile, not `install-core`, a migration, or an approval or hardware authority. It installs the mint, gate, pinned standalone agentgateway, read-only credential status, and the client/bridge files. There are no job classes, routes, grants, plaintext provider credentials, or seals. A dedicated firewall table restricts the loopback gateway listener to the gate's Unix UID. The profile does not change the operator's groups, home, or egress. Do not run the full installer or its `install-class`, `seal`, `upgrade`, and `uninstall` commands against this profile; seal with `tools/item17-native seal` (below).
 
 ## Install
 
@@ -34,6 +34,17 @@ The fresh credential reader returns no claim. If the site later supplies a read-
 
 The class's installed manifest is the grant row. The mint issues a five-minute pass to the systemd executor for that class; the in-unit Unix bridge attaches it to the request. The gate verifies the signature, issuer, audience, expiry, kernel UID, unit, operation, and exact signed destination against the row. The request body cannot override the destination or add a document, reaction, or reply. Agentgateway matches only the scoped `sendMessage` route and loads the sealed token; the socket-activated Telegram shim converts the injected credential header into the Bot API URL. The class has no IP sockets or direct Telegram egress. It does not receive the bot token.
 
+## Seal a key
+
+In a root terminal, from the installed root-owned tool:
+
+```sh
+cd /usr/local/lib/trailcam-fw
+tools/item17-native seal github-token --operator operator
+```
+
+Check the plan, answer `y`, and enter the value at the hidden prompt. It is never shown or written unsealed. It is sealed for agentgateway with `systemd-creds encrypt` under `/etc/credstore.encrypted/trailcam-agw/` (folder root 0700, file root 0600), and loaded through the gateway's credential drop-in. With a working TPM the seal prints `sealed to the TPM`. Without one it prints `sealed with the host key (trial mode, weaker: a copy of this disk can open it)`. TEST opens it in a throwaway unit without reading it and checks the gateway's isolation. A seal alone gives no route: nothing uses the key until a door does. The seal prints its undo path; running it puts back the previous sealed file (or removes the new one) and removes a credential drop-in it leaves empty.
+
 ## Remove
 
 Run the exact `undo-native-enroll-telegram-…sh` path printed by enrollment, as root from a terminal, and confirm the plan. It withdraws the grant, stops its units, removes the seal and account, and checks that the empty pipe answers. Revoke the bot token with Telegram if it is no longer needed. Then use `trailcam item17 uninstall` as the original user, or from the verified checkout as root:
@@ -42,7 +53,7 @@ Run the exact `undo-native-enroll-telegram-…sh` path printed by enrollment, as
 tools/item17-native uninstall --operator operator
 ```
 
-Uninstall refuses if a class or seal remains. It keeps a root-only undo snapshot of the empty pipe including its mint key; retain it for rollback, or dispose of it using your retention policy once rollback is no longer needed. Use the printed uninstall undo path for restoration. Do not run historical undo scripts against a new installation.
+Uninstall refuses if a class or seal remains: run each seal's undo first. It keeps a root-only undo snapshot of the empty pipe including its mint key; retain it for rollback, or dispose of it using your retention policy once rollback is no longer needed. Use the printed uninstall undo path for restoration. Do not run historical undo scripts against a new installation.
 
 ## Offline tests
 
