@@ -76,16 +76,27 @@ class WindowAndLockUp(Base):
         self.ok(self.op("lock_up"))
         self.assertIsNone(self.ok(self.op("state"))["window"])
 
-    def test_the_recovery_phrase_opens_it(self):
+    def test_the_signer_socket_takes_no_recovery_phrase(self):
+        # the phrase only enrols a key, at the terminal: a signer cannot open the window or loosen a row with it
         rid = self.ok(self.op("window/begin"))["request"]
-        self.ok(self.op("begin", {"request": rid}, 0))
-        self.ok(self.op("finish", {"request": rid, "master": PHRASE}, 0))
-        self.assertEqual(self.ok(self.op("state"))["window"]["by"], "master")
         rid2 = self.ok(self.op("tier/begin", {"v": 2, "row": "route-write", "from": "touch",
                                               "to": "window"}))["request"]
-        self.ok(self.op("begin", {"request": rid2}, 0))
-        self.ok(self.op("finish", {"request": rid2, "master": "wrong words"}, 0))
-        self.assertEqual((self.state(rid2), self.g.requests[rid2]["result"]), ("refused", "master_wrong"))
+        for r in (rid, rid2):
+            self.ok(self.op("begin", {"request": r}, 0))
+            self.refused("bad_shape", self.op("finish", {"request": r, "master": PHRASE}, 0))
+            self.assertEqual(self.state(r), "begun")
+        self.assertFalse(any(c[0] == "master_check" for c in self.fe.calls))
+        self.assertIsNone(self.ok(self.op("state"))["window"])
+
+    def test_no_renewal_is_queued_while_the_window_is_open(self):
+        self.ok(self.approve(self.ok(self.op("window/begin"))["request"]))
+        a = self.ok(self.op("window/begin"))
+        self.assertEqual((a.get("request"), a["window_until"]), (None, NOW + 28800))
+        self.assertFalse([r for r in self.g.requests.values() if r["state"] in ag.LIVE])
+        # one left from before the window opened is never in a touch's batch while the window is open
+        done_rid, done = next(iter(self.g.requests.items()))
+        self.g.requests["q20300102120001-" + done_rid[-8:]] = dict(done, state="posted", record=None)
+        self.assertEqual(self.ok(self.op("pending"))["batch"], [])
 
     def test_a_request_begun_before_lock_up_cannot_finish_after_it(self):
         rid = self.ok(self.op("window/begin"))["request"]
@@ -192,6 +203,35 @@ class Park(Base):
         self.assertEqual((a["tier"], self.g.requests[a["request"]]["subject"]["action"]), ("touch", "github-push"))
         b = self.door(park_msg(["github-read", "no-such-row"], h="cd" * 32))
         self.assertEqual((b["tier"], b["reason"]), ("touch", "not_in_catalog"))
+
+    def test_a_window_item_waits_on_the_window_request_not_a_touch_of_its_own(self):
+        a = self.door(park_msg(["headless-claude"]))
+        win = [rid for rid, r in self.g.requests.items() if r["kind"] == "window-open"]
+        self.assertEqual(len(win), 1)
+        self.assertEqual(a["link"], self.g.link(win[0]))
+        self.refused("not_eligible", self.op("begin", {"request": a["request"]}, 0))
+        self.assertNotIn(a["request"], self.ok(self.op("pending"))["batch"])
+        self.ok(self.approve(win[0]))
+        self.assertEqual(self.door({"v": 1, "op": "status", "request": a["request"]}), {"v": 1, "state": "window"})
+        self.assertEqual(self.door({"v": 1, "op": "use", "request": a["request"], "args_sha256": "ab" * 32}),
+                         {"v": 1, "ok": True})
+
+    def test_a_call_that_matched_a_fixed_row_never_joins_a_batch(self):
+        # the named row is the ordinary Touch row github-issue; the merge row is fixed
+        a = self.door(park_msg(["github-issue", "github-pr-merge"]))
+        subj = self.g.requests[a["request"]]["subject"]
+        self.assertEqual((subj["action"], subj["actions"]), ("github-issue", ["github-issue", "github-pr-merge"]))
+        plain = self.door(park_msg(["github-issue"], h="cd" * 32))["request"]
+        self.assertEqual(self.ok(self.op("pending"))["batch"], [plain])
+        rids = [a["request"], plain]
+        recs = [canon.parse(canon.b64u_decode(self.ok(self.op("begin", {"request": r}, 0))["record_b64u"]))
+                for r in rids]
+        self.assertEqual(recs[0]["subject"]["actions"], ["github-issue", "github-pr-merge"])
+        chals = [av.challenge_of(r) for r in recs]
+        b = self.w.key.assert_record(None, challenge=av.batch_challenge(chals))
+        self.refused("not_eligible", self.op("finish_batch", {"requests": rids, "batch": [b64u(c) for c in chals],
+                                                              "assertion": b}, 0))
+        self.assertEqual([self.state(r) for r in rids], ["begun", "begun"])
 
     def test_window_recheck_covers_every_matched_row(self):
         a = self.door(park_msg(["headless-claude"]))
@@ -310,10 +350,19 @@ class Reviews(Base):
             {"id": w["request"], "who": "approval service", "operation": "Open the 8-hour window", "tier": "touch"}],
             key=lambda c: c["id"]))
 
-    def test_secret_shaped_text_never_reaches_a_card(self):
-        self.door(park_msg(["github-issue"], summary=("token ghp_" + "A1b2C3d4E5" * 4,)))
+    def test_secret_shaped_text_is_redacted_before_it_is_stored_listed_or_signed(self):
+        secret = "ghp_" + "A1b2C3d4E5" * 4
+        rid = self.door(park_msg(["github-issue"], summary=("token " + secret, "open an issue")))["request"]
         card, = self.ok(self.op("reviews"))["reviews"]
-        self.assertEqual(card["operation"], "[redacted]")
+        self.assertEqual(card["operation"], "github-issue: [redacted]")
+        pending = self.ok(self.op("pending"))
+        begun = self.ok(self.op("begin", {"request": rid}, 0))
+        rec = canon.parse(canon.b64u_decode(begun["record_b64u"]))
+        self.assertEqual(rec["subject"]["summary"], ["[redacted]", "open an issue"])
+        with open(self.state_path, "rb") as f:
+            stored = f.read()
+        for out in (canon.canonical(pending), canon.canonical(begun), canon.canonical(rec), stored):
+            self.assertNotIn(secret.encode(), out)
 
     def test_with_the_window_open_window_items_are_not_cards(self):
         self.door(park_msg(["headless-claude"]))
@@ -347,6 +396,33 @@ class StateFile(Base):
     def test_a_door_user_may_not_be_the_operator(self):
         with self.assertRaises(ValueError):
             ag.Gate(self.w.ex, self.g.acfg, state_path=self.state_path, door_uids={OPERATOR}, operator_uid=OPERATOR)
+
+    def test_the_operator_may_not_be_a_signer(self):
+        with self.assertRaises(ValueError):
+            ag.Gate(self.w.ex, self.g.acfg, state_path=self.state_path, operator_uid=OPERATOR,
+                    signer_uids={OPERATOR})
+        ag.Gate(self.w.ex, self.g.acfg, state_path=self.state_path, operator_uid=0)    # root keeps both roles
+
+    def test_the_file_never_grows_past_what_a_restart_reads(self):
+        with mock.patch.object(ag, "STATE_MAX", 6000):
+            for i in range(30):                         # ended history is forgotten oldest first to make room
+                rid = self.door(park_msg(["github-issue"], h=f"{i:02x}" * 32))["request"]
+                self.ok(self.op("cancel", {"request": rid}))
+                self.w.now += 1
+            self.assertLessEqual(os.path.getsize(self.state_path), 6000)
+            self.assertEqual(self.gate().requests, self.g.requests)
+            live = 0
+            for i in range(30, 90):                     # waiting ones alone: refused before the limit
+                a = self.door(park_msg(["github-issue"], h=f"{i:02x}" * 32))
+                if a.get("ok") is False:
+                    self.assertEqual(a["reason"], "rate")
+                    break
+                live += 1
+            else:
+                self.fail("never refused")
+            self.assertLessEqual(os.path.getsize(self.state_path), 6000)
+            self.assertEqual(len(self.gate().requests), len(self.g.requests))
+            self.assertEqual(sum(r["state"] in ag.LIVE for r in self.g.requests.values()), live)
 
 
 if __name__ == "__main__":

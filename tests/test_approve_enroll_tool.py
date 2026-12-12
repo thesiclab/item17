@@ -219,8 +219,20 @@ assert rp == {RP_ID!r} and user == 'item17-desk'
 print(h,rp,'packed',{b64(cbor(authdata(self.key, flags=0x41)))!r},{b64(self.key.raw_id)!r},sep='\\n')""")
         self.stub("fido2-assert", "import sys\nsys.exit(1)")
 
+        events = []
+        locked = av.State.locked
+
+        @contextlib.contextmanager
+        def traced(state):
+            events.append("lock")
+            with locked(state) as held:
+                yield held
+
         def assertion(dev, rp, h, raw_id, timeout, run):
             self.assertEqual((dev, rp, raw_id), ("/dev/hidraw2", RP_ID, self.key.raw_id))
+            # the proof comes first: nothing enrolled yet, the executor lock not taken
+            self.assertEqual(self.path.read_bytes(), before)
+            events.append("proof")
             ad = __import__("hashlib").sha256(rp.encode()).digest() + bytes([1, 0, 0, 0, 1])
             return ad, self.key.raw_sign(ad + h + (b"x" if bad else b""))
 
@@ -238,14 +250,17 @@ print(h,rp,'packed',{b64(cbor(authdata(self.key, flags=0x41)))!r},{b64(self.key.
         self.seed([other])
         before = self.path.read_bytes()
         with mock.patch.object(common, "approve_desk", types.SimpleNamespace(get_assertion=assertion), create=True), \
-                mock.patch.object(av, "load_approvers", compatible):
+                mock.patch.object(av, "load_approvers", compatible), mock.patch.object(av.State, "locked", traced):
             text = self.invoke("--desk", "desk", answers="/dev/hidraw2\ny\n", expected=int(bad))
         self.assertIn("Touch your YubiKey now.", text)
+        self.assertEqual(events, ["proof"] if bad else ["proof", "lock"])
         if bad:
             self.assertRegex(text, r"Proof failed \(bad_signature at approve_verify\.py:\d+ verify_signature\): "
-                                   r"removed")
+                                   r"nothing enrolled")
             self.assertEqual(self.path.read_bytes(), before)
             self.assertEqual(self.alerts(), "")
+            self.assertFalse(list(self.etc.glob("approvers.json.before-*")))
+            return
         else:
             entry = canon.parse(self.path.read_bytes())["credentials"][-1]
             self.assertEqual((entry["id"], entry["kind"], entry["proven"]), (self.key.id, "desk", "enroll-desk"))

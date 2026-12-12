@@ -8,6 +8,7 @@ import os
 import socket
 import tempfile
 import threading
+import time
 import unittest
 from unittest import mock
 
@@ -53,10 +54,22 @@ class Socket(Base):
     def ask(self, op, body=None):
         return self.line(canon.canonical({"v": 1, "op": op, "body": body or {}}) + b"\n")
 
+    def closed_at_once(self, wait=3.0) -> bool:
+        """Connect and send nothing: True when the service closes the connection without waiting for a line."""
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as c:
+            c.settimeout(wait)
+            c.connect(self.path)
+            try:
+                return c.recv(1) == b""
+            except ConnectionResetError:
+                return True
+            except socket.timeout:
+                return False
+
     def test_socket_is_0666_and_the_uid_decides(self):
         self.assertEqual(os.stat(self.path).st_mode & 0o777, 0o666)
-        self.g.operator_uid = ME + 1                      # this uid is nobody to the service
-        self.refused("not_eligible", self.ask("reviews"))
+        self.g.operator_uid = ME + 1                      # this uid is nobody to the service: closed at accept
+        self.assertTrue(self.closed_at_once())
         self.g.operator_uid = ME
         self.assertEqual(self.ask("reviews")["reviews"], [])
         self.refused("not_eligible", self.ask("begin", {"request": "q20300102120000-00000000"}))   # signer only
@@ -133,6 +146,39 @@ class Socket(Base):
             self.assertTrue(self.ask("tier/begin", {"v": 2, "row": "github-issue", "from": "window",
                                                     "to": "touch"})["ok"])
         self.assertEqual(tiers.row(tiers.read(self.w.paths.tiers, ME), "github-issue")["tier"], "touch")
+
+    def test_an_unknown_peer_gets_no_worker(self):
+        with mock.patch.object(ag.Gate, "role", lambda gate, uid: None):
+            self.assertTrue(self.closed_at_once())
+        with self.role("operator"):
+            self.assertFalse(self.closed_at_once(0.5))   # a known peer is read (until its time runs out)
+
+    def test_workers_are_bounded_and_a_slow_line_times_out(self):
+        self.srv.slots = threading.BoundedSemaphore(1)
+        with self.role("operator"), mock.patch.object(ag, "REQUEST_TIME_S", 1.5):
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as slow:
+                slow.settimeout(5)
+                slow.connect(self.path)
+                t0 = time.monotonic()
+                slow.sendall(b'{"v":1,')                       # holds the only worker, never ends its line
+                time.sleep(0.3)
+                self.assertTrue(self.closed_at_once())          # full: a new connection is closed at once
+                for _ in range(3):                              # trickling bytes does not extend its time
+                    time.sleep(0.3)
+                    try:
+                        slow.sendall(b" ")
+                    except OSError:
+                        break
+                with slow.makefile("rb") as f:
+                    self.assertEqual(canon.parse_canonical(f.readline()[:-1])["reason"], "too_big")
+                self.assertLess(time.monotonic() - t0, 3.5)
+            for _ in range(60):                                 # the slot comes back once the worker ends
+                try:
+                    reviews = self.ask("reviews")["reviews"]
+                    break
+                except (OSError, ValueError):
+                    time.sleep(0.05)
+            self.assertEqual(reviews, [])
 
     def test_no_tcp_listener(self):
         self.assertEqual(self.srv.socket.family, socket.AF_UNIX)

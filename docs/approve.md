@@ -114,9 +114,15 @@ each caller (SO_PEERCRED). The caller's user decides what it may ask:
 A door parks a call with its rows and the SHA-256 of its exact arguments; the service decides the tier itself
 (`common/tiers_decide.py`) and answers `run`, or `park` with a request id. After a touch the executor writes a grant
 for exactly that call; the door's `use` spends it once, through the executor. `reviews` are the cards the operator's
-terminal shows: who asks (the door's user name, from the kernel), the row and the door's own first summary line,
-never the model's words; secret-shaped text is shown as `[redacted]`. `cancel` needs no key; an approval already
+terminal shows: who asks (the door's user name, from the kernel), the rows and the door's own first summary line,
+never the model's words. A secret-shaped summary line becomes `[redacted]` before it is stored, listed or signed (the
+exact arguments stay bound by their hash). A call parked only for a closed window waits on the window-open request
+(its `link`); it gets no touch of its own. While the window is open no window-open request is queued. `finish` takes
+a key's proof only: the recovery phrase never travels over the socket. `cancel` needs no key; an approval already
 being delivered wins over it.
+
+A peer the service gives no role is closed at accept, before any worker reads from it; at most 16 connections are
+served at once, and each request line must arrive within 10 seconds.
 
 Every answer is one canonical JSON line; a refusal is `{"v":1,"ok":false,"reason":...}`.
 
@@ -124,5 +130,5 @@ Run it with `[approve] rp_id` set; the installer creates `/etc/<prefix>/approve/
 `tools/tiers-seed`), `/var/lib/<prefix>-approve/exec` (root 0700) and enables the unit.
 
 `tools/approve-enroll --desk LABEL` enrols a YubiKey plugged into the machine: one touch creates the key, a second
-proves it, and the TEST asks the service which keys it sees. `--list`, `--remove LABEL` and `--remove-all` (the last
+proves it before it is written to the enrolled list, and the TEST asks the service which keys it sees. `--list`, `--remove LABEL` and `--remove-all` (the last
 key goes only with the recovery phrase) complete it.

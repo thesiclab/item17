@@ -15,7 +15,9 @@ kernel names the caller (SO_PEERCRED); its user decides what it may ask:
       cancel  {"request"} -> {"ok":true} before the grant is spent, only for the door that parked it
   the operator ([operator] user) and root: {"v":1,"op":...,"body":{...}} with op
       reviews, pending, state, status, approvers, tiers, window/begin, tier/begin, lock_up, cancel, cancel/all
-  root and the signer users ([approve] signer_users, a touch service): also begin, finish, finish_batch
+  root and the signer users ([approve] signer_users, a touch service): also begin, finish, finish_batch (a key's
+      proof; never the recovery phrase)
+A peer with no role is closed at accept; at most WORKERS_MAX connections are served at once.
 
 Free operations only remove power: lock up, tightening a row, cancelling a waiting request. Loosening a row and opening
 the window make a request that needs a touch. The door's own idea of the tier is never trusted: this service decides
@@ -136,6 +138,8 @@ class Gate:
         self.signer_uids = frozenset(signer_uids) | {0}
         if self.door_uids & (self.signer_uids | {operator_uid}):
             raise ValueError("a door user may not also be the operator, root or a signer")
+        if operator_uid != 0 and operator_uid in self.signer_uids:
+            raise ValueError("the operator may not also be a signer")
         self.log = log or Log("approve")
         self.clock = clock
         self.spawn = spawn or (lambda fn, *a: threading.Thread(target=fn, args=a, daemon=True).start())
@@ -164,11 +168,25 @@ class Gate:
         return check_state(canon.parse_canonical(raw))
 
     def save(self) -> None:
+        """Never a file _load refuses: past STATE_MAX the oldest ended requests are forgotten first (they only
+        answer a door's status); when waiting ones alone do not fit, refuse (rate) and keep the old file."""
         data = canon.canonical(self.data)
+        if len(data) > STATE_MAX:
+            over = len(data) - STATE_MAX
+            for _t, rid in sorted((r["not_after"], rid) for rid, r in self.requests.items()
+                                  if r["state"] not in LIVE + ("sending", "using")):
+                if over <= 0:
+                    break
+                over -= len(canon.canonical({rid: self.requests.pop(rid)}))
+            data = canon.canonical(self.data)
+            if len(data) > STATE_MAX:
+                raise Bad("rate", "the request queue is full")
         tmp = f"{self.state_path}.tmp.{os.getpid()}"
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
         try:
-            os.write(fd, data)
+            view = memoryview(data)
+            while view:
+                view = view[os.write(fd, view):]
             os.fsync(fd)
         finally:
             os.close(fd)
@@ -209,7 +227,11 @@ class Gate:
                  "door": None, "tier": None, "args_sha256": None, "result": None, "actions": None, "peer": None}
             r.update(extra)
             self.requests[rid] = r
-            self.save()
+            try:
+                self.save()
+            except Bad:
+                del self.requests[rid]
+                raise
         self.ev("gate_request", request=rid, gate_kind=kind)
         return rid, r
 
@@ -225,7 +247,7 @@ class Gate:
                 who = pwd.getpwuid(r["peer"]).pw_name
             except (KeyError, TypeError):
                 who = f"uid:{r['peer']}"
-            operation = f"{r['subject']['action']}: {r['subject']['summary'][0]}"
+            operation = f"{', '.join(r['subject']['actions'])}: {r['subject']['summary'][0]}"
         else:
             who, operation = "approval service", r["title"]
 
@@ -292,7 +314,11 @@ class Gate:
         return self.window_request("terminal")
 
     def window_request(self, by: str) -> dict:
-        """One live window-open request at a time."""
+        """One live window-open request at a time, and none while the window is open: a renewal is never queued
+        where the operator cannot see it (reviews leave window items out while it is open)."""
+        until = (self._window() or {}).get("not_after")
+        if until:
+            return {"v": 1, "ok": True, "window_until": until}
         with self.lock:
             now = self.now()
             for rid, r in sorted(self.requests.items()):
@@ -371,6 +397,8 @@ class Gate:
             rid, r = self._find(body, (("request",),))
             if r["state"] not in LIVE or now >= r["not_after"]:
                 raise Bad("not_eligible", f"request is {r['state']}")
+            if r["kind"] == "touch" and r["tier"] == "window":
+                raise Bad("not_eligible", "a Window item runs when the window opens: approve the window request")
             rec = self.make_record(rid, r, now)
             r["record"], r["state"] = rec, "begun"
             self.save()
@@ -426,10 +454,11 @@ class Gate:
         return cred
 
     def op_finish(self, body: dict) -> dict:
-        """One proof for one begun request: {"request", "assertion"|"desk"|"master"}."""
+        """One proof for one begun request: {"request", "assertion"|"desk"}. The recovery phrase is never taken
+        here: it only enrols a key, typed at the terminal (tools/approve-enroll)."""
         now = self.now()
         with self.lock:
-            rid, r = self._find(body, (("request", "assertion"), ("request", "master"), ("request", "desk")))
+            rid, r = self._find(body, (("request", "assertion"), ("request", "desk")))
             rec = r["record"]
             if rec is None or r["state"] != "begun":
                 raise Bad("not_eligible", f"request is {r['state']}")
@@ -438,10 +467,6 @@ class Gate:
             if "desk" in body:
                 cred = self.desk_precheck(av.challenge_of(rec), body["desk"])
                 proof = body["desk"]
-            elif "master" in body:
-                if not isinstance(body["master"], str) or not 1 <= len(body["master"]) <= av.MASTER_MAX:
-                    raise Bad("bad_shape", "master")
-                cred, proof = av.MASTER, {"kind": "master", "password": body["master"]}
             else:
                 try:
                     cred = self.precheck(av.challenge_of(rec), body["assertion"])
@@ -451,7 +476,7 @@ class Gate:
                     raise Bad("desk_only", "the desk key approves through the touch service only")
                 proof = {"kind": "webauthn", "assertion": body["assertion"]}
             if r["kind"] == "key-remove" and cred.id == rec["target_credential"]:
-                raise Bad("last_credential", "use a different key (or the recovery phrase)")
+                raise Bad("last_credential", "use a different key")
             envelope = canon.canonical({"v": av.VERSION, "record": rec, "proof": proof})
             if len(envelope) > av.envelope_limit(rec):
                 raise Bad("too_big", "envelope")
@@ -477,23 +502,24 @@ class Gate:
 
     # -------------------------------------------------------------- one touch for several items
 
-    def batchable(self, r: dict, tiers: dict | None) -> bool:
-        """A window-open, or a parked Touch action whose row exists and is not fixed. Everything else needs a touch
-        of its own; the executor decides again."""
+    def batchable(self, r: dict, tiers: dict | None, window_open: bool) -> bool:
+        """A window-open while the window is closed, or a parked Touch action whose matched rows all exist and none
+        is fixed. Everything else needs a touch of its own; the executor decides again."""
         if r["kind"] == "window-open":
-            return True
+            return not window_open
         if r["kind"] != "touch" or r["tier"] == "window" or tiers is None:
             return False
-        row = tiersmod.row(tiers, str(r["subject"].get("action")))
-        return row is not None and not row["fixed"]
+        rows = [tiersmod.row(tiers, str(a)) for a in r["subject"]["actions"]]
+        return all(row is not None and not row["fixed"] for row in rows)
 
     def _batch_ids(self, now: int) -> list:
         try:
             tiers = self._tiers()
         except Bad:
             tiers = None
+        window_open = self._window() is not None
         live = sorted((r["sent_at"], rid) for rid, r in self.requests.items()
-                      if r["state"] in LIVE and r["not_after"] > now and self.batchable(r, tiers))
+                      if r["state"] in LIVE and r["not_after"] > now and self.batchable(r, tiers, window_open))
         return [rid for _t, rid in live][:av.BATCH_MAX]
 
     def op_finish_batch(self, body) -> dict:
@@ -512,6 +538,7 @@ class Gate:
             raise Bad("bad_shape", "batch and requests differ in length")
         tiers = self._tiers()
         now = self.now()
+        window_open = self._window() is not None
         signed = av.batch_challenge(raw)
         with self.lock:
             members = []
@@ -524,7 +551,7 @@ class Gate:
                     raise Bad("not_eligible", f"request is {r['state']}")
                 if now >= rec["not_after"] or now >= r["not_after"]:
                     raise Bad("expired", "record or request expired")
-                if not self.batchable(r, tiers):
+                if not self.batchable(r, tiers, window_open):
                     raise Bad("not_eligible", "this item needs a touch of its own")
                 if av.challenge_of(rec) != ch:
                     raise Bad("record_replaced", "the batch names another record")
@@ -638,7 +665,8 @@ class Gate:
                 not isinstance(door, str) or not av.DOOR_RE.fullmatch(door) or \
                 not isinstance(summary, list) or not 1 <= len(summary) <= av.SUMMARY_LINES:
             raise Bad("bad_shape", "park fields")
-        summary = [printable(x, av.SUMMARY_CHARS) or "-" for x in summary]
+        # redacted before it is stored, listed or signed: the exact arguments stay bound by args_sha256
+        summary = ["[redacted]" if secret_shaped(x) else printable(x, av.SUMMARY_CHARS) or "-" for x in summary]
         doc, now = self._tiers(), self.now()
         dec = tiers_decide.decide(acts, doc, self._window(), now)
 
@@ -650,13 +678,20 @@ class Gate:
             self.ev("park_run", door=door, action=acts[0], tier=dec.tier)
             return {"v": 1, "verdict": "run", "tier": dec.tier}
         row = next((a for a in dec.rows if tier_of(a) == dec.tier), acts[0])
-        subj = {"action": row, "args_sha256": h, "door": door, "summary": summary}
+        # every matched row is signed with it: a fixed or unknown one keeps the whole call out of a batch
+        subj = {"action": row, "actions": list(dict.fromkeys(acts)), "args_sha256": h, "door": door,
+                "summary": summary}
         rid, r = self._new("touch", subj, summary[0], door=door, tier=dec.tier, args_sha256=h, actions=list(acts),
                            peer=peer)
         if r["peer"] != peer or r["subject"] != subj or r["actions"] != acts or r["tier"] != dec.tier:
             raise Bad("busy", "another request already has this id")
-        return {"v": 1, "verdict": "park", "request": rid, "tier": dec.tier, "link": self.link(rid),
-                "reason": dec.reason}
+        link = self.link(rid)
+        if dec.tier == "window":     # it waits on the window: the request to approve is the window-open one
+            try:
+                link = self.window_request("park").get("link", link)
+            except Bad:
+                pass                 # too many waiting: the card still shows; the operator opens the window
+        return {"v": 1, "verdict": "park", "request": rid, "tier": dec.tier, "link": link, "reason": dec.reason}
 
     def _parked(self, rid, peer: int) -> dict:
         """Under the lock: the parked request of THIS door (a grant is bound to the door uid that parked it), still
@@ -806,26 +841,67 @@ def _peer_uid(conn) -> int | None:
         return None
 
 
+def _read_line(conn, limit: int, deadline: float) -> bytes:
+    """One line of at most `limit` bytes (more is returned as is, for handle_line to refuse), read before
+    `deadline` (time.monotonic) in all: a slow sender never holds a worker longer than REQUEST_TIME_S."""
+    buf = bytearray()
+    while not buf.endswith(b"\n") and len(buf) <= limit:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            break
+        conn.settimeout(left)
+        try:
+            chunk = conn.recv(limit + 1 - len(buf))
+        except OSError:            # socket.timeout included
+            break
+        if not chunk:
+            break
+        buf += chunk
+    return bytes(buf)
+
+
+REQUEST_TIME_S = 10      # one request, read in full
+WORKERS_MAX = 16         # connections served at once
+
+
 class Server(ThreadingMixIn, UnixStreamServer):
     daemon_threads = True
 
     def __init__(self, path: str, gate: Gate):
         self.gate = gate
+        self.slots = threading.BoundedSemaphore(WORKERS_MAX)
 
         class H(StreamRequestHandler):
-            timeout = 10
-
             def handle(self):
+                uid = _peer_uid(self.connection)
+                line = _read_line(self.connection, REQUEST_LINE_MAX, time.monotonic() + REQUEST_TIME_S)
+                ans = gate.handle_line(line, uid)
                 try:
-                    line = self.rfile.readline(REQUEST_LINE_MAX + 1)
-                except OSError:
-                    return
-                ans = gate.handle_line(line, _peer_uid(self.connection))
-                try:
+                    self.connection.settimeout(REQUEST_TIME_S)
                     self.wfile.write(canon.canonical(ans) + b"\n")
                 except (OSError, canon.CanonError):
                     pass
         super().__init__(path, H)
+
+    def verify_request(self, request, client_address) -> bool:
+        """At accept, before a worker exists: a peer the gate gives no role is closed at once, and at most
+        WORKERS_MAX connections are served together (a full server closes the new one)."""
+        if self.gate.role(_peer_uid(request)) is None:
+            return False
+        return self.slots.acquire(blocking=False)
+
+    def process_request(self, request, client_address):
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self.slots.release()     # no worker started: give its slot back
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self.slots.release()
 
 
 def serve(gate: Gate, path: str) -> Server:

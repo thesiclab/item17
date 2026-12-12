@@ -1,7 +1,7 @@
 #!/usr/bin/python3 -I
 """Enroll a YubiKey plugged into this machine (a desk key); list or remove enrolled keys (docs/approve.md).
 
-  approve-enroll --desk LABEL      touch the key to create it, then once more to prove it
+  approve-enroll --desk LABEL      touch the key to create it, then once more to prove it (before it is enrolled)
   approve-enroll --list
   approve-enroll --remove LABEL | --remove-all
 
@@ -139,11 +139,26 @@ def execute(args, tool):
             raise ToolError('credential already enrolled or revoked')
         print(f'Plan: enroll {label}, kind {new.kind}, alg {new.alg}, fingerprint {new.spki_sha256[:8]}')
     tool.confirm()
+    if prove is not None:     # proven before anything is written, and never under the executor lock
+        try:
+            prove()
+        except BaseException as exc:
+            why = getattr(exc, 'reason', None) or (str(exc) if isinstance(exc, (ToolError, av.Refused)) else '') \
+                or type(exc).__name__
+            detail = getattr(exc, 'detail', '')
+            if not detail and exc.__traceback__ is not None:
+                import traceback  # code location only (file:line function), never values
+                f = traceback.extract_tb(exc.__traceback__)[-1]
+                detail = f'at {os.path.basename(f.filename)}:{f.lineno} {f.name}'
+            print(f'Proof failed ({why}{" " + detail if detail else ""}): nothing enrolled.', file=sys.stderr)
+            raise ToolError('desk proof failed') from None
     if last:
         password = tool.read_secret('Recovery phrase: ')  # never under the executor lock
     with state.locked() as lock:
         if old != current():
             raise ToolError('approvers changed; refusing stale plan')
+        if not removing and new.id in av.revoked_ids(state):
+            raise ToolError('credential revoked while it was proven')
         if last:
             try:
                 enroll.master_prove_and_spend(master, attempts, password, int(time.time()), 'key-remove-desk')
@@ -173,22 +188,8 @@ def execute(args, tool):
             else:
                 enroll.remove_credential(path, targets[0].id, allow_last=True)
         else:
-            print('Writing new credential.')
+            print('Writing the proven credential.')
             enroll.add_credential(path, new, args.desk, int(time.time()), enrolled_by='desk')
-            try:
-                prove()
-            except BaseException as exc:
-                enroll.remove_credential(path, new.id, allow_last=True)
-                why = getattr(exc, 'reason', None) or (str(exc) if isinstance(exc, (ToolError, av.Refused)) else '') \
-                    or type(exc).__name__
-                detail = getattr(exc, 'detail', '')
-                if not detail and exc.__traceback__ is not None:
-                    import traceback  # code location only (file:line function), never values
-                    f = traceback.extract_tb(exc.__traceback__)[-1]
-                    detail = f'at {os.path.basename(f.filename)}:{f.lineno} {f.name}'
-                print(f'Proof failed ({why}{" " + detail if detail else ""}): removed the new desk key.',
-                      file=sys.stderr)
-                raise ToolError('desk proof failed') from None
     for _ in targets if removing else [new]:
         tool.alert('approver_revoked' if removing else 'approver_enrolled')
     if removing and last:
