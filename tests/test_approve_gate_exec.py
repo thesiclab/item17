@@ -118,7 +118,7 @@ class Base(unittest.TestCase):
             self.enterContext(mock.patch.object(enroll, name, getattr(self.fe, name)))
 
     SUBJECTS = {
-        "touch": {"action": "github-push", "args_sha256": "ab" * 32, "door": "github",
+        "touch": {"action": "github-push", "actions": ["github-push"], "args_sha256": "ab" * 32, "door": "github",
                   "summary": ["push example/repo main", "2 commits"]},
         "window-open": {"window_s": 28800},
         "tier-change": {"row": "headless-claude", "from": "window", "to": "free"},
@@ -249,6 +249,21 @@ class Grants(Base):
         self.refused("grant_expired", self.call("grant_use", request=r["request"], args_sha256="ab" * 32))
         self.refused("not_eligible", self.call("grant_use", request=f"q{TS}-00000000", args_sha256="ab" * 32))
 
+    def test_a_touch_that_matched_a_fixed_or_unknown_row_never_shares_a_touch(self):
+        # the named row is an ordinary Touch row; another row the call matched is fixed (or not in the list)
+        for extra in ("github-pr-merge", "no-such-row"):
+            with self.subTest(extra=extra):
+                plain = self.rec("touch", subject=dict(self.SUBJECTS["touch"], summary=["plain push"]))
+                mixed = self.rec("touch", subject=dict(self.SUBJECTS["touch"], actions=["github-push", extra],
+                                                       summary=["push and merge"]))
+                chals = [av.challenge_of(plain), av.challenge_of(mixed)]
+                a = self.w.key.assert_record(None, challenge=av.batch_challenge(chals))
+                env = envelope(mixed, a, batch=chals)
+                self.refused("fixed_row", self.w.call({"v": 1, "verb": "gate", "envelope_bytes": len(env)}, env))
+                self.assertIsNone(self.gate_file("grants", mixed["request"] + ".json"))
+                env = envelope(plain, a, batch=chals)
+                self.ok(self.w.call({"v": 1, "verb": "gate", "envelope_bytes": len(env)}, env))
+
     def test_grants_are_pruned_a_week_after(self):
         r = self.rec("touch")
         self.ok(self.gate(r))
@@ -369,8 +384,38 @@ class Lockup(Base):
             with self.subTest(kind=r["kind"]):
                 self.refused("expired", self.gate(r, **kw))
         self.assertEqual(self.nonces(), {})
-        r = self.rec("touch")
-        self.refused("expired", self.gate(r, master=PHRASE))
+        self.refused("expired", self.gate(ka, master=PHRASE))
+        self.assertNotIn(("master_spend", "key-add"), self.fe.calls)
+
+    def test_lock_up_revokes_before_it_waits_for_sas_mode(self):
+        g = self.rec("touch")
+        self.ok(self.gate(g))
+        self.ok(self.gate(self.rec("window-open")))
+        self.w.now = NOW + 5
+        seen = {}
+
+        def sas_off():
+            # while Sas Mode is being turned off: the marker is down, the window gone, the state lock free
+            seen["marker"] = self.gate_file("lockup.json")
+            seen["window"] = self.gate_file("window.json")
+            seen["spend"] = self.call("grant_use", request=g["request"], args_sha256="ab" * 32)
+
+        with mock.patch.object(gx.operator_wire, "lock_up", side_effect=sas_off):
+            self.ok(self.call("lock_up", by="chat"))
+        self.assertEqual(seen["marker"]["at"], NOW + 5)
+        self.assertIsNone(seen["window"])
+        self.refused("grant_expired", seen["spend"])
+
+    def test_state_shows_a_window_the_lock_up_ended_as_closed(self):
+        # a lock up that stopped after its marker, before it removed window.json: the doors see it closed, so must
+        # the operator
+        self.ok(self.gate(self.rec("window-open")))
+        self.w.now = NOW + 5
+        self.put_marker({"v": 1, "at": NOW + 5, "by": "chat"})
+        st = self.state()
+        self.assertIsNone(st["window"])
+        self.assertEqual([(e["event"], e["why"]) for e in st["events"]], [("window_closed", "lockup")])
+        self.assertIsNone(self.gate_file("window.json"))
 
 
 class TierChanges(Base):
@@ -442,36 +487,60 @@ class Keys(Base):
     def test_a_key_cannot_remove_itself(self):
         self.refused("last_credential", self.gate(self.rec("key-remove", target_credential=self.w.key.id)))
 
-    def test_the_recovery_phrase_may_remove_the_last_key(self):
-        self.ok(self.gate(self.rec("key-remove", target_credential=self.w.key.id), master=PHRASE))
-        self.assertIn(("remove", self.w.paths.approvers, self.w.key.id, True), self.fe.calls)
+    def test_the_recovery_phrase_never_removes_a_key(self):
+        self.refused("not_eligible", self.gate(self.rec("key-remove", target_credential=self.w.key.id),
+                                               master=PHRASE))
+        self.assertFalse(any(c[0] in ("remove", "master_check") for c in self.fe.calls))
+        self.assertEqual(self.nonces(), {})
 
 
 class RecoveryPhrase(Base):
-    def test_a_right_phrase_works_once_and_alerts(self):
-        self.ok(self.gate(self.rec("window-open"), master=PHRASE))
-        self.assertEqual(self.gate_file("window.json")["by"], "master")
-        self.assertIn(("master_spend", "window-open"), self.fe.calls)
+    """The phrase is for enrolment only (spec section 4): it enrols a key and approves nothing else."""
+
+    def test_a_right_phrase_enrols_a_key_once_and_alerts(self):
+        r, _nk = self.new_key()
+        self.assertEqual(self.ok(self.gate(r, master=PHRASE))[0], "KEY_ADDED spare-key cdcdcdcd")
+        self.assertIn(("master_spend", "key-add"), self.fe.calls)
         self.assertIn({"master_used": 1}, self.w.alerts)
         self.assertEqual(self.w.state("counters.json")["credentials"], {})
 
+    def test_every_other_kind_is_refused_before_the_phrase_is_tried(self):
+        for r in (self.rec("window-open"), self.rec("touch"), self.rec("tier-change"),
+                  self.rec("key-remove", target_credential=self.w.key2.id)):
+            with self.subTest(kind=r["kind"]):
+                self.refused("not_eligible", self.gate(r, master=PHRASE))
+        self.assertFalse(any(c[0] in ("master_check", "master_spend") for c in self.fe.calls))
+        self.assertEqual(self.nonces(), {})
+        self.assertIsNone(self.gate_file("window.json"))
+        self.assertEqual(self.state()["grants_live"], 0)
+
     def test_a_wrong_phrase_alerts_and_spends_nothing(self):
-        self.refused("master_wrong", self.gate(self.rec("window-open"), master="wrong guess"))
+        r, _nk = self.new_key()
+        self.refused("master_wrong", self.gate(r, master="wrong guess"))
         self.assertIn({"master_wrong": 1}, self.w.alerts)
         self.assertEqual(self.nonces(), {})
-        self.assertIsNone(self.gate_file("window.json"))
+        self.assertFalse(any(c[0] == "add" for c in self.fe.calls))
+
+    def test_a_record_the_commit_refuses_does_not_burn_the_phrase(self):
+        r, _nk = self.new_key()
+        with self.w.ex.state.locked() as lock:
+            self.w.ex.state.write(lock, "used_nonces.json", {"v": 1, "nonces": {r["nonce"]: NOW + 290}})
+        self.refused("nonce_used", self.gate(r, master=PHRASE))
+        self.assertNotIn(("master_spend", "key-add"), self.fe.calls)
+        self.assertFalse(any(c[0] == "add" for c in self.fe.calls))
 
     def test_a_spend_that_fails_refuses_and_does_nothing(self):
+        r, _nk = self.new_key()
         with mock.patch.object(enroll, "master_spend", side_effect=OSError("disk")):
-            self.refused("not_eligible", self.gate(self.rec("window-open"), master=PHRASE))
-        self.assertIsNone(self.gate_file("window.json"))
-        self.assertEqual(self.nonces(), {})
+            self.refused("not_eligible", self.gate(r, master=PHRASE))
+        self.assertFalse(any(c[0] == "add" for c in self.fe.calls))
         self.assertNotIn({"master_used": 1}, self.w.alerts)
 
     def test_locked_unset_spent(self):
         for reason in ("master_locked", "master_unset", "master_spent"):
             self.fe.master_refuse = reason
-            self.refused(reason, self.gate(self.rec("window-open"), master=PHRASE))
+            r, _nk = self.new_key()
+            self.refused(reason, self.gate(r, master=PHRASE))
         self.assertEqual(self.nonces(), {})
 
     def test_state_shows_the_phrase_status_or_null(self):

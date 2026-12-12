@@ -6,9 +6,9 @@ the config. Verbs (one call each, from the approval service in the same root pro
   gate          envelope (record v2 of a gate kind + proof): touch -> grants/<request>.json; window-open ->
                 window.json (now + window_s); tier-change -> tiers.json (loosen, never a fixed row); key-add ->
                 approvers.json (through the enrolment module); key-remove -> revoked.json and approvers.json
-  lock_up       no proof (it only removes power): Sas Mode is turned off; under the state lock, lockup.json is
-                written before closing the window. Every approval made before `at` is refused from then on
-                (a record at commit, a grant at spend, the window as the doors read it)
+  lock_up       no proof (it only removes power): under the state lock, lockup.json is written before closing the
+                window; every approval made before `at` is refused from then on (a record at commit, a grant at
+                spend, the window as the doors read it). Only then, with the lock released, is Sas Mode turned off
   tier_tighten  no proof (it only removes power): one row gets stricter
   grant_use     a door spends a grant once (tiers_decide.grant_matches decides whether it matches)
   gate_state    read for the operator, plus housekeeping: an expired window is closed here
@@ -255,10 +255,13 @@ class GateExec:
                 raise self.R("not_eligible", "no such row in the tier list")
             expect = av.Expect(tier_now=r["tier"], fixed=r["fixed"])
         if kind == "touch":
-            # The catalog's fixed flag is only used for a batch proof.
+            # Only used for a batch proof: the touch may join one only when every row the call matched is in the tier
+            # list and none is fixed, so a fixed row never shares another action's touch.
             subj = pk["subject"] if isinstance(pk["subject"], dict) else {}
-            r = tiersmod.row(self._tiers(), str(subj.get("action")))
-            expect = av.Expect(fixed=True if r is None else bool(r["fixed"]))
+            acts = subj.get("actions") if isinstance(subj.get("actions"), list) else [None]
+            doc = self._tiers()
+            rows = [tiersmod.row(doc, str(a)) for a in acts]
+            expect = av.Expect(fixed=any(r is None or r["fixed"] for r in rows))
         v = self._verify(env, expect, c)
         if v.record["kind"] != kind:
             raise self.R("bad_shape", "record kind changed")
@@ -321,8 +324,7 @@ class GateExec:
             return [f"KEY_ADDED {subj['label']} {new.spki_sha256[:8]}"]
         if kind == "key-remove":
             try:
-                gone = enroll.remove_credential(self.p.approvers, rec["target_credential"],
-                                                allow_last=v.proof == "master")
+                gone = enroll.remove_credential(self.p.approvers, rec["target_credential"], allow_last=False)
             except enroll.EnrollRefused as e:
                 raise self.R(e.reason if e.reason in av.REASONS else "bad_shape", e.detail) from None
             self.alert({"approver_revoked": 1})
@@ -333,13 +335,6 @@ class GateExec:
     # -------------------------------------------------------------- free verbs: they only remove power
 
     def v_lock_up(self, h: dict, _p: bytes) -> tuple[list[str], int]:
-        sas_failed = False
-        try:
-            operator_wire.lock_up()
-        except FileNotFoundError:
-            pass                   # no Sas Mode actor is installed: nothing to turn off
-        except (OSError, ValueError, RecursionError):
-            sas_failed = True      # still lock up; then say Sas Mode may still be on
         self._gate_dirs()
         with self.state.locked() as lock:
             # the clock is read only now, under the lock, so `at` cannot predate a grant already committed; and the
@@ -356,7 +351,7 @@ class GateExec:
                 self._gate_write(lock, self._gate_path("lockup.json"), {"v": 1, "at": at, "by": h["by"]})
                 marker_written = True
             except OSError:
-                pass               # still close the window before answering the failure
+                pass               # still close the window and turn Sas Mode off before answering the failure
             try:
                 w = self._gate_read(self._gate_path("window.json"))
             except self.R:
@@ -364,10 +359,19 @@ class GateExec:
             left = max(0, w["not_after"] - now) if isinstance(w, dict) and isinstance(w.get("not_after"), int) \
                 else 0
             had = self._gate_remove(lock, self._gate_path("window.json"))
-            if not marker_written:
-                raise self.R("bad_shape", "lock up could not write its marker")
+        # local approvals are revoked and the lock released: the Sas exchange (which may wait for its timeout)
+        # holds up no grant spend and no door, and its result is reported on its own
+        sas_failed = False
+        try:
+            operator_wire.lock_up()
+        except FileNotFoundError:
+            pass                   # no Sas Mode actor is installed: nothing to turn off
+        except (OSError, ValueError, RecursionError):
+            sas_failed = True      # locked up locally; say Sas Mode may still be on
+        if not marker_written:
+            raise self.R("bad_shape", "lock up could not write its marker")
         if sas_failed:
-            raise self.R("busy", "lock up could not turn off Sas Mode", code=1)
+            raise self.R("busy", "locked up, but Sas Mode could not be turned off", code=1)
         self.ev("exec_lock_up", by=h["by"], window_left_s=left if had else None)
         return [f"LOCKED window={'closed-now' if had else 'was-closed'} left_s={left if had else 0}",
                 "RESULT - ok test=skip undo=none"], 0
@@ -425,14 +429,19 @@ class GateExec:
         now = self.now()
         events = []
         with self.state.locked() as lock:
-            w = self._gate_read(self._gate_path("window.json"))
-            if isinstance(w, dict) and not (isinstance(w.get("not_after"), int) and w["not_after"] > now):
-                self._gate_remove(lock, self._gate_path("window.json"))
-                events.append({"event": "window_closed", "why": "time", "opened": w.get("opened")})
-                self.ev("exec_window_closed", why="time")
-                w = None
-            grants_live = 0
             lk = self._lockup_at()
+            w = self._gate_read(self._gate_path("window.json"))
+            if isinstance(w, dict):
+                # the doors' rule (adapt/approve_gate.read_window): a window opened at or before the last lock up
+                # is closed, even when the lock up stopped before it removed window.json
+                why = "time" if not (isinstance(w.get("not_after"), int) and w["not_after"] > now) else \
+                    "lockup" if lk is not None and not (type(w.get("opened")) is int and w["opened"] > lk) else None
+                if why:
+                    self._gate_remove(lock, self._gate_path("window.json"))
+                    events.append({"event": "window_closed", "why": why, "opened": w.get("opened")})
+                    self.ev("exec_window_closed", why=why)
+                    w = None
+            grants_live = 0
             gdir = self._gate_path("grants")
             for n in sorted(os.listdir(gdir)):
                 if not re.fullmatch(r"q[0-9]{14}-[0-9a-f]{8}\.json", n):

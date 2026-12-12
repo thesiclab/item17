@@ -4,9 +4,9 @@ verified proof (docs/approve.md).
 It runs inside the root approval service (adapt/approve_service.py) and is called in-process: call(header, payload)
 takes one verb of adapt/approve_gate_exec.py (gate, lock_up, tier_tighten, tier_status, grant_use, gate_state) and
 answers an Answer. Every approval goes through common/approve_verify.py: pure checks first, then one locked section
-that refuses a record signed before the last lock up, checks and spends the recovery phrase when that is the proof,
-and writes the nonce and the counter before anything acts. Any doubt refuses; nothing here retries a step that
-changes state.
+that refuses a record signed before the last lock up, checks the recovery phrase when that is the proof (enrolment
+only), writes the nonce and the counter, and spends the phrase before anything acts. Any doubt refuses; nothing
+here retries a step that changes state.
 """
 
 from __future__ import annotations
@@ -113,11 +113,14 @@ class Executor(GateExec):
 
     def _commit(self, v: av.Verified, lock, now: int) -> av.Committed:
         """approve_verify.commit, plus what it leaves to its caller: a record signed at or before the last lock up
-        is refused; a recovery-phrase proof is checked (guess limit) and spent BEFORE the commit, so a phrase that
-        cannot be spent approves nothing; a clone signal (counter not moving forward) is logged and alerted."""
+        is refused; the recovery phrase is for enrolment only (kind key-add: enrol a key when yours is lost) and is
+        checked (guess limit) before the commit, then spent after the commit's checks pass and before anything acts,
+        so a record the commit refuses never burns it and a phrase that cannot be spent approves nothing; a clone
+        signal (counter not moving forward) is logged and alerted."""
+        if v.proof == "master" and v.record["kind"] != "key-add":
+            raise Refuse("not_eligible", "the recovery phrase only enrols a key")
         self._before_lockup(v)
         self._master_check(v)
-        self._master_spend(v)
         try:
             done = av.commit(v, self.state, lock, now)
         except av.Refused as r:
@@ -125,6 +128,7 @@ class Executor(GateExec):
                 self.ev("exec_clone_signal", credential_label=v.credential.label)
                 self.alert({"clone_signal": 1})
             raise
+        self._master_spend(v)
         if v.proof == "master":
             self.ev("exec_master", ok=True, reason="-", record_kind=v.record["kind"])
             self.alert({"master_used": 1})
