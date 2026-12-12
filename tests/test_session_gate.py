@@ -93,13 +93,39 @@ class HookCase(unittest.TestCase):
 
 
 class TestSasDispatch(HookCase):
-    def test_sas_dispatch_denies_delegated_work_and_scheduled_tasks(self):
+    def test_sas_mode_refuses_scheduled_tasks_only(self):
         with mock.patch.object(sg, "_is_sas_session", return_value=True):
-            for ev in (event("Agent", prompt="work"), event("Task"), event("CronCreate"),
-                       event("Bash", command="claude -p 'work'"),
-                       event("Bash", command="bash -lc 'echo start; exec /usr/bin/claude -p work' &")):
-                with self.subTest(ev=ev):
-                    self.assertEqual(self.reason_of(self.run_hook(ev)[1]), sg._SAS_SCOPE_TEXT)
+            self.assertEqual(self.reason_of(self.run_hook(event("CronCreate"))[1]),
+                             "Sas Mode: scheduled tasks are not allowed in this session.")
+
+    def test_sas_mode_is_a_superset(self):
+        # Anything that works with Sas Mode off works with it on: agents start, a headless run gates at its own row.
+        self.window_open()
+        for ev in (event("Agent", prompt="work"), event("Task"), event("Bash", command="claude -p 'work'"),
+                   event("Bash", command="bash -lc 'echo start; exec /usr/bin/claude -p work' &"),
+                   event("Bash", command="sleep 100", name="svc"), event("SendMessage", to="other-session")):
+            with self.subTest(ev=ev):
+                off = self.run_hook(ev)
+                with mock.patch.object(sg, "_is_sas_session", return_value=True):
+                    self.assertEqual(self.run_hook(ev), off)
+        self.assertEqual(self.run_hook(event("Agent", prompt="work")), (0, ""))
+
+    def test_rules_describe_what_the_hook_does(self):
+        out = io.StringIO()
+        with mock.patch.object(sys, "argv", ["session_gate.py", "--rules"]), mock.patch.object(sys, "stdout", out), \
+                mock.patch.object(sys, "stdin", None):
+            self.assertEqual(sg.main(), 0)
+        rules = json.loads(out.getvalue())
+        self.assertEqual(rules["v"], 1)
+        self.assertEqual(rules["sas"]["adds"], ["root commands: tbx-sas-root -- 'command', in the foreground"])
+        self.assertIn("starting agents (Agent, Task)", rules["sas"]["allows"][0])
+        self.assertEqual([b["what"] for b in rules["sas"]["blocks"]],
+                         ["scheduled tasks (CronCreate)", "root commands in background Bash or a named service"])
+        # each block is the one the hook denies with
+        with mock.patch.object(sg, "_is_sas_session", return_value=True):
+            self.assertIn("scheduled tasks", self.reason_of(self.run_hook(event("CronCreate"))[1]))
+            _, out = self.run_hook(event("Bash", command="tbx-sas-root -- 'id -u' &"))
+            self.assertIn("root commands in the foreground", self.reason_of(out))
 
     def test_visible_root_commands_are_foreground_only(self):
         with mock.patch.object(sg, "_is_sas_session", return_value=True):

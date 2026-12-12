@@ -12,7 +12,8 @@ Order of things:
    agent_uid in the root-owned /etc/<prefix>/approve/session-gate.json. The operator account ([operator] user) is
    still gated if the file is missing or malformed. Job classes and other logins exit 0 without reading tool input.
 2. stdin, at most INPUT_MAX bytes, one JSON object: tool_name, tool_input.
-3. a Sas Mode session refuses dispatch that can inherit its scope. All other calls use the same fixed row mapping
+3. a Sas Mode session refuses only what would outlive the hour: scheduled tasks and background root commands. Sas
+   Mode only adds, so agents start as they do with it off. All other calls use the same fixed row mapping
    below; everything else is not this hook's business.
 4. tiers_decide.decide over /etc/<prefix>/approve/tiers.json, with the window from
    /var/lib/<prefix>-approve/gate/window.json closed by lockup.json beside it (at >= opened, or the marker
@@ -20,6 +21,9 @@ Order of things:
    decision whose reason shows the way.
 5. one journal line per deny through logger -t <prefix>-session-gate (row, tool, decision), never an argument: the
    input can hold file contents.
+
+`session_gate.py --rules` prints what Sas Mode adds, allows and blocks as one JSON object (Trailcam's access map
+reads it); it reads no tool input and decides nothing.
 
 Standard library plus the framework's own modules from FW_ROOT, the folder this file is installed in: run it as
 /usr/bin/python3 -I -S, so no module path and no site-packages arrive from the environment. Nothing here reads an
@@ -81,7 +85,16 @@ _WRAPPERS = ("env", "nice", "timeout", "nohup")
 _SAS_SUBSTITUTION = re.compile(r"\$\(([^()]*)\)|`([^`]*)`")
 _SAS_SHELL_BREAK = re.compile(r"[();|&<>\n]*[();|\n&][();|&<>\n]*")
 _SAS_ASYNC = re.compile(r"(?<![&<>])&(?![&<>])")
-_SAS_SCOPE_TEXT = "Sas Mode: delegated Claude work and scheduled tasks are not allowed in this session."
+# Sas Mode only adds: every call that works with it off works with it on, sub-agents included. It
+# refuses only what would outlive the hour. One table for the deny texts and `--rules` (Trailcam's access map).
+SAS_BLOCKS = {
+    "sas_scope": ("scheduled tasks (CronCreate)", "a scheduled task would outlive the hour",
+                  "Sas Mode: scheduled tasks are not allowed in this session."),
+    "sas_background_root": ("root commands in background Bash or a named service",
+                            "a background job would keep root after Sas Mode ends",
+                            "Sas Mode: run root commands in the foreground, not in background Bash."),
+}
+SAS_ALLOWS = ("starting agents (Agent, Task), and every call that works with Sas Mode off",)
 _MCP_SUB = ("add", "remove", "add-json")
 _PLUGIN_SUB = ("install", "enable")
 
@@ -379,10 +392,8 @@ def _window(now: int, path: str = None, lockup_path: str = None):
 
 
 def _deny(tool: str, row: str, reason: str) -> int:
-    if reason == "sas_scope":
-        text = _SAS_SCOPE_TEXT
-    elif reason == "sas_background_root":
-        text = "Sas Mode: run root commands in the foreground, not in background Bash."
+    if reason in SAS_BLOCKS:
+        text = SAS_BLOCKS[reason][2]
     elif reason == "window_closed":
         text = WINDOW_TEXT.format(row=row)
     else:
@@ -408,7 +419,7 @@ def _journal(row: str, tool: str, reason: str) -> None:
 def _sas_shell(command):
     """Look for visible launches, not a shell sandbox. Scripts can hide what they run."""
     pending = [command]
-    background = root = claude = False
+    background = root = False
     while pending:
         text = pending.pop()
         lexer = shlex.shlex(text, posix=True, punctuation_chars="();|&<>\n")
@@ -434,23 +445,20 @@ def _sas_shell(command):
                 i = _skip_wrappers(words, i + 1)
             if i < len(words):
                 executable = os.path.basename(words[i])
-                claude |= executable in ("claude", "claude-code")
                 root |= executable == SAS_ROOT_COMMAND or (
                     executable not in ("echo", "printf", ":") and
                     any(SAS_ROOT_SOCKET in word for word in words[i + 1:]))
                 if executable in _SHELLS and words[i + 1:i + 2] in (["-c"], ["-lc"]):
                     pending.extend(words[i + 2:i + 3])
             words.clear()
-    return background, root, claude
+    return background, root
 
 
 def _sas_dispatch_reason(tool, ti):
-    if tool in ("Agent", "Task", "CronCreate"):
+    if tool == "CronCreate":
         return "sas_scope"
     if tool == "Bash" and isinstance(ti.get("command"), str):
-        background, root, claude = _sas_shell(ti["command"])
-        if claude:
-            return "sas_scope"
+        background, root = _sas_shell(ti["command"])
         supervised = isinstance(ti.get("name"), str) and bool(ti["name"].strip())   # Trailcam: a named service
         if root and (background or ti.get("run_in_background") is True or supervised):
             return "sas_background_root"
@@ -545,11 +553,22 @@ def _configure() -> None:
     SAS_ROOT_COMMAND, SAS_ROOT_SOCKET = f"{p}-sas-root", f"/run/{p}-sas-elevate/command.sock"
 
 
+def sas_rules() -> dict:
+    """What Sas Mode adds, what still works and what it blocks: `--rules`, read by Trailcam's access map."""
+    return {"v": 1, "sas": {
+        "adds": [f"root commands: {SAS_ROOT_COMMAND} -- 'command', in the foreground"],
+        "allows": list(SAS_ALLOWS),
+        "blocks": [{"what": what, "why": why} for what, why, _text in SAS_BLOCKS.values()]}}
+
+
 def main() -> int:
     try:
         _configure()
     except Exception:  # noqa: BLE001  no readable site config: every call is refused (fail closed)
         return _deny("unknown", "session-gate-config", "touch")
+    if sys.argv[1:] == ["--rules"]:   # a description, no decision: reads no tool input
+        sys.stdout.write(json.dumps(sas_rules()) + "\n")
+        return 0
     sas_session = _is_sas_session()
     if not sas_session:
         try:

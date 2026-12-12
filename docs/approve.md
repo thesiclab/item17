@@ -141,8 +141,9 @@ a door: it never parks. For the operator's account (`[operator] user`, enrolled 
 `/etc/<prefix>/approve/session-gate.json`) it maps a call to the tier list's session rows (editing the harness's own
 settings or hooks, a headless agent run, adding MCP servers, messages to another session, scheduled cloud agents, a
 remote sub-agent, an unknown connector tool) and denies one that needs the window or a touch, with the way forward
-in the reason. Other users pass untouched. In Sas Mode it also refuses delegated agent work and background root
-commands. It reads the site config the framework's `SITE` file names, never the environment, and stays under 200 ms.
+in the reason. Other users pass untouched. Sas Mode only adds: in Sas Mode it refuses just what would outlive the hour,
+scheduled tasks and background root commands; agents start as they do with it off. `--rules` prints those rules as
+JSON (`{"v":1,"sas":{"adds","allows","blocks":[{"what","why"}]}}`) for Trailcam's access map. It reads the site config the framework's `SITE` file names, never the environment, and stays under 200 ms.
 Trailcam's own shapes count the same: a `Write` to `agent://<id>` is a message to another session, and a `Bash` call
 with a `name` (a supervised service) is a background launch. A file path is resolved against the call's working
 directory, with `~` as the account's home from the password database, and checked both as named and where its

@@ -6,6 +6,9 @@ change only with a migration note.
 
 ## Unreleased
 
+- The session hook allows agents in Sas Mode: Sas Mode only adds, so it refuses just scheduled tasks and background
+  root commands. `session_gate.py --rules` prints what Sas Mode adds, allows and blocks for Trailcam's access map
+  ([#117](https://github.com/thesiclab/item17/issues/117)).
 - Approval core, part 6: the session hook (`hooks/session_gate.py`), the guard each of the agent's tool calls passes
   through. It maps a call to the tier list's session rows and denies what needs the window or a touch, with the way
   forward in the reason; site names come from the config the framework's `SITE` file names.
