@@ -137,6 +137,15 @@ SCHEMA: dict[str, dict[str, tuple[str, Any]]] = {
         "host": ("str", ""),                    # restic --host; empty = [operator] host_label
         "excludes_owner": ("str", ""),          # the user whose excludes file is honoured; empty = [operator] user
     },
+    "approve": {                                # the approval service (docs/approve.md)
+        "rp_id": ("str", ""),                   # WebAuthn relying party (host name); empty: no service
+        "window_s": ("int", 28800),             # how long one touch opens the window
+        "grant_life_s": ("int", 7200),          # how long a touch's single-use grant waits for its door
+        "request_life_s": ("int", 7200),        # how long a parked request waits for a touch
+        "max_pending": ("int", 50),             # waiting requests at most
+        "door_users": ("wordlist", []),         # system users whose processes may park actions (the doors)
+        "signer_users": ("wordlist", []),       # system users that may deliver a proof (a touch service); root always
+    },
     "site_package": {
         "path": ("path", ""),
         "entry_points": ("table", {}),

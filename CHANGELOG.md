@@ -6,6 +6,10 @@ change only with a migration note.
 
 ## Unreleased
 
+- Approval core, part 3: `common/approve_enroll.py` (registration answers, the enrolled key list, the recovery
+  phrase with its guess limit) and `tools/approve-master-set` (24 words shown once, four asked back, undo first).
+  New `[approve]` site section; `APPROVE_ETC`, `APPROVE_STATE` in `common/paths.py`. The EFF word list is credited
+  in NOTICE.
 - Approval core, part 2: the tier list (`common/tiers.py`), the decision for one call and one grant
   (`common/tiers_decide.py`), the laptop policy (`templates/approve/tiers-catalog.json`, `tiers-answers.json`) and
   `tools/tiers-seed`.

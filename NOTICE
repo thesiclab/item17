@@ -8,3 +8,6 @@ tools/fetch-agentgateway.sh and checked against a pinned sha256. It is not inclu
 
 Claude Code is not included either: install-core copies the operator's own Claude Code binary, which is under
 Anthropic's terms (https://www.anthropic.com/legal), not this license.
+
+The recovery phrase word list (common/wordlist_eff_large.txt) is the Electronic Frontier Foundation's large
+word list for passphrases, published under the Creative Commons Attribution 3.0 United States license.
