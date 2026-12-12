@@ -44,6 +44,10 @@ tools/item17-native uninstall --operator operator
 
 Uninstall refuses if a class or seal remains. It keeps a root-only undo snapshot of the empty pipe including its mint key; retain it for rollback, or dispose of it using your retention policy once rollback is no longer needed. Use the printed uninstall undo path for restoration. Do not run historical undo scripts against a new installation.
 
+## Release
+
+Trailcam downloads `item17-native.tar` from the release `native-<full commit ID>` and checks it against the revision and SHA-256 in its `item17-release.json`. To publish one, push a tag of that name on the reviewed `main` commit: `git tag native-$(git rev-parse HEAD) && git push origin native-$(git rev-parse HEAD)`. The `Release native` workflow makes the archive with `git archive --format=tar --prefix=framework/`, publishes it, downloads it from the public release URL and checks its SHA-256. The release notes carry the revision and SHA-256 to pin in Trailcam.
+
 ## Offline tests
 
 ```sh

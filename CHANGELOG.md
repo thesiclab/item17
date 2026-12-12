@@ -6,6 +6,9 @@ change only with a migration note.
 
 ## Unreleased
 
+- CI publishes the native framework archive Trailcam pins: a tag `native-<full commit ID>` makes the GitHub release of
+  that name with `item17-native.tar` (`git archive`) and checks the download from the public URL.
+  `docs/trailcam-native.md`, Release.
 - `common/upgrade_verbs.py`: the upgrade gate's verb table (status, apt, compose, Helm, cluster image and binary
   verbs with their undo verbs), built-in deny lists a site can only add to (`extra_deny`), and the gate's RESULT
   line and exit codes. Pure, shared by the upgrade adapter and the host gate. `docs/upgrade.md`.
