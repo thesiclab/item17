@@ -76,3 +76,21 @@ old hash as its undo and installs and tests the new one. Run it as root at the t
 
 Site values: `[approve]` in `site.toml` (`rp_id`, the window, grant and request lives, the door and signer users);
 files under `/etc/<prefix>/approve/` and `/var/lib/<prefix>-approve/`.
+
+## The executor
+
+`adapt/approve_exec.py` is the only code that writes the tier list, the window and grants, and only after a verified
+proof (`adapt/approve_gate_exec.py` holds its verbs). It runs inside the root approval service and is called in the
+same process:
+
+- `gate`: one envelope. A `touch` writes a single-use grant for exactly that action and argument hash (it lives at most
+  `grant_life_s`); a `window-open` writes `window.json` for `window_s`; a `tier-change` loosens one row; a `key-add`
+  or `key-remove` changes the enrolled keys.
+- `lock_up`: no proof. Turns Sas Mode off (through `adapt/approve_operator_wire.py`; nothing to do when Sas Mode is
+  not installed), writes `lockup.json` before it closes the window, and from then on refuses every approval signed or
+  granted at or before that second.
+- `tier_tighten`: no proof; one row gets stricter. `grant_use`: a door spends its grant once. `gate_state`: the window,
+  the recovery phrase's status and the live grants; an expired window is closed here.
+
+Gate state is in `/var/lib/<prefix>-approve/gate` (root 0755, files root 0644) so doors and the session hook can read
+it; the verifier's own state is in `/var/lib/<prefix>-approve/exec` (root 0700).
