@@ -6,6 +6,11 @@ change only with a migration note.
 
 ## Unreleased
 
+- Approval core, part 4: the laptop executor (`adapt/approve_exec.py` with the gate verbs of
+  `adapt/approve_gate_exec.py`): single-use grants, the 8-hour window, tier loosening after a verified touch and
+  free tightening, key changes, the recovery phrase for enrolment only (checked before the commit, spent after its
+  checks and before anything acts), and lock up (which revokes local approvals first, then turns Sas Mode off through
+  `adapt/approve_operator_wire.py`).
 - Approval core, part 3: `common/approve_enroll.py` (registration answers, the enrolled key list, the recovery
   phrase with its guess limit) and `tools/approve-master-set` (24 words shown once, four asked back, undo first).
   New `[approve]` site section; `APPROVE_ETC`, `APPROVE_STATE` in `common/paths.py`. The EFF word list is credited
