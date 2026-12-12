@@ -91,3 +91,4 @@ wrangler.jsonc	*	developers.cloudflare.com	Cloudflare documentation links
 .github/workflows/deploy-site.yml	*	item17.thesiclab.ai	the site's public hostname (environment URL)
 .github/workflows/deploy-site.yml	*	developers.cloudflare.com	Cloudflare documentation link
 site/README.md	*	item17.thesiclab.ai	the site's public hostname
+common/approve_verify.py	*	cred.be	the credential's backup-eligible flag (WebAuthn BE), not a domain

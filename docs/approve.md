@@ -1,0 +1,52 @@
+# Approvals: a touch before a risky action
+
+An agent with keys sealed away still needs to do real work. The approval core lets it ask, and lets the person at
+the machine answer with a touch: a YubiKey, a phone passkey, or (when every key is lost) the 24-word recovery
+phrase. Nothing here trusts the agent's words: every approval is a signed record that the root executor verifies
+again before it changes anything.
+
+## Three tiers
+
+Every action a door or the session hook can take has a row in the tier list (`tiers.json`):
+
+- **Free**: runs, no touch.
+- **Window**: needs an open approval window. One touch opens it for 8 hours; Lock up closes it with no touch.
+- **Touch**: needs a touch each time, even with the window open.
+
+Loosening a row takes a touch; tightening is free. Both are logged in the row's history. Fixed rows (the approval
+system's own actions) stay Touch for good. Cancelling a waiting request needs no key: it only removes power.
+
+## The record and the envelope
+
+A request becomes a record (canonical JSON, `common/approve_canon.py`):
+
+```
+{"v":2,"kind","request","host","target_credential","subject","issued","not_after","nonce","rp_id","origin"}
+```
+
+- `kind`: `touch` (one parked action), `window-open`, `tier-change` (loosen one row), `key-add`, `key-remove`.
+- `request`: `q<UTC yyyymmddHHMMSS>-<8 hex>`; the 8 hex name the subject (or, for `key-remove`, the key).
+- `host`: the site's host label; `rp_id` and `origin`: the WebAuthn relying party.
+- A record lives at most 300 seconds and carries a fresh 16-byte nonce.
+
+A key signs `SHA-256("item17-approve/v2\n" + canonical(record))`. One touch may approve several waiting `touch`
+and `window-open` items: it signs `SHA-256("item17-approve-batch/v1\n" + challenge_1 + ... + challenge_n)`, and
+each member is still its own envelope, nonce and commit. A fixed row never joins a batch.
+
+The envelope the executor receives: `{"v":2,"record","proof"}` (plus `new_key` for `key-add`), where the proof is
+a WebAuthn assertion, a desk assertion with the touch service's co-signature, or the recovery phrase.
+
+## What the verifier checks (`common/approve_verify.py`)
+
+Two phases, so a replay changes nothing. `verify()` has no side effects: record shape and life, the WebAuthn
+assertion (W3C Web Authentication Level 3, section 7.2; ES256 and Ed25519 only, user verification required, the
+origin and relying party exact, no cross-origin or framing), the enrolled key and its backup flag, the signature
+(openssl, file arguments only), and the kind's own checks (a tier change only loosens and never a fixed row; a key
+never approves its own removal). `commit()` runs inside the one state lock: expiry and revocation again, the nonce,
+the signature counter (a counter that does not move forward is a clone signal), then the nonce and counter are
+written and fsynced before anything acts. Any doubt refuses.
+
+A desk proof (`common/approve_desk.py`) is a YubiKey plugged into the machine: `fido2-assert` asks it for presence
+only, and the touch service signs the assertion with its own Ed25519 key, so the executor accepts a desk key only with
+both signatures. The touch is presence only, so the card shown before the touch is the only description: if it is not
+what you asked for, cancel instead of touching.
