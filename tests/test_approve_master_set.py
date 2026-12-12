@@ -1,6 +1,7 @@
 """Subprocess simulation of tools/approve-master-set (the 24-word recovery phrase) in a private temporary root."""
 
 import os
+import pty
 from pathlib import Path
 import re
 import select
@@ -30,49 +31,87 @@ class MasterSetTest(unittest.TestCase):
         stub.write_text('#!/bin/sh\necho "$@" >> "${0%/*}/alerts"\n')
         stub.chmod(0o755)
 
-    def ceremony(self, wrong=()):
-        """Run the tool on pipes: read the 24 printed words, press Enter, answer the four "Word N:" prompts
-        (mistyping the answers at the indexes in `wrong`). Never a fixed phrase hook."""
-        with subprocess.Popen([self.exe], env=self.env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                              stderr=subprocess.STDOUT, bufsize=0) as p:
-            buf = bytearray()
+    def ceremony(self, wrong=(), tty=False):
+        """Run the tool on pipes (or on a terminal, tty=True): read the 24 printed words, press Enter, answer the
+        four "Word N:" prompts (mistyping the answers at the indexes in `wrong`). Never a fixed phrase hook."""
+        if tty:
+            master, slave = pty.openpty()
+            self.addCleanup(os.close, master)
+            io = dict(stdin=slave, stdout=slave, stderr=slave)
+        else:
+            io = dict(stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        p = subprocess.Popen([self.exe], env=self.env, bufsize=0, **io)
+        self.addCleanup(p.wait, 20)
+        self.addCleanup(lambda: p.poll() is None and p.kill())   # a failed check never leaves it waiting
+        for f in (p.stdin, p.stdout):
+            if f is not None:
+                self.addCleanup(f.close)
+        if tty:
+            os.close(slave)
+            rfd = wfd = master
+        else:
+            rfd, wfd = p.stdout.fileno(), p.stdin.fileno()
+        buf = bytearray()
 
-            def until(pattern, start):
-                deadline = time.monotonic() + 20
-                while True:
-                    m = re.compile(pattern).search(bytes(buf), start)
-                    if m:
-                        return m
-                    left = deadline - time.monotonic()
-                    ready, _, _ = select.select([p.stdout], [], [], max(left, 0))
-                    chunk = os.read(p.stdout.fileno(), 65536) if ready else b""
-                    if not chunk:
-                        self.fail("master tool stopped early: " + buf.decode(errors="replace"))
-                    buf.extend(chunk)
+        def write(b):
+            os.write(wfd, b)
 
-            p.stdin.write(b"y\n")
-            go = until(rb"Go ahead\? \[y/N\] ", 0)
-            paper = until(rb"Press Enter when written\.", go.end())
-            listed = re.findall(rb"(\d+)\. ([a-z-]+)", bytes(buf[go.end():paper.start()]))
-            self.assertEqual([int(n) for n, _ in listed], list(range(1, 25)))
-            words = [w.decode() for _, w in listed]
-            self.assertEqual(bytes(buf[go.end():paper.start()]).count(b"\n"), 4)  # six to a line
-            after = len(buf)
-            p.stdin.write(b"\n")
-            asked, pos = [], after
-            for i in range(4):
-                m = until(rb"Word (\d+): ", pos)
-                pos = m.end()
-                n = int(m[1])
-                asked.append(n)
-                p.stdin.write(("wrong" if i in wrong else words[n - 1].upper()).encode() + b"\n")
-            rest, _ = p.communicate(timeout=20)
-        out = (bytes(buf[after:]) + rest).decode()
+        def read_all():
+            while True:
+                try:
+                    c = os.read(rfd, 65536)
+                except OSError:      # the terminal closes with the process
+                    return
+                if not c:
+                    return
+                buf.extend(c)
+
+        def until(pattern, start):
+            deadline = time.monotonic() + 20
+            while True:
+                m = re.compile(pattern).search(bytes(buf), start)
+                if m:
+                    return m
+                left = deadline - time.monotonic()
+                ready, _, _ = select.select([rfd], [], [], max(left, 0))
+                try:
+                    chunk = os.read(rfd, 65536) if ready else b""
+                except OSError:
+                    chunk = b""
+                if not chunk:
+                    self.fail("master tool stopped early: " + buf.decode(errors="replace"))
+                buf.extend(chunk)
+
+        write(b"y\n")
+        go = until(rb"Go ahead\? \[y/N\] ", 0)
+        paper = until(rb"Press Enter when written\.", go.end())
+        self.assertIn(b"\033[?1049h", bytes(buf[go.end():paper.start()]))   # the words on the alternate screen
+        listed = re.findall(rb"(\d+)\. ([a-z-]+)", bytes(buf[go.end():paper.start()]))
+        self.assertEqual([int(n) for n, _ in listed], list(range(1, 25)))
+        words = [w.decode() for _, w in listed]
+        self.assertEqual(bytes(buf[go.end():paper.start()]).count(b"\n"), 4)  # six to a line
+        after = len(buf)
+        write(b"\n")
+        asked, pos = [], after
+        for i in range(4):
+            m = until(rb"Word (\d+): ", pos)
+            pos = m.end()
+            n = int(m[1])
+            asked.append(n)
+            write(("wrong" if i in wrong else words[n - 1].upper()).encode() + b"\n")
+        p.wait(timeout=20)
+        read_all()
+        out = bytes(buf[after:]).decode()
         self.assertEqual(asked, sorted(set(asked)))
         self.assertTrue(all(1 <= n <= 24 for n in asked))
         phrase = " ".join(words)
         self.assertNotIn(phrase, out)
-        self.assertEqual(out.count("\033[2J\033[H"), 2)  # cleared after the paper copy and after the check
+        self.assertEqual(out.count("\033[2J\033[H"), 1)  # cleared after the paper copy
+        # the alternate screen is left once, after the check and before anything else is printed
+        self.assertEqual(out.count("\033[?1049l"), 1)
+        self.assertNotIn("Word", out.split("\033[?1049l", 1)[1])
+        if tty:   # the typed check words are never echoed
+            self.assertFalse(any(w.upper() in out for w in words), out)
         return p.returncode, out, phrase, asked
 
     def test_create_and_replace(self):
@@ -92,6 +131,11 @@ class MasterSetTest(unittest.TestCase):
         self.assertNotEqual(canon.parse_canonical(self.master.read_bytes())["salt_b64u"], first["salt_b64u"])
         self.assertEqual((self.root / "bin/alerts").read_text().splitlines(),
                          [f"-t {paths.PREFIX}-approve alert master_set"] * 2)
+
+    def test_on_a_terminal_the_check_is_not_echoed(self):
+        rc, out, _, _ = self.ceremony(tty=True)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("TEST passed", out)
 
     def test_refusals_leave_no_hash_or_backup(self):
         rc, out, _, asked = self.ceremony(wrong=(0,))

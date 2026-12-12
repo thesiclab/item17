@@ -22,10 +22,15 @@ CHECKS = 4   # random positions typed back to prove the paper copy
 DIGEST = "addd35536511597a02fa0a9ff1e5284677b8883b83e986e43f15a3db996b903e"
 
 
-def read_back(positions):
-    """Spot check: type back four words at random positions, shown as typed. The screen is cleared
-    again right after, so nothing stays on the terminal."""
-    return [input(f"Word {p + 1}: ").strip().lower() for p in positions]
+# The ceremony runs on the terminal's alternate screen: nothing shown there reaches the normal buffer's scrollback,
+# and leaving it restores the screen as it was before the ceremony.
+ALT_ON = "\033[?1049h\033[2J\033[H"
+ALT_OFF = "\033[2J\033[?1049l"
+
+
+def read_back(tool, positions):
+    """Spot check: type back four words at random positions, with the echo off."""
+    return [tool.read_secret(f"Word {p + 1}: ").strip().lower() for p in positions]
 
 
 def main():
@@ -65,17 +70,18 @@ def main():
     tool.confirm()
     chosen = [secrets.choice(words) for _ in range(WORDS)]
     phrase = " ".join(chosen)
-    for row in range(0, WORDS, 6):  # numbered, six to a line, like a seed phrase
-        print("   ".join(f"{i + 1:2d}. {chosen[i]}" for i in range(row, min(row + 6, WORDS))))
+    print(ALT_ON, end="", flush=True)
     try:
+        for row in range(0, WORDS, 6):  # numbered, six to a line, like a seed phrase
+            print("   ".join(f"{i + 1:2d}. {chosen[i]}" for i in range(row, min(row + 6, WORDS))))
         input("Write these 24 words down. They let you enrol a new key if you lose yours. "
               "They are not stored anywhere in plain text and are never shown again. Press Enter when written.")
-    finally:
         print("\033[2J\033[H", end="", flush=True)
-    positions = sorted(secrets.SystemRandom().sample(range(WORDS), CHECKS))
-    typed = read_back(positions)
+        positions = sorted(secrets.SystemRandom().sample(range(WORDS), CHECKS))
+        typed = read_back(tool, positions)
+    finally:
+        print(ALT_OFF, end="", flush=True)
     same = all(hmac.compare_digest(t.encode(), chosen[p].encode()) for t, p in zip(typed, positions))
-    print("\033[2J\033[H", end="", flush=True)
     if not same:
         bad = [str(p + 1) for t, p in zip(typed, positions) if t != chosen[p]]
         raise ToolError(f"word mismatch at word {', '.join(bad)}; nothing written (run again: new words)")
