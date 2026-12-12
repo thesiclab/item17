@@ -128,6 +128,7 @@ or connect to an authorization service. An indicator is not proof that a particu
 | `templates/` | unit, nft, sysusers and tmpfiles templates (`@PREFIX@` and friends) |
 | `adapt/aws_ebs.py`, `docs/aws-ebs.md` | an optional AWS login adapter: grow a cloud data volume and its filesystem through fixed verbs, with an identity the session never holds |
 | `common/upgrade_verbs.py`, `docs/upgrade.md` | the upgrade gate's verb table: the fixed strings an upgrade adapter sends to a host's forced-command gate, their deny lists and the gate's answer (the adapter and the host gate come next) |
+| `adapt/approve_gate.py`, `common/door.py`, `tools/approve-enroll`, `templates/approve/@PREFIX@-approve.service` | the approval service: requests, the window, cards and cancel on one root-owned Unix socket (no network port); the doors' client; YubiKey enrolment |
 | `adapt/approve_exec.py`, `adapt/approve_gate_exec.py`, `adapt/approve_operator_wire.py` | the laptop executor: writes grants, the window and the tier list only after a verified proof; lock up |
 | `common/approve_enroll.py`, `tools/approve-master-set` | enrolment of approval keys and the 24-word recovery phrase |
 | `common/tiers.py`, `common/tiers_decide.py`, `templates/approve/`, `tools/tiers-seed` | the tier list (Free, Window, Touch per action), the pure decision for one call, and the laptop policy the list is seeded from |

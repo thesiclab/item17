@@ -6,6 +6,11 @@ change only with a migration note.
 
 ## Unreleased
 
+- Approval core, part 5: the approval service (`adapt/approve_gate.py`) on one root-owned Unix socket, no network
+  port. Doors park, check, spend and cancel through `common/door.py`; the operator lists cards, requests the window or
+  a looser tier, tightens a tier, locks up and cancels; root and signer users begin and finish with a proof, one touch
+  for a batch included. `tools/approve-enroll` enrols a YubiKey plugged into the machine. Unit template in
+  `templates/approve/`; `docs/limits.md` says what the socket trusts.
 - Approval core, part 4: the laptop executor (`adapt/approve_exec.py` with the gate verbs of
   `adapt/approve_gate_exec.py`): single-use grants, the 8-hour window, tier loosening after a verified touch and
   free tightening, key changes, the recovery phrase for enrolment only (checked before the commit, spent after its

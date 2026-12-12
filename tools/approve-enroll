@@ -1,0 +1,224 @@
+#!/usr/bin/python3 -I
+"""Enroll a YubiKey plugged into this machine (a desk key); list or remove enrolled keys (docs/approve.md).
+
+  approve-enroll --desk LABEL      touch the key to create it, then once more to prove it (before it is enrolled)
+  approve-enroll --list
+  approve-enroll --remove LABEL | --remove-all
+
+Root, at the terminal. Each change shows its plan, asks y/N, saves the old file as its undo first and ends with a TEST
+(the approval service lists the same keys). Removing the last enrolled key (--remove of the only key, or
+--remove-all) needs the recovery phrase typed here: it is checked against the stored scrypt hash and spent before
+anything is revoked. Honest limit: root at the terminal can run approve-master-set first and then remove the last key
+with the new phrase. The typed phrase stops a mistaken removal and one started by anything that is not a person at
+the terminal; it does not stop root."""
+import argparse
+import base64
+import hashlib
+import os
+import re
+import secrets
+import socket
+import subprocess
+import sys
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+from common import approve_canon as canon, approve_enroll as enroll, approve_verify as av, config, paths
+from common.approve_desk_tool import DeskTool, ToolError
+
+ETC = paths.APPROVE_ETC + '/'
+STATE = paths.APPROVE_STATE + '/exec'
+
+
+def run(tool, name, *args, **kwargs):
+    return subprocess.run([tool.binary(name), *args], check=True, env={'PATH': '/usr/bin:/bin', 'LC_ALL': 'C'},
+                          timeout=120, stdout=subprocess.PIPE, **kwargs).stdout
+
+
+def desk_key(tool, rp):
+    from common import approve_desk as desk
+    tool.binary('fido2-assert')
+    devices = sorted({m[1] for line in run(tool, 'fido2-token', '-L').decode().splitlines()
+                      if (m := re.match(r'^(/dev/hidraw[0-9]{1,3}):', line))})
+    if not devices:
+        raise ToolError('no FIDO device found')
+    device = devices[0]
+    if len(devices) > 1:
+        print('Available devices:', ', '.join(devices))
+        device = input('Device path: ').strip()
+        if device not in devices:
+            raise ToolError('not a listed device')
+    challenge = base64.b64encode(secrets.token_bytes(32)).decode()
+    user_id = base64.b64encode(secrets.token_bytes(16)).decode()
+    print('Touch your YubiKey now.', flush=True)
+    lines = run(tool, 'fido2-cred', '-M', device, 'es256',
+                input=f'{challenge}\n{rp}\nitem17-desk\n{user_id}\n'.encode()).decode().splitlines()
+    if len(lines) < 5 or lines[:2] != [challenge, rp]:
+        raise ToolError('invalid fido2-cred response')
+    new = enroll.parse_desk_credential(lines[3], lines[4], rp_id=rp)
+
+    def assert_run(args, **kwargs):
+        return subprocess.run([tool.binary('fido2-assert'), *args[1:]], **kwargs)
+
+    def prove():
+        print('TEST: touch your YubiKey again to prove it.', flush=True)
+        digest = secrets.token_bytes(32)
+        ad, sig = desk.get_assertion(device, rp, digest, base64.b64decode(lines[4], validate=True), 30,
+                                     run=assert_run)
+        if len(ad) != 37 or ad[:32] != hashlib.sha256(rp.encode()).digest() or ad[32] not in (1, 5):
+            raise ToolError('invalid proof authenticator data')
+        av.verify_signature(new.alg, new.spki_der, ad + digest, sig)
+
+    return new, prove
+
+
+def service_approvers(tool):
+    """The keys the approval service sees, asked over its socket (root may ask)."""
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as c:
+        c.settimeout(10)
+        c.connect(tool.path(paths.APPROVE_SOCKET))
+        c.sendall(canon.canonical({'v': 1, 'op': 'approvers', 'body': {}}) + b'\n')
+        with c.makefile('rb') as f:
+            answer = canon.parse(f.readline(65537))
+    if not isinstance(answer, dict) or answer.get('ok') is False or not isinstance(answer.get('approvers'), list):
+        raise ToolError('TEST failed: the approval service did not list its keys')
+    return {a.get('id') for a in answer['approvers'] if isinstance(a, dict)}
+
+
+def execute(args, tool):
+    rp_id = config.site().v('approve', 'rp_id')
+    if not rp_id:
+        raise ToolError('site config [approve] rp_id is empty')
+    path = tool.path(ETC + 'approvers.json')
+    state = av.State(tool.path(STATE))
+
+    def current():
+        try:
+            data = av.read_checked(path, tool.owner, av.APPROVERS_MAX)
+        except av.FileCheck as e:
+            if e.missing:
+                return {}
+            raise
+        return av.load_approvers(data, rp_id)
+
+    old = current()
+    removing = args.remove is not None or args.remove_all
+    targets = [v for v in old.values() if args.remove_all or v.label == args.remove]
+    prove = None
+    master = tool.path(ETC + 'master.json')
+    attempts = tool.path(STATE + '/master_attempts.json')
+    last = removing and ((args.remove_all and len(old) >= 1) or (not args.remove_all and len(old) == 1))
+    if args.list:
+        for v in old.values():
+            print(v.label, v.kind, v.alg, hashlib.sha256(v.spki_der).hexdigest()[:8])
+        return
+    tool.binary('logger')
+    if removing:
+        if not targets:
+            raise ToolError('no matching enrolled key')
+        if not args.remove_all and len(targets) != 1:
+            raise ToolError('ambiguous label')
+        if last:
+            status = enroll.master_status(master, attempts, int(time.time()))
+            if not status.set:
+                reason = ' (master_spent)' if status.spent_at is not None else ''
+                raise ToolError('last key: no recovery phrase set (run approve-master-set first)' + reason)
+            if status.locked_until:
+                raise ToolError('recovery phrase locked until '
+                                + time.strftime('%H:%M', time.localtime(status.locked_until)))
+        print('Plan: revoke and remove', ', '.join(v.label for v in targets))
+        if last:
+            print('This removes the last key: the recovery phrase is needed and will be spent '
+                  '(make a new one with approve-master-set).')
+    else:
+        label = args.desk
+        if not av.LABEL_RE.fullmatch(label) or any(v.label == label for v in old.values()):
+            raise ToolError('invalid or duplicate label')
+        new, prove = desk_key(tool, rp_id)
+        if new.id in old or new.id in av.revoked_ids(state):
+            raise ToolError('credential already enrolled or revoked')
+        print(f'Plan: enroll {label}, kind {new.kind}, alg {new.alg}, fingerprint {new.spki_sha256[:8]}')
+    tool.confirm()
+    if prove is not None:     # proven before anything is written, and never under the executor lock
+        try:
+            prove()
+        except BaseException as exc:
+            why = getattr(exc, 'reason', None) or (str(exc) if isinstance(exc, (ToolError, av.Refused)) else '') \
+                or type(exc).__name__
+            detail = getattr(exc, 'detail', '')
+            if not detail and exc.__traceback__ is not None:
+                import traceback  # code location only (file:line function), never values
+                f = traceback.extract_tb(exc.__traceback__)[-1]
+                detail = f'at {os.path.basename(f.filename)}:{f.lineno} {f.name}'
+            print(f'Proof failed ({why}{" " + detail if detail else ""}): nothing enrolled.', file=sys.stderr)
+            raise ToolError('desk proof failed') from None
+    if last:
+        password = tool.read_secret('Recovery phrase: ')  # never under the executor lock
+    with state.locked() as lock:
+        if old != current():
+            raise ToolError('approvers changed; refusing stale plan')
+        if not removing and new.id in av.revoked_ids(state):
+            raise ToolError('credential revoked while it was proven')
+        if last:
+            try:
+                enroll.master_prove_and_spend(master, attempts, password, int(time.time()), 'key-remove-desk')
+            except enroll.EnrollRefused as exc:
+                if exc.reason in ('master_wrong', 'master_locked'):
+                    tool.alert(exc.reason)
+                    raise ToolError('recovery phrase refused; nothing removed') from None
+                raise ToolError(exc.reason) from None
+            finally:
+                del password
+        print('Saving previous approvers file before writing.')
+        tool.backup(path, 0o644)
+        if removing:
+            doc = state.read('revoked.json')
+            revoked = {e['credential_id'] for e in doc['revoked']}
+            now = int(time.time())
+            doc['revoked'].extend({'credential_id': v.id, 'at': now, 'by': 'desk', 'record_nonce': None}
+                                  for v in targets if v.id not in revoked)
+            tool.backup(tool.path(STATE + '/revoked.json'), 0o600)
+            if len(canon.canonical(doc)) > av.STATE_FILE_MAX:
+                raise ToolError('revocation file too large')
+            print('Writing revocations before removing keys.')
+            state.write(lock, 'revoked.json', doc)
+            if args.remove_all:
+                enroll.atomic_json(path, {'v': 1, 'rp_id': rp_id, 'credentials': []}, 0o644,
+                                   checker=lambda b: av.load_approvers(b, rp_id))
+            else:
+                enroll.remove_credential(path, targets[0].id, allow_last=True)
+        else:
+            print('Writing the proven credential.')
+            enroll.add_credential(path, new, args.desk, int(time.time()), enrolled_by='desk')
+    for _ in targets if removing else [new]:
+        tool.alert('approver_revoked' if removing else 'approver_enrolled')
+    if removing and last:
+        tool.alert('master_used')
+        print('The recovery phrase is spent: run approve-master-set to make a new one.')
+    print('TEST: the approval service lists the same keys.')
+    expected = av.load_approvers(av.read_checked(path, tool.owner, av.APPROVERS_MAX), rp_id)
+    if set(expected) != service_approvers(tool):
+        raise ToolError('TEST failed: the approval service lists other keys')
+    print(f'TEST passed: {len(expected)} key(s).')
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.split('\n')[0])
+    group = parser.add_mutually_exclusive_group(required=True)
+    group.add_argument('--desk', metavar='LABEL')
+    group.add_argument('--remove', metavar='LABEL')
+    group.add_argument('--remove-all', action='store_true')
+    group.add_argument('--list', action='store_true')
+    args = parser.parse_args(argv)
+    try:
+        execute(args, DeskTool())
+    except (ToolError, av.Refused, av.FileCheck, enroll.EnrollRefused, OSError, ValueError, EOFError,
+            subprocess.SubprocessError, KeyError, TypeError, ImportError) as exc:
+        # Exception payloads from malformed input and binary output must not disclose key material.
+        print(f'approve-enroll: {exc if isinstance(exc, ToolError) else type(exc).__name__}', file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
