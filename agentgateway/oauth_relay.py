@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections import OrderedDict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from http.client import HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -46,7 +46,29 @@ def _invalid_constant(_value):
     raise ValueError
 
 
-def validate_request(body: bytes, tools: frozenset[str]) -> dict:
+TOOL_NAME = re.compile(r"[A-Za-z0-9_.-]{1,128}")
+# With no read_tools listed for the server, the upstream's own hints decide (readOnlyHint true AND destructiveHint
+# false); a tool that states neither must have a read-verb name and no write-verb prefix.
+READ_NAME = re.compile(r"(?:(?:get|list|describe|search)(?:_[A-Za-z0-9_.-]*)?|[A-Za-z0-9_.-]*_report)")
+WRITE_PREFIX = re.compile(r"(?:create|update|delete|clone|manage|preview|query)_")
+
+
+def _text(value, limit):
+    return isinstance(value, str) and 0 < len(value) <= limit
+
+
+def read_only_tool(name, hints) -> bool:
+    if not isinstance(hints, dict):
+        return False
+    if "readOnlyHint" in hints or "destructiveHint" in hints:
+        return hints.get("readOnlyHint") is True and hints.get("destructiveHint") is False
+    return READ_NAME.fullmatch(name) is not None and WRITE_PREFIX.match(name) is None
+
+
+def validate_request(body: bytes) -> dict:
+    """The client's request rebuilt from known fields only: initialize keeps protocolVersion and clientInfo (no client
+    capabilities: this relay supports neither callbacks nor a server-to-client stream), tools/call keeps name and
+    arguments, tools/list keeps cursor; client _meta is never forwarded."""
     try:
         obj = json.loads(body, object_pairs_hook=_unique, parse_constant=_invalid_constant)
         if not isinstance(obj, dict) or obj.get("jsonrpc") != "2.0" or obj.keys() - {"jsonrpc", "method", "id", "params"}:
@@ -62,14 +84,51 @@ def validate_request(body: bytes, tools: frozenset[str]) -> dict:
         params = obj.get("params", {})
         if not isinstance(params, dict):
             raise ValueError
-        if method == "tools/call":
-            if not isinstance(params.get("name"), str) or not isinstance(params.get("arguments", {}), dict):
+        if method == "initialize":
+            version, info = params.get("protocolVersion"), params.get("clientInfo")
+            if (not isinstance(version, str) or not VERSION.fullmatch(version) or not isinstance(info, dict)
+                    or not all(_text(info.get(k), 256) for k in ("name", "version"))):
                 raise ValueError
-            if params["name"] not in tools:
-                raise Refused(403)
-        return obj
+            params = {"protocolVersion": version, "capabilities": {},
+                      "clientInfo": {"name": info["name"], "version": info["version"]}}
+        elif method == "tools/call":
+            name = params.get("name")
+            if (params.keys() - {"name", "arguments", "_meta"} or not isinstance(name, str)
+                    or not TOOL_NAME.fullmatch(name) or not isinstance(params.get("arguments", {}), dict)):
+                raise ValueError
+            params = {k: params[k] for k in ("name", "arguments") if k in params}
+        else:
+            keys = {"cursor", "_meta"} if method == "tools/list" else {"_meta"}
+            if params.keys() - keys or not isinstance(params.get("cursor", ""), str):
+                raise ValueError
+            params.pop("_meta", None)
+        out = {k: obj[k] for k in ("jsonrpc", "id", "method") if k in obj}
+        if params:
+            out["params"] = params
+        if len(json.dumps(out, separators=(",", ":"), allow_nan=False)) > REQUEST_CAP:
+            raise ValueError
+        return out
     except (ValueError, RecursionError):
         raise Refused(400) from None
+
+
+def _initialize(result) -> dict:
+    version, info, caps = result.get("protocolVersion"), result.get("serverInfo"), result.get("capabilities")
+    if (not isinstance(version, str) or not VERSION.fullmatch(version) or not isinstance(info, dict)
+            or not all(_text(info.get(k), 256) for k in ("name", "version")) or not isinstance(caps, dict)):
+        raise ValueError
+    return {"protocolVersion": version, "capabilities": {"tools": {}} if "tools" in caps else {},
+            "serverInfo": {"name": info["name"], "version": info["version"]}}
+
+
+def _journal(text: str) -> None:
+    """One journal line (names and counts only); the unit's stdout is closed. A missing journal is not an error."""
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as j:
+            j.sendto(f"SYSLOG_IDENTIFIER={paths.PREFIX}-oauth-mcp\nPRIORITY=5\nMESSAGE={text}\n".encode("ascii", "replace"),
+                     "/run/systemd/journal/socket")
+    except OSError:
+        pass
 
 
 def connecting_uid(sock) -> int | None:
@@ -91,10 +150,11 @@ def connecting_uid(sock) -> int | None:
     return None
 
 
-@dataclass(frozen=True)
+@dataclass
 class Session:
     upstream_id: str | None
     protocol: str | None
+    advertised: set = field(default_factory=set)   # tools this session's tools/list showed (the only callable ones)
 
 
 class Sessions:
@@ -166,36 +226,87 @@ class Relay:
         if not re.fullmatch(rb"[A-Za-z0-9_-]{43}", hop):
             raise OAuthError("invalid OAuth relay credential")
         self.upstream = upstream
-        self.tools = frozenset(tools)
+        self.tools = frozenset(tools)          # [mcp.servers.<name>] read_tools; empty: the upstream's hints decide
         self.hop = hop
         self.tokens = tokens
         self.opener = opener
         self.sessions = Sessions()
+        self.blocked: set[str] = set()         # a tool refused once stays refused until a restart
 
-    def call(self, request, session_id):
-        initialize = request["method"] == "initialize"
-        if initialize and session_id is not None:
-            raise Refused(400)
-        headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
-        if session_id is not None:
+    def allowed(self, name: str, hints) -> bool:
+        if self.tools:
+            return name in self.tools
+        return read_only_tool(name, hints)
+
+    def _discovery(self, result) -> tuple[dict, set]:
+        tools = result.get("tools")
+        if not isinstance(tools, list):
+            raise ValueError
+        kept, denied, invalid = {}, set(), 0
+        for tool in tools:
+            name = tool.get("name") if isinstance(tool, dict) else None
+            if not isinstance(name, str) or not TOOL_NAME.fullmatch(name):
+                invalid += 1
+                continue
+            hints = tool.get("annotations", {})
+            if not self.allowed(name, hints):
+                denied.add(name)
+                continue
+            schema = tool.get("inputSchema")
+            if isinstance(schema, dict) and schema.get("type") == "object" and name not in kept:
+                entry = {"name": name, "inputSchema": schema}
+                if isinstance(tool.get("description"), str):
+                    entry["description"] = tool["description"]
+                if isinstance(tool.get("outputSchema"), dict) and tool["outputSchema"].get("type") == "object":
+                    entry["outputSchema"] = tool["outputSchema"]
+                if isinstance(hints, dict) and hints:
+                    entry["annotations"] = {k: hints[k] for k in ("readOnlyHint", "destructiveHint", "idempotentHint",
+                                                                  "openWorldHint") if type(hints.get(k)) is bool}
+                kept[name] = entry
+        clean = {"tools": [e for n, e in kept.items() if n not in self.blocked and n not in denied]}
+        if "nextCursor" in result:
+            if not isinstance(result["nextCursor"], str):
+                raise ValueError
+            clean["nextCursor"] = result["nextCursor"]
+        names = sorted(e["name"] for e in clean["tools"])
+        _journal(f"discovery: upstream listed {len(tools)}; kept {len(names)} [{','.join(names[:100])}]; "
+                 f"refused {len(denied)} [{','.join(sorted(denied)[:100])}]; invalid names {invalid}; "
+                 f"next page {'yes' if 'nextCursor' in result else 'no'}")
+        return clean, denied
+
+    def call(self, request, session_id, protocol=None):
+        method = request["method"]
+        initialize = method == "initialize"
+        session = None
+        if initialize:
+            if session_id is not None:
+                raise Refused(400)
+        else:
+            if session_id is None:
+                raise Refused(400)
             session = self.sessions.get(session_id)
+            if protocol != session.protocol:
+                raise Refused(400)
+            tool = request.get("params", {}).get("name") if method == "tools/call" else None
+            if tool is not None and (tool not in session.advertised or tool in self.blocked):
+                raise Refused(403)
+        headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
+        if session is not None:
             if session.upstream_id is not None:
                 headers["Mcp-Session-Id"] = session.upstream_id
-            if session.protocol is not None:
-                headers["Mcp-Protocol-Version"] = session.protocol
+            headers["Mcp-Protocol-Version"] = session.protocol
+        body = json.dumps(request, separators=(",", ":"), allow_nan=False).encode()
+        token = None
         try:
-            body = json.dumps(request, separators=(",", ":"), allow_nan=False).encode()
-        except ValueError:
-            raise Refused(400) from None
-        try:
-            headers["Authorization"] = "Bearer " + self.tokens.bearer()
+            token = self.tokens.bearer()
+            headers["Authorization"] = "Bearer " + token
             with self.opener.open(Request(self.upstream, body, headers), timeout=15) as response:
                 status = response.status
-                if status == 202:
-                    if request["method"] != "notifications/initialized":
+                if status in (202, 204):
+                    if method != "notifications/initialized":
                         raise Refused(502)
-                    return 202, None, b"", None
-                if status != 200:
+                    return status, None, b"", None
+                if status != 200 or method == "notifications/initialized":
                     raise Refused(502)
                 kinds = response.headers.get_all("Content-Type", [])
                 kind = response.headers.get_content_type()
@@ -203,38 +314,68 @@ class Relay:
                         or "Content-Encoding" in response.headers):
                     raise Refused(502)
                 upstream_ids = response.headers.get_all("Mcp-Session-Id", [])
-                if len(upstream_ids) > 1 or (upstream_ids and not SESSION.fullmatch(upstream_ids[0])):
+                if len(upstream_ids) > 1 or (upstream_ids and not re.fullmatch(r"[!-~]{1,8192}", upstream_ids[0])):
                     raise Refused(502)
                 lengths = response.headers.get_all("Content-Length", [])
                 if lengths and (len(lengths) != 1 or not re.fullmatch(r"[0-9]{1,9}", lengths[0])
                                 or int(lengths[0]) > RESPONSE_CAP):
                     raise Refused(502)
-                if kind == "text/event-stream" and "id" in request:
-                    payload, reply = _event_response(response, request["id"])
+                if kind == "text/event-stream":
+                    _wire, reply = _event_response(response, request["id"])
                 else:
                     payload = response.read(RESPONSE_CAP + 1)
                     if len(payload) > RESPONSE_CAP or (lengths and len(payload) != int(lengths[0])):
                         raise Refused(502)
-                    reply = _matching_response(payload, request["id"]) if "id" in request else None
+                    reply = _matching_response(payload, request["id"])
                     if reply is None:
                         raise Refused(502)
+                upstream_protocol = response.headers.get("Mcp-Protocol-Version")
         except HTTPError as exc:
             exc.close()
+            if exc.code == 401 and token is not None:
+                self.tokens.invalidate(token)
+                raise Refused(401) from None
             if exc.code == 404 and session_id is not None:
                 self.sessions.remove(session_id)
                 raise Refused(404) from None
             raise Refused(502) from None
-        except (OAuthError, OSError, URLError, HTTPException, ValueError):
+        except (OAuthError, OSError, URLError, HTTPException, ValueError, RecursionError):
             raise Refused(502) from None
 
+        # Rebuild the answer from known fields only: an upstream error or a failed tool is one fixed line.
+        clean = {"jsonrpc": "2.0", "id": request["id"]}
+        denied: set = set()
+        try:
+            if "error" in reply:
+                clean["error"] = {"code": -32603, "message": "upstream request failed"}
+            else:
+                result = reply["result"]
+                if not isinstance(result, dict):
+                    raise ValueError
+                if initialize:
+                    result = _initialize(result)
+                    if upstream_protocol not in (None, result["protocolVersion"]):
+                        raise ValueError
+                elif method == "tools/list":
+                    result, denied = self._discovery(result)
+                elif result.get("isError") is True:
+                    result = {"isError": True, "content": [{"type": "text", "text": "upstream tool failed"}]}
+                clean["result"] = result
+            encoded = json.dumps(clean, separators=(",", ":"), allow_nan=False).encode()
+        except (ValueError, KeyError, TypeError, RecursionError):
+            raise Refused(502) from None
+        if len(encoded) > RESPONSE_CAP or token.encode() in encoded or self.hop in encoded:
+            raise Refused(502)
         relay_id = None
-        if initialize and "error" not in reply:
-            result = reply["result"]
-            protocol = result.get("protocolVersion") if isinstance(result, dict) else None
-            if not isinstance(protocol, str) or not VERSION.fullmatch(protocol):
-                raise Refused(502)
-            relay_id = self.sessions.add(Session(upstream_ids[0] if upstream_ids else None, protocol))
-        return status, kind, payload, relay_id
+        if "result" in clean:
+            if initialize:
+                # even a stateless upstream gets a distinct session (its own discovery scope) per client
+                relay_id = self.sessions.add(Session(upstream_ids[0] if upstream_ids else None,
+                                                     clean["result"]["protocolVersion"]))
+            elif method == "tools/list":
+                self.blocked.update(denied)
+                session.advertised.update(e["name"] for e in clean["result"]["tools"])
+        return 200, "application/json", encoded, relay_id
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -292,7 +433,10 @@ class Handler(BaseHTTPRequestHandler):
             body = self.rfile.read(size)
             if len(body) != size:
                 raise Refused(400)
-            reply = relay.call(validate_request(body, relay.tools), session)
+            protocol = _one(self.headers, "Mcp-Protocol-Version")
+            if protocol is not None and not VERSION.fullmatch(protocol):
+                raise Refused(400)
+            reply = relay.call(validate_request(body), session, protocol)
         except Refused as exc:
             self._reply(exc.status)
         else:

@@ -1,6 +1,8 @@
 """Enroll a public OAuth client and keep its refresh grant out of the gateway."""
 from __future__ import annotations
 
+import dataclasses
+
 import argparse
 import base64
 from dataclasses import asdict, dataclass
@@ -269,7 +271,8 @@ def _exchange(endpoint, fields, previous=None):
 
 
 class TokenManager:
-    """Serialize refreshes and persist a rotated grant before releasing the access token."""
+    """Serialize refreshes and persist a rotated grant before releasing the access token. A failed refresh is never
+    retried in the same call; the next request tries again (an error names no credential)."""
 
     def __init__(self, store: GrantStore, oauth: dict, upstream: str):
         self.store = store
@@ -278,26 +281,32 @@ class TokenManager:
         self.lock = threading.Lock()
         self.access = None
         self.expires = 0.0
-        self.failed = False
+
+    def invalidate(self, rejected: str) -> None:
+        """Discard only the bearer the resource server rejected (a 401), so the next request refreshes."""
+        with self.lock:
+            if self.access == rejected:
+                self.access, self.expires = None, 0.0
 
     def bearer(self) -> str:
         with self.lock:
-            if self.failed:
-                raise OAuthError("OAuth refresh stopped after a failure")
             started = time.monotonic()
-            if started < self.expires:
+            if self.access is not None and started < self.expires:
                 return self.access
+            self.access = None
             grant = self.grant
-            self.failed = True
-            access, refresh, life = _exchange(grant.endpoints["token"], {
-                "grant_type": "refresh_token", "client_id": grant.client_id,
-                "refresh_token": grant.refresh_token, "resource": grant.resource,
-            }, grant.refresh_token)
+            fields = {"grant_type": "refresh_token", "client_id": grant.client_id,
+                      "refresh_token": grant.refresh_token, "resource": grant.resource}
+            if grant.scope:
+                fields["scope"] = grant.scope
+            access, refresh, life = _exchange(grant.endpoints["token"], fields, grant.refresh_token)
             if refresh != grant.refresh_token:
-                grant.refresh_token = refresh
-                self.store.save(grant)
-            self.access, self.expires = access, started + life - min(30, life / 10)
-            self.failed = False
+                rotated = dataclasses.replace(grant, refresh_token=refresh)
+                self.store.save(rotated)      # saved before the new access token is used; memory follows the disk
+                self.grant = rotated
+            if time.monotonic() >= started + life:
+                raise OAuthError("OAuth access token expired during refresh")
+            self.access, self.expires = access, started + life - min(30, life / 2)
             return access
 
 

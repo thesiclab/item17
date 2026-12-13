@@ -6,6 +6,9 @@ change only with a migration note.
 
 ## Unreleased
 
+- The OAuth MCP relay rebuilds every answer from known fields, offers only tools a session listed, can let the
+  server's read-only hints decide when `read_tools` is empty, and refreshes after a 401
+  ([#138](https://github.com/thesiclab/item17/issues/138)).
 - MCP routes can use an [operator-enrolled OAuth grant](docs/mcp-oauth.md) through a read-only loopback relay.
 - The vault front, `item17 vault` ([docs/vault.md](docs/vault.md),
   [#143](https://github.com/thesiclab/item17/issues/143)): a vault door with Proton Pass and 1Password as optional
