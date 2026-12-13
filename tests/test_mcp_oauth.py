@@ -169,9 +169,10 @@ class OAuthChecks(unittest.TestCase):
                 with patch.object(store, "save", side_effect=oauth.OAuthError("could not save")):
                     with self.assertRaisesRegex(oauth.OAuthError, "could not save"):
                         manager.bearer()
-                with self.assertRaisesRegex(oauth.OAuthError, "stopped after a failure"):
-                    manager.bearer()
-                exchange.assert_called_once()
+                    # a failed refresh is not retried in that call; the next request tries again
+                    with self.assertRaisesRegex(oauth.OAuthError, "could not save"):
+                        manager.bearer()
+                self.assertEqual(exchange.call_count, 2)
             self.assertEqual(store.load().refresh_token, "old-refresh")
             lock = oauth.lock_grant(directory)
             try:
@@ -210,6 +211,13 @@ class FakeUpstream(BaseHTTPRequestHandler):
 
 def json_reply(id, result):
     return json.dumps({"jsonrpc": "2.0", "id": id, "result": result}).encode()
+
+
+INIT = {"jsonrpc": "2.0", "id": 0, "method": "initialize",
+        "params": {"protocolVersion": "2025-03-26", "capabilities": {"sampling": {}}, "_meta": {"x": 1},
+                   "clientInfo": {"name": "job", "version": "1"}}}
+TOOLS = [{"name": "search", "inputSchema": {"type": "object"}, "annotations": {"readOnlyHint": True}},
+         {"name": "write", "inputSchema": {"type": "object"}}]
 
 
 class RelayChecks(unittest.TestCase):
@@ -297,13 +305,19 @@ class RelayChecks(unittest.TestCase):
             # A token arriving upstream must already have its rotation committed.
             if store.load().refresh_token != "rotated":
                 return 500, {}, b"rotation was not saved"
+            request = json.loads(raw)
+            if request["method"] == "initialize":
+                data = json_reply(request["id"], {"protocolVersion": "2025-03-26", "capabilities": {"tools": {}, "x": 1},
+                                                  "serverInfo": {"name": "fake", "version": "1"}})
+                return 200, {"Content-Type": "application/json", "Mcp-Session-Id": "server-session",
+                             "Set-Cookie": "hidden"}, data
             if answer:
                 return answer(raw)
-            request = json.loads(raw)
             if request["method"] == "notifications/initialized":
                 return 202, {}, b""
-            data = json_reply(request["id"], {"protocolVersion": "2025-03-26"})
-            return 200, {"Content-Type": "application/json", "Mcp-Session-Id": "server-session", "Set-Cookie": "hidden"}, data
+            if request["method"] == "tools/list":
+                return 200, {"Content-Type": "application/json"}, json_reply(request["id"], {"tools": TOOLS})
+            return 200, {"Content-Type": "application/json"}, json_reply(request["id"], {"content": []})
         upstream.answer = normal
         opener = build_opener(ProxyHandler({}), oauth.NoRedirect(), HTTPSHandler(context=self.tls))
         with serving(upstream) as port, patch.object(oauth, "DIRECT", opener), config.using(config.parse(doc())):
@@ -314,6 +328,11 @@ class RelayChecks(unittest.TestCase):
             transport = relay.Relay(origin + "/mcp", ["search"], HOP, manager, opener=opener)
             with serving(relay.Server(0, transport, self.server_tls, os.getuid() if uid is None else uid)) as endpoint:
                 yield endpoint, upstream.received, store
+
+    def session(self, endpoint):
+        status, headers, _ = self.call(endpoint, INIT)
+        self.assertEqual(status, 200)
+        return {"Mcp-Session-Id": headers["Mcp-Session-Id"], "Mcp-Protocol-Version": "2025-03-26"}
 
     def call(self, endpoint, obj, headers=None, *, path="/mcp", method="POST"):
         conn = HTTPSConnection(LOOPBACK, endpoint, timeout=3, context=self.tls)
@@ -327,21 +346,31 @@ class RelayChecks(unittest.TestCase):
 
     def test_rotation_and_session_translation_and_no_client_headers(self):
         with self.pipeline() as (endpoint, received, store):
-            status, headers, _ = self.call(endpoint, {"jsonrpc": "2.0", "id": 1, "method": "initialize"},
-                                           {"Authorization": "fake-client-token", "X-Job-Header": "private", "Cookie": "hidden"})
+            status, headers, body = self.call(endpoint, INIT, {"Authorization": "fake-client-token",
+                                                               "X-Job-Header": "private", "Cookie": "hidden"})
             local = headers["Mcp-Session-Id"]
             self.assertEqual(status, 200)
             self.assertIsNotNone(local)
             self.assertNotEqual(local, "server-session")
             self.assertNotIn("Set-Cookie", headers)
-            self.assertEqual(self.call(endpoint, {"jsonrpc": "2.0", "method": "notifications/initialized"},
-                                       {"Mcp-Session-Id": local, "Mcp-Protocol-Version": "wrong"})[0], 202)
-            self.assertEqual(self.call(endpoint, {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "search"}},
-                                       {"Mcp-Session-Id": local})[0], 200)
-            self.assertEqual(self.call(endpoint, {"jsonrpc": "2.0", "id": 3, "method": "tools/list"},
+            self.assertEqual(json.loads(body)["result"]["capabilities"], {"tools": {}})
+            s = {"Mcp-Session-Id": local, "Mcp-Protocol-Version": "2025-03-26"}
+            note = {"jsonrpc": "2.0", "method": "notifications/initialized"}
+            self.assertEqual(self.call(endpoint, note, s | {"Mcp-Protocol-Version": "2024-01-01"})[0], 400)
+            self.assertEqual(self.call(endpoint, note, s)[0], 202)
+            call = {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "search"}}
+            self.assertEqual(self.call(endpoint, call, s)[0], 403)     # not advertised yet
+            status, _, body = self.call(endpoint, {"jsonrpc": "2.0", "id": 3, "method": "tools/list"}, s)
+            self.assertEqual([t["name"] for t in json.loads(body)["result"]["tools"]], ["search"])
+            self.assertEqual(self.call(endpoint, call, s)[0], 200)
+            write = {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "write"}}
+            self.assertEqual(self.call(endpoint, write, s)[0], 403)
+            self.assertEqual(self.call(endpoint, {"jsonrpc": "2.0", "id": 5, "method": "tools/list"},
                                        {"Mcp-Session-Id": "server-session"})[0], 404)
         self.assertEqual(store.load().refresh_token, "rotated")
-        token, init, notify, tool = received
+        token, init, notify, listing, tool = received
+        self.assertEqual(json.loads(init[2])["params"], {"protocolVersion": "2025-03-26", "capabilities": {},
+                                                         "clientInfo": {"name": "job", "version": "1"}})
         self.assertEqual(token[0], "/token")
         self.assertEqual(parse_qs(token[2].decode())["refresh_token"], ["old"])
         self.assertEqual(init[1]["Authorization"], "Bearer fake-access")
@@ -356,7 +385,8 @@ class RelayChecks(unittest.TestCase):
             for status, body, headers in (
                 (403, b"", {"X-Host1-Hop": "wrong"}), (403, b"", {"X-Host1-Hop": ""}),
                 (403, base | {"method": "ping"}, {}), (403, base | {"method": "resources/list"}, {}),
-                (403, base | {"method": "tools/call", "params": {"name": "write"}}, {}),
+                (400, base | {"method": "tools/call", "params": {"name": "write"}}, {}),   # no session
+                (400, base, {}),
                 (400, base | {"method": "tools/call", "params": {"name": "search", "arguments": []}}, {}),
                 (400, base | {"method": "tools/call"}, {}), (400, base | {"extra": "data"}, {}),
                 (400, base | {"method": "notifications/initialized"}, {}), (400, [base], {}),
@@ -378,12 +408,37 @@ class RelayChecks(unittest.TestCase):
             self.assertEqual(received, [])
 
     def test_sse_ends_at_matching_reply(self):
-        data = b": keepalive\r\n\r\ndata: " + json_reply(1, {}) + b"\r\n\r\n"
+        data = b": keepalive\r\n\r\ndata: " + json_reply(1, {"tools": TOOLS, "secretField": 1}) + b"\r\n\r\n"
         def answer(_raw):
             return 200, {"Content-Type": "text/event-stream"}, data + b"data: unrelated\n\n"
         with self.pipeline(answer=answer) as (endpoint, _, _):
-            status, headers, body = self.call(endpoint, {"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
-        self.assertEqual((status, headers.get_content_type(), body), (200, "text/event-stream", data))
+            s = self.session(endpoint)
+            status, headers, body = self.call(endpoint, {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, s)
+        self.assertEqual((status, headers.get_content_type()), (200, "application/json"))
+        self.assertEqual(json.loads(body), {"jsonrpc": "2.0", "id": 1, "result": {"tools": [
+            {"name": "search", "inputSchema": {"type": "object"}, "annotations": {"readOnlyHint": True}}]}})
+
+    def test_upstream_errors_are_one_fixed_line(self):
+        def answer(raw):
+            rid = json.loads(raw)["id"]
+            if json.loads(raw)["method"] == "tools/list":
+                return 200, {"Content-Type": "application/json"}, json_reply(rid, {"tools": TOOLS})
+            return 200, {"Content-Type": "application/json"}, json.dumps(
+                {"jsonrpc": "2.0", "id": rid, "error": {"code": 1, "message": "secret detail"}}).encode()
+        with self.pipeline(answer=answer) as (endpoint, _, _):
+            s = self.session(endpoint)
+            self.call(endpoint, {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, s)
+            _, _, body = self.call(endpoint, {"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                                              "params": {"name": "search"}}, s)
+        self.assertEqual(json.loads(body)["error"], {"code": -32603, "message": "upstream request failed"})
+
+    def test_no_read_tools_listed_means_the_hints_and_names_decide(self):
+        for name, hints, ok in (("get_report", {}, True), ("list_items", {}, True), ("create_get", {}, False),
+                                ("delete_x", {"readOnlyHint": True}, False), ("delete_x", {"readOnlyHint": True,
+                                "destructiveHint": False}, True), ("search", {"readOnlyHint": False}, False),
+                                ("update_report", {}, False)):
+            with self.subTest(name=name, hints=hints):
+                self.assertEqual(relay.read_only_tool(name, hints), ok)
 
     def test_upstream_response_refusals(self):
         for status, hdrs, body in (
@@ -396,9 +451,10 @@ class RelayChecks(unittest.TestCase):
         ):
             with self.subTest(status=status, hdrs=hdrs), patch.object(relay, "RESPONSE_CAP", 512):
                 with self.pipeline(answer=lambda _raw: (status, hdrs, body)) as (endpoint, received, _):
-                    actual, _, raw = self.call(endpoint, {"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
-                self.assertEqual((actual, raw), (502, b""))
-                self.assertEqual([path for path, _, _ in received], ["/token", "/mcp"])
+                    s = self.session(endpoint)
+                    actual, _, raw = self.call(endpoint, {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, s)
+                self.assertEqual((actual, raw), (401 if status == 401 else 502, b""))
+                self.assertEqual([path for path, _, _ in received], ["/token", "/mcp", "/mcp"])
 
 
 if __name__ == "__main__":

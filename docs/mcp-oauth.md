@@ -15,7 +15,10 @@ read_tools = ["search"]
 oauth = { issuer = "https://mcp.example.com", scope = "mcp", port = 15170 }
 ```
 
-- `url` is the HTTPS MCP endpoint. `read_tools` is the site's allowed set, empty by default. List only read tools you trust.
+- `url` is the HTTPS MCP endpoint. `read_tools` is the site's allowed set. List only read tools you trust. Left empty,
+  the server's own hints decide: a tool is offered only when it says `readOnlyHint = true` and `destructiveHint = false`;
+  a tool that states neither must have a read-verb name (`get`, `list`, `describe`, `search`, or `..._report`) and no
+  write-verb prefix (`create_`, `update_`, `delete_`, `clone_`, `manage_`, `preview_`, `query_`).
 - `oauth.issuer` is the HTTPS authorization server issuer. `oauth.scope` is the space-separated scope to request, empty by default.
 - `oauth.resource` defaults to `url` if omitted or empty. Set an HTTPS resource URL if the provider expects a different one.
 - `oauth.port` is a required, unused loopback port for this relay. Do not add it to `[ports]`.
@@ -41,5 +44,13 @@ To enrol again, stop that relay first, run the same command, and start the relay
 ## What it refuses
 
 The relay accepts only `initialize`, `notifications/initialized`, `tools/list` and allowed `tools/call` requests. It does not take batches or open client GET streams. It exchanges session IDs for local handles and does not copy client headers upstream. Requests over 256 KiB and replies over 16 MiB are refused. A POST event-stream reply is read through the matching response and then closed.
+
+Every answer is rebuilt from known fields: `initialize` keeps the protocol version, the server's name and version and
+whether it has tools; `tools/list` keeps only allowed tools (name, input and output schema, description, hints); an
+upstream error or a failed tool call becomes one fixed line. A tool can be called only after the same session's
+`tools/list` showed it, and a tool refused once stays refused until the relay restarts. Client capabilities and `_meta`
+are never forwarded. Each session must keep sending the protocol version it agreed. A 401 from the server drops the
+access token so the next request refreshes. Each `tools/list` page writes one journal line with tool names and counts,
+never schemas or bodies.
 
 The relay does not follow upstream redirects, use an environment proxy, or send OAuth data to a new endpoint learned at run time. It saves a rotated refresh grant before using the new access token. It does not log URLs, tokens, headers, or message contents to the journal.

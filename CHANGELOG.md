@@ -6,6 +6,9 @@ change only with a migration note.
 
 ## Unreleased
 
+- The OAuth MCP relay rebuilds every answer from known fields, offers only tools a session listed, can let the
+  server's read-only hints decide when `read_tools` is empty, and refreshes after a 401
+  ([#138](https://github.com/thesiclab/item17/issues/138)).
 - MCP routes can use an [operator-enrolled OAuth grant](docs/mcp-oauth.md) through a read-only loopback relay.
 - An optional [healer](docs/heal.md): every 5 minutes it clears stale failure reports, restarts listed always-on
   units and reloads changed unit files, and sends one alert for everything else. It never starts a one-shot unit
