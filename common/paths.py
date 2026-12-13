@@ -49,6 +49,7 @@ def table(s: "config.Site | None" = None) -> dict:
         "APPROVE_STATE": f"/var/lib/{p}-approve",              # exec/ (0700) and gate/ (0755, read by the doors)
         "APPROVE_SOCKET": f"/run/{p}-approve/approve.sock",    # the approval service's one Unix socket
         "APPROVE_ENROLL": f"/run/{p}-approve-enroll",          # open only while approve-enroll adds a first browser key
+        "APPROVE_PUSH_SUBS": f"/srv/pub/{p}-approve-push/subscriptions.json",  # phones that opted in (push class reads)
         "APPROVE_INDICATOR": f"/srv/pub/{p}-approve/indicator.json",  # the touch circle's state (desk touch service)
         "SAS_APPROVAL_SOCKET": f"/run/{p}-sas-approval/approval.sock",
         "SAS_STATUS": f"/srv/pub/{p}-mode/status.json",       # the root-published Sas lease

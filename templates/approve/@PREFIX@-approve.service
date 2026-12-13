@@ -14,6 +14,7 @@ ExecStart=@PY@ -I @FW_LIB@/adapt/approve_gate.py
 Restart=always
 RestartSec=2
 ReadWritePaths=/etc/@PREFIX@/approve
+ReadWritePaths=-/srv/pub/@PREFIX@-approve-push
 RestrictAddressFamilies=AF_UNIX
 IPAddressDeny=any
 PrivateNetwork=yes

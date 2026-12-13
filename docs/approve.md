@@ -227,6 +227,32 @@ PREFIX-approve-cert.timer`. Enrol the first phone key with `tools/approve-enroll
 `https://<rp_id>/e/<token>`, the phone creates the passkey there, and you type the 8-hex fingerprint the page shows.
 On Android, open the page in Chrome and choose Install app.
 
+## Phone alerts
+
+A phone that opted in rings when something new waits for a touch. The push carries nothing: no request, no text, no
+approval power. The phone's service worker asks the approval page what waits and shows one alert ("Approval
+needed" with up to four titles); tapping it opens the batch view, where one fingerprint approves what is shown.
+
+- **Opt in** on the page (home page, Phone alerts, once per phone): the browser subscribes with the page's VAPID
+  public key (`GET /api/push/key`), the approval service gives a one-time token (`push/begin`), the phone's own
+  passkey (never the desk key) signs `SHA-256("item17-approve-push/v1\n" + canonical({"endpoint","token",
+  "p256dh","auth"}))` and `push/finish` writes the subscription to `/srv/pub/<prefix>-approve-push/subscriptions.json`
+  (root:job-<push class> 0640, at most 8). Turning one off (`push/off`) is free. Every change sends an alert
+  (kind `approve-push`, root only), so a phone nobody added is seen. Chrome's push service only
+  (`https://fcm.googleapis.com/...`).
+- **The push class** (`jobs/approve_push/push.py`, example manifest `examples/classes/approve-push/job.toml`) reads
+  the circle file and the subscriptions. When the circle is red and a request id is new for a phone, it waits 3 s (a
+  burst gives one push) and sends ONE payload-free push to that phone, at most one per 20 s, through the gateway route
+  `webpush`. The class signs its own VAPID token with its sealed `vapid-key`; the route is pass-through (agentgateway
+  adds no credential) and the gate passes only `POST /webpush/(fcm/send|wp)/<token>` with no body, a `vapid t=, k=`
+  Authorization, TTL, Urgency and Topic. A phone the push service calls gone (404/410) is never pushed again.
+- The away reminder (Desk touch) stays the fallback.
+
+Setup, as root: set `[approve] push_class = "approve-push"`, add `vapid-key` to `[credentials] raw`, install the class
+(`item17 install-class`), then `tools/approve-push-key` (makes the subscriptions folder, a new VAPID key sealed for the
+class, and `/etc/<prefix>/approve/push.json` with its public half; replacing the key means every phone opts in
+again). Restart the approval service and the class, then turn on Phone alerts on the page.
+
 ## The session hook
 
 `hooks/session_gate.py` is the guard every tool call of the agent's session passes through (Trailcam's Item 17

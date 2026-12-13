@@ -1,5 +1,5 @@
 """The public examples: every examples/classes manifest parses against examples/site.toml (with the backup class
-named in read_everything and the two raw credentials listed, as the example comments say), and generates units."""
+named in read_everything and the raw credentials listed, as the example comments say), and generates units."""
 
 import json
 import os
@@ -40,7 +40,7 @@ class Examples(unittest.TestCase):
         with open(os.path.join(ROOT, "examples", "site.toml"), encoding="utf-8") as f:
             text = f.read()
         text = text.replace('read_everything = []  ', 'read_everything = ["backup"]  ', 1)
-        text = text.replace('raw = []  ', 'raw = ["restic", "claude-token"]  ', 1)
+        text = text.replace('raw = []  ', 'raw = ["restic", "claude-token", "vapid-key"]  ', 1)
         d = tempfile.mkdtemp()
         self.addCleanup(lambda: __import__("shutil").rmtree(d, True))
         p = os.path.join(d, "site.toml")
@@ -53,7 +53,7 @@ class Examples(unittest.TestCase):
     def test_example_classes_parse_and_generate(self):
         with config.using(self.site()):
             ms = load_dir(CLASSES)
-            self.assertEqual(sorted(ms), ["agent-weekly", "backup", "claude-digest", "daily-score", "key-sweep",
+            self.assertEqual(sorted(ms), ["agent-weekly", "approve-push", "backup", "claude-digest", "daily-score", "key-sweep",
                                           "publish-report", "status-bot"])
             for m in ms.values():
                 files = generate.files_for(m)

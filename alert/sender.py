@@ -36,8 +36,9 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from common import paths  # noqa: E402
 from common.log import Log  # noqa: E402
 
-KINDS = ("job-failed", "probe-failed", "check", "gateway", "approve-away", "heal-alert", "heal-daily")
-ROOT_KINDS = ("approve-away",)     # only the root approval service may send these
+KINDS = ("job-failed", "probe-failed", "check", "gateway", "approve-away", "approve-push", "heal-alert",
+         "heal-daily")
+ROOT_KINDS = ("approve-away", "approve-push")     # only the root approval service may send these
 REQUEST_RE = re.compile(r"^q[0-9]{14}-[0-9a-f]{8}$")
 EPOCH_MIN, EPOCH_MAX = 1_600_000_000, 4_000_000_000
 HOPS = ("mint", "bridge", "gate", "agentgateway", "upstream", "telegram", "nft", "unknown")
@@ -101,6 +102,12 @@ def sanitize(msg) -> dict:
                 not isinstance(more, int) or isinstance(more, bool) or not 0 <= more <= 1000:
             raise Rejected("bad approve-away")
         return {"kind": kind, "request": rid, "since": since, "more": more}
+    if kind == "approve-push":
+        # a phone turned phone alerts on or off on the approval page (the subscription's 8-hex id only)
+        if set(msg) != {"kind", "on", "id"} or not isinstance(msg["on"], bool) or not isinstance(msg["id"], str) or \
+                not re.fullmatch(r"[0-9a-f]{8}", msg["id"]):
+            raise Rejected("bad approve-push")
+        return {"kind": kind, "on": msg["on"], "id": msg["id"]}
     unit = msg.get("unit")
     if unit is not None:
         if not isinstance(unit, str) or not UNIT_RE.fullmatch(unit):
@@ -277,6 +284,8 @@ def render(alert: dict, host: str | None = None, peer_uid: int | None = None, pa
         return line
     if alert["kind"] in HEAL_KINDS:
         return render_heal(alert, host, peer_uid)
+    if alert["kind"] == "approve-push":
+        return f"[{host}] approval: phone alerts {'on' if alert['on'] else 'off'} for phone {alert['id']}"
     parts = [f"[{host}] {alert['kind']}"]
     if "unit" in alert:
         parts.append(alert["unit"])

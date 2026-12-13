@@ -55,6 +55,8 @@ def default_upstreams() -> dict:
         # validated IP itself (no DNS-rebinding window between a check and agentgateway's own resolve)
         "fetch": {"host": f"127.0.0.1:{paths.FETCH_SHIM_PORT}", "tls": False},
         "adapt": {"host": f"127.0.0.1:{paths.ADAPT_PORT}", "tls": False},
+        # Web Push to Chrome's push service (route webpush, the approval push class only)
+        "webpush": {"host": "fcm.googleapis.com:443", "tls": True},
     }
     # the site package's gateway routes name their own upstreams (common/registry.py GatewayRoute.upstreams)
     from common import registry
@@ -262,6 +264,12 @@ def generate(
     for gname, g in registry.gateway_routes().items():
         if gname in by_route and g.agw is not None:
             g.agw(ctx, by_route[gname])
+    if "webpush" in by_route:
+        # POST only, the two path shapes Chrome's subscriptions use; the gate checked the path, the empty body and
+        # the class's own VAPID Authorization. NO backendAuth: pass-through only.
+        for name, prefix in (("webpush-fcm", "/fcm/send/"), ("webpush-wp", "/wp/")):
+            add(name, "webpush", by_route["webpush"], [{"path": {"pathPrefix": "/webpush" + prefix}, "method": "POST"}],
+                _backend(ups["webpush"]), rewrite={"path": {"prefix": prefix}})
     if "fetch" in by_route:
         h = paths.FETCH_HOST_HEADER
         add("fetch", "fetch", by_route["fetch"],
