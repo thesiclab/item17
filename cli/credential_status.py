@@ -52,7 +52,7 @@ def build(site, repo, provider, gid):
     assets = source / 'install/credential-status'
     bundle.add(f'{LIB}/reader.py', (source / 'client/credential_status.py').read_bytes())
     if provider is not None:
-        adapter = Path(provider).read_bytes()
+        adapter = provider if isinstance(provider, bytes) else Path(provider).read_bytes()
         compile(adapter, '<site status provider>', 'exec')
         bundle.add(f'{LIB}/provider.py', adapter)
     bundle.var('HAS_PROVIDER', int(provider is not None))

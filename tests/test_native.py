@@ -139,6 +139,14 @@ class NativeTests(unittest.TestCase):
             self.assertEqual(site_file.read_text(), changed_site)
             site_file.write_text(site_text)
             status_dir = root / credential_status.LIB.lstrip('/')
+            status_provider = status_dir / 'provider.py'
+            original_provider = status_provider.read_bytes()
+            status_provider.write_text('locally replaced status provider')
+            result = self.run_bundle(native.build_uninstall(self.site, root), root, suffix='03')
+            self.assertNotEqual(result.returncode, 0, result.stdout)
+            self.assertIn('installed file changed', result.stdout)
+            self.assertEqual(status_provider.read_text(), 'locally replaced status provider')
+            status_provider.write_bytes(original_provider)
             moved = root / 'moved-status'
             status_dir.rename(moved)
             status_dir.symlink_to(moved, target_is_directory=True)
@@ -156,12 +164,14 @@ class NativeTests(unittest.TestCase):
             self.assertFalse(any(p.exists() for p in desk_assets))
             self.assertFalse(pub.exists())
             self.assertIn('72-trailcam-approve-touch.rules', result.stdout)
-            restore = next(state.glob('undo-native-uninstall-*.sh'))
+            self.assertFalse(status_provider.exists())
+            restore = state / 'undo-native-uninstall-20261211T000002.sh'
             result = subprocess.run(['bash', str(restore), '--yes'], text=True, capture_output=True, timeout=10,
                                     env=dict(native.ENV, SIMULATE='1', ROOT=str(root)))
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertEqual(key.read_bytes(), original_key)
             self.assertTrue(cfg.exists())
+            self.assertEqual(status_provider.read_bytes(), original_provider)
             self.assertEqual(unrelated.read_text(), 'owned by another local component')
             self.assertTrue(all(p.is_file() for p in desk_assets))
             self.assertEqual(site_file.read_text(), site_text)

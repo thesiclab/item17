@@ -49,6 +49,7 @@ def table(s: "config.Site | None" = None) -> dict:
         "APPROVE_STATE": f"/var/lib/{p}-approve",              # exec/ (0700) and gate/ (0755, read by the doors)
         "APPROVE_SOCKET": f"/run/{p}-approve/approve.sock",    # the approval service's one Unix socket
         "SAS_APPROVAL_SOCKET": f"/run/{p}-sas-approval/approval.sock",
+        "SAS_STATUS": f"/srv/pub/{p}-mode/status.json",       # the root-published Sas lease
         "SITE_LIB": s.site_lib,
         "CREDSTORE": "/etc/credstore.encrypted",
         "TOKEN_HEADER": f"x-{p}-token",

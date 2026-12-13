@@ -251,7 +251,9 @@ def service_ids(count, etc=Path("/etc")):
 
 def build_install(s, repo, gid, gateway, ids=()):
     b = profile_bundle("install", "install empty Trailcam pipe", s)
-    status = credential_status.build(s, repo, provider=None, gid=gid)
+    source = repo / "install/credential-status/provider.py"
+    provider = source.read_bytes().replace(b"@SAS_STATUS@", os.fsencode(paths.table(s)["SAS_STATUS"]))
+    status = credential_status.build(s, repo, provider=provider, gid=gid)
     for p, data in status.files.items():
         b.add(p, data, status.modes[p])
     b.vars.extend(status.vars)
@@ -546,7 +548,6 @@ def build_uninstall(s, root):
     b.array("COPY", trees + [credential_status.LIB] + [f"{UNIT_DIR}/{u}" for u in core + units] + list(approvals.values()))
     b.array("ENABLE", core + units[:1])
     b.var("STATUS_SERVICE", units[1])
-    b.var("STATUS_LIB", credential_status.LIB)
     b.checks += REMOVAL_PATHS
     b.checks += r'''
 for p in "${COPY[@]}" "$STATUS_DIR"; do
@@ -560,7 +561,6 @@ if [[ "$SIMULATE" != 1 ]]; then
         fi
     done
 fi
-check 'no site-managed status provider' absent "$ROOT$STATUS_LIB/provider.py"
 '''
     b.plan = ["Remove only this profile using its install undo; no job classes or seals may remain.",
               "Remove local approval assets: ${APPROVAL_FILES[*]}.",

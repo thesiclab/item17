@@ -6,6 +6,8 @@ change only with a migration note.
 
 ## Unreleased
 
+- Native Trailcam installs show **Credentials locked** when there is no valid Sas lease and show the remaining
+  time when Sas Mode is on.
 - The session hook allows agents in Sas Mode: Sas Mode only adds, so it refuses just scheduled tasks and background
   root commands. `session_gate.py --rules` prints what Sas Mode adds, allows and blocks for Trailcam's access map
   ([#117](https://github.com/thesiclab/item17/issues/117)).
