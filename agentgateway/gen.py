@@ -138,7 +138,7 @@ def _backend(up: dict, auth: dict | None = None) -> dict:
     b: dict = {"host": up["host"]}
     pol: dict = {}
     if up.get("tls"):
-        pol["backendTLS"] = {}
+        pol["backendTLS"] = up["tls"] if isinstance(up["tls"], dict) else {}
     if auth:
         pol["backendAuth"] = auth
     if pol:
@@ -278,11 +278,15 @@ def generate(
                 users.setdefault(srv, []).append(m)
         for srv in sorted(users):
             spec = dict(mcp_servers.MCP_SERVERS[srv])
-            spec.update((upstreams or {}).get(f"mcp-{srv}", {}))
             auth = None
-            if spec.get("cred"):
-                auth = {"key": {"value": {"file": os.path.join(creds_dir, spec["cred"])},
-                                "location": {"header": {"name": "Authorization", "prefix": "Bearer "}}}}
+            if "oauth" in spec:
+                spec = {"host": f"127.0.0.1:{spec['oauth']['port']}",
+                        "tls": {"root": os.path.join(paths.OAUTH_ETC, f"{srv}.pem")}, "path": "/mcp"}
+                auth = _key_file_auth(creds_dir, f"mcp-hop-{srv}", paths.HOP_HEADER_NAME, None)
+            else:
+                spec.update((upstreams or {}).get(f"mcp-{srv}", {}))
+                if spec.get("cred"):
+                    auth = _key_file_auth(creds_dir, spec["cred"], "Authorization", "Bearer ")
             add(f"mcp-{srv}", "mcp", users[srv], [{"path": {"exact": f"/mcp/{srv}"}, "method": "POST"}],
                 _backend(spec, auth), extra_rules=[f'"{srv}" in jwt.tctx.mcp.servers'],
                 rewrite={"path": {"full": spec.get("path", "/mcp")}})
@@ -342,6 +346,7 @@ def required_credentials(manifests: dict[str, Manifest]) -> dict[str, dict[str, 
     for g in registry.gateway_routes(s).values():
         inv.update(g.credentials(s) if g.credentials else {})
     inv.update({spec["cred"]: f"mcp/{srv}" for srv, spec in mcp_servers.MCP_SERVERS.items() if spec.get("cred")})
+    inv.update({f"mcp-hop-{srv}": f"mcp/{srv}" for srv, spec in mcp_servers.MCP_SERVERS.items() if "oauth" in spec})
     out: dict[str, dict[str, set]] = {}
     for cls, m in manifests.items():
         for name in _cred_files_in(generate({cls: m}, creds_dir=_CRED_SENTINEL)):
@@ -358,7 +363,9 @@ def render(cfg: dict) -> str:
 
 def core_credentials(manifests: dict[str, Manifest]) -> set[str]:
     """Sealed gateway credentials that belong to the core routes and the classes, not to a door."""
-    return set(CRED_FILES.values()) | set(required_credentials(manifests))
+    oauth_creds = {name for srv, spec in mcp_servers.MCP_SERVERS.items() if "oauth" in spec
+                   for name in (f"oauth-{srv}", f"mcp-hop-{srv}")}
+    return set(CRED_FILES.values()) | set(required_credentials(manifests)) | oauth_creds
 
 
 def generate_checked(manifests: dict[str, Manifest], *, root: str = "", owner: int = 0, leaving: tuple = (),
