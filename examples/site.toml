@@ -103,6 +103,10 @@ web_user = ""                    # the approval page's service user (docs/approv
 path = ""                        # empty = no site package
 entry_points = {}                # e.g. { adapters = "mysite.adapters", compare_rules = "mysite.compare" }
 
+[slack_socket]                   # optional: the Slack Socket Mode door (docs/slack-socket.md); on with [ports] slack_socket
+class = ""                       # the one class whose queue gets the events (example: "chat-bot"); empty = off
+events = ["app_mention"]         # Events API event types written to the queue; the rest are acknowledged and dropped
+
 # [mcp.servers.example]          # one table per MCP server the mcp route may reach
 # url = "https://mcp.example.com/mcp"   # plain http only to loopback or a lan_cidrs address
 # credential = "example-mcp"

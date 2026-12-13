@@ -254,19 +254,25 @@ def clear(modules: bool = False) -> None:
 # ---------------------------------------------------------------- adapters
 
 
+def framework_adapters(s: "config.Site") -> list[Adapter]:
+    """Adapters the framework itself ships, each on only when the site config turns it on (the Slack Socket Mode
+    door: [slack_socket] class and [ports] slack_socket)."""
+    from common import slack_socket
+    return slack_socket.adapters(s)
+
+
 def adapters(s: "config.Site | None" = None) -> dict[str, Adapter]:
-    """route -> Adapter for every adapter of the site (route and stub kinds)."""
+    """route -> Adapter for every adapter of the site (route and stub kinds): the framework's own optional ones, then
+    the site package's."""
     s = s or config.site()
 
     def build() -> dict[str, Adapter]:
         mod = module("adapters", s)
-        if mod is None:
-            return {}
-        fn = getattr(mod, "adapters", None)
-        if not callable(fn):
+        fn = getattr(mod, "adapters", None) if mod is not None else None
+        if mod is not None and not callable(fn):
             raise RegistryError("the adapters entry point must define adapters(site)")
         out: dict[str, Adapter] = {}
-        for a in fn(s):
+        for a in [*framework_adapters(s), *(fn(s) if fn else ())]:
             if not isinstance(a, Adapter):
                 raise RegistryError(f"adapters(site) returned {type(a).__name__}, not registry.Adapter")
             if a.route in CORE_ROUTES or a.route in out or a.route in gateway_routes(s):

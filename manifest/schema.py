@@ -1111,6 +1111,10 @@ def parse(data: dict, source: str = "") -> Manifest:
                             f"loopback-only rule (this class keeps its ip_address_allow list)")
     if "anthropic" in routes and routes["anthropic"].get("edit_tool") and cls not in _v('EDIT_TOOL_CLASSES'):
         raise ManifestError(f"{w}.routes.anthropic.edit_tool: only class(es) {', '.join(_v('EDIT_TOOL_CLASSES'))}")
+    if "slack-socket" in routes and cls != config.site().v("slack_socket", "class"):
+        raise ManifestError(f"{w}.routes.slack-socket: only the class named in [slack_socket] class receives the events")
+    if "slack-socket" in routes and not _opt(io, "consumes_queue", bool, False, f"{w}.io"):
+        raise ManifestError(f"{w}.routes.slack-socket: needs io.consumes_queue = true (the events land in its queue)")
     m = Manifest(
         job_class=cls, uid=uid, description=_opt(data, "description", str, "", w), command=list(command),
         helpers=helpers, on_calendar=on_cal, persistent=persistent, accuracy_sec=accuracy,

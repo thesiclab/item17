@@ -20,6 +20,9 @@ change only with a migration note.
   that user can read outside the doors (homes, `/srv`, `/tmp`, `/var/tmp`, git history). Job class `key-sweep`
   publishes the report (path, line, kind and fingerprint per finding; never a value) and sends the counts to
   Telegram. Site config `/etc/<prefix>/key-sweep.toml` holds the roots, excludes and the allowlist with reasons.
+- An optional [Slack Socket Mode door](docs/slack-socket.md): a receiver holds a Slack app's socket and writes the
+  events a site lists to one class's queue, so the class needs no internet egress
+  ([#136](https://github.com/thesiclab/item17/issues/136)).
 - Native Trailcam installs stage [Sas Mode](docs/sas-mode.md): one dedicated touch grants an hour of foreground
   root commands in the operator's session. Commands are logged before running; Lock up and `/sas off` end the lease.
 - Native Trailcam installs show **Credentials locked** when there is no valid Sas lease and show the remaining

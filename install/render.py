@@ -82,6 +82,9 @@ def values(s: config.Site) -> dict[str, str]:
         "PROBE_HHMM": s.v("probe", "schedule"),
         "PROBE_UID": str(s.uid_min + 1),
         "AGW_ONLY_PORTS": ", ".join(str(p) for k, p in sorted(ports.items(), key=lambda kv: kv[1]) if k != "agw"),
+        # the Slack Socket Mode door's queue (its templates render only with [ports] slack_socket)
+        "SLACK_SOCKET_QUEUE": s.v("classes", "queue_names").get(s.v("slack_socket", "class"),
+                                                                s.v("slack_socket", "class")),
     }
     for k, p in ports.items():
         v[f"PORT_{k.upper()}"] = str(p)
