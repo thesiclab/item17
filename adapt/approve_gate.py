@@ -64,6 +64,8 @@ LIVE = ("posted", "begun")
 ENTRY_KEYS = frozenset(("kind", "subject", "target", "state", "sent_at", "not_after", "record", "title", "door",
                         "actions", "peer", "tier", "args_sha256", "result"))
 CANCELLED = "operator_cancelled"   # the result of an operator cancel
+DENIED = "operator_denied"         # the result of a signed Deny: it holds for the same call until the request's life ends
+DENY_PREFIX = b"item17-deny/v1\n"  # a Deny signs SHA-256(DENY_PREFIX + canonical(record)): never an approval challenge
 CANCEL_ALL_MAX = 200
 KEEP_S = 7 * 86400                 # an ended request is forgotten a week after its life
 STATE_MAX = 4 * 1024 * 1024
@@ -73,6 +75,25 @@ SAS_FULL_AT = (1, 5, 20)
 OPERATOR_OPS = ("reviews", "pending", "state", "status", "approvers", "tiers", "window/begin", "tier/begin",
                 "sas/begin", "sas/off", "sas/status", "lock_up", "cancel", "cancel/all")
 SIGNER_OPS = ("begin", "finish", "finish_batch")
+# the approval page's service ([approve] web_user): what a phone or browser may ask; the page service itself admits a
+# cancel only from a listed operator device. It never carries a desk proof or the recovery phrase.
+WEB_OPS = ("reviews", "pending", "state", "status", "approvers", "tiers", "window/begin", "tier/begin", "lock_up",
+            "cancel", "cancel/all", "begin", "finish", "finish_batch", "deny")
+
+
+def mask_path(target: str) -> str:
+    """`METHOD /path` with the names in it replaced by `*` (owners, repositories, organisations, users, numbers and
+    commit ids): a card a tailnet device may list never names a private repository. Anything else is returned as is."""
+    target = target.split("?", 1)[0].split("#", 1)[0]
+    method, _, path = target.partition(" ")
+    if not re.fullmatch(r"[A-Z]+", method) or not path.startswith("/"):
+        return target
+    parts = path.split("/")
+    for i in range(1, len(parts)):
+        if (parts[1] == "repos" and i in (2, 3)) or parts[i - 1] in ("orgs", "users") or parts[i].isdigit() or \
+                re.fullmatch(r"[0-9a-fA-F]{7,}", parts[i]):
+            parts[i] = "*"
+    return method + " " + "/".join(parts)
 
 
 def _read_lockup(path, owner, now):
@@ -138,19 +159,23 @@ class Bad(Exception):
 
 class Gate:
     def __init__(self, executor: ax.Executor, acfg: dict, *, state_path: str, door_uids=frozenset(),
-                 operator_uid: int, signer_uids=frozenset(), log: Log | None = None,
+                 operator_uid: int, signer_uids=frozenset(), web_uid: int | None = None, log: Log | None = None,
                  clock=time.time, spawn=None):
         """acfg: rp_id, window_s, request_life_s, max_pending (the site's [approve]). spawn(fn, *args) runs a
-        delivery off the socket thread (a thread by default; tests run it inline)."""
+        delivery off the socket thread (a thread by default; tests run it inline). web_uid: the approval page's
+        service user, or None when the site has no page."""
         self.ex = executor
         self.acfg = dict(acfg, origin="https://" + acfg["rp_id"])
         self.state_path = state_path
         self.door_uids, self.operator_uid = frozenset(door_uids), operator_uid
         self.signer_uids = frozenset(signer_uids) | {0}
+        self.web_uid = web_uid
         if self.door_uids & (self.signer_uids | {operator_uid}):
             raise ValueError("a door user may not also be the operator, root or a signer")
         if operator_uid != 0 and operator_uid in self.signer_uids:
             raise ValueError("the operator may not also be a signer")
+        if web_uid is not None and web_uid in self.door_uids | self.signer_uids | {operator_uid}:
+            raise ValueError("the page's user may not also be a door, a signer, root or the operator")
         self.log = log or Log("approve")
         self.clock = clock
         self.spawn = spawn or (lambda fn, *a: threading.Thread(target=fn, args=a, daemon=True).start())
@@ -262,12 +287,13 @@ class Gate:
                 who = pwd.getpwuid(r["peer"]).pw_name
             except (KeyError, TypeError):
                 who = f"uid:{r['peer']}"
-            operation = f"{', '.join(r['subject']['actions'])}: {r['subject']['summary'][0]}"
+            operation = f"{', '.join(r['subject']['actions'])}: {mask_path(r['subject']['summary'][0])}"
         else:
             who, operation = "approval service", r["title"]
 
         def safe(value, limit):
-            return "[redacted]" if secret_shaped(value) else printable(value, limit)
+            return "[redacted]" if secret_shaped(value) or any(secret_shaped(p) for p in value.split("/")) \
+                else printable(value, limit)
         return {"id": rid, "who": safe(who, 120), "operation": safe(operation, 620), "tier": r["tier"] or "touch"}
 
     def op_reviews(self, body: dict) -> dict:
@@ -683,6 +709,43 @@ class Gate:
                     "state": "ok" if r["state"] == "done" else r["state"], "line": r["result"],
                     "reason": r["result"] if r["state"] == "refused" else None}
 
+    def op_deny(self, body: dict) -> dict:
+        """A signed Deny of the exact live record: a phone passkey or security key (never the desk key, never the
+        recovery phrase) signs SHA-256(DENY_PREFIX + canonical(record)). Nothing goes to the executor: a Deny only
+        removes power. A denied parked call stays refused for its request's life, whatever its tier becomes."""
+        self._keys(body, {"request", "assertion"})
+        rid = body["request"]
+        if not isinstance(rid, str) or not REQUEST_RE.fullmatch(rid):
+            raise Bad("bad_shape", "request")
+        with self.lock:
+            r = self.requests.get(rid)
+            if r is None or r["state"] != "begun" or r["record"] is None:
+                raise Bad("not_eligible", "no such begun request")
+            rec = r["record"]
+            if self.now() >= min(rec["not_after"], r["not_after"]):
+                raise Bad("expired", "record or request expired")
+            try:
+                cred = self.precheck(hashlib.sha256(DENY_PREFIX + canon.canonical(rec)).digest(), body["assertion"])
+            except av.Refused as e:
+                raise Bad(e.reason, e.detail) from None
+            if cred.kind not in ("platform", "security-key"):
+                raise Bad("desk_only", "a Deny is signed with a phone passkey or a security key")
+            r["state"], r["result"] = "refused", DENIED
+            self.save()
+        self.ev("request_denied", request=rid, credential_label=cred.label)
+        return {"v": 1, "ok": True, "state": "refused"}
+
+    def _signed_denial(self, peer, door, args_sha256, actions) -> bool:
+        """Under the lock: a signed Deny of the same call (door user, door, argument hash, matched rows) that is still
+        inside its request's life. Only expiry lifts it: not a tier change, an open window or other display text."""
+        now = self.now()
+        for r in self.requests.values():
+            if r["kind"] == "touch" and r["state"] == "refused" and r["result"] == DENIED and r["not_after"] > now \
+                    and r["peer"] == peer and r["door"] == door and r["args_sha256"] == args_sha256 \
+                    and set(r["actions"] or [r["subject"]["action"]]) == set(actions):
+                return True
+        return False
+
     # -------------------------------------------------------------- the doors
 
     def _lockup_at(self, now: int) -> int | None:
@@ -730,15 +793,20 @@ class Gate:
             r = tiersmod.row(doc, a)
             return r["tier"] if r is not None else "touch"
 
-        if dec.verdict == "run":
-            self.ev("park_run", door=door, action=acts[0], tier=dec.tier)
-            return {"v": 1, "verdict": "run", "tier": dec.tier}
-        row = next((a for a in dec.rows if tier_of(a) == dec.tier), acts[0])
-        # every matched row is signed with it: a fixed or unknown one keeps the whole call out of a batch
-        subj = {"action": row, "actions": list(dict.fromkeys(acts)), "args_sha256": h, "door": door,
-                "summary": summary}
-        rid, r = self._new("touch", subj, summary[0], door=door, tier=dec.tier, args_sha256=h, actions=list(acts),
-                           peer=peer)
+        # linearized with a signed Deny before either releasing the call or queueing a new request
+        with self.lock:
+            if self._signed_denial(peer, door, h, acts):
+                self.ev("park_denied", door=door, action=acts[0])
+                return {"v": 1, "verdict": "refused", "reason": DENIED}
+            if dec.verdict == "run":
+                self.ev("park_run", door=door, action=acts[0], tier=dec.tier)
+                return {"v": 1, "verdict": "run", "tier": dec.tier}
+            row = next((a for a in dec.rows if tier_of(a) == dec.tier), acts[0])
+            # every matched row is signed with it: a fixed or unknown one keeps the whole call out of a batch
+            subj = {"action": row, "actions": list(dict.fromkeys(acts)), "args_sha256": h, "door": door,
+                    "summary": summary}
+            rid, r = self._new("touch", subj, summary[0], door=door, tier=dec.tier, args_sha256=h,
+                               actions=list(acts), peer=peer)
         if r["peer"] != peer or r["subject"] != subj or r["actions"] != acts or r["tier"] != dec.tier:
             raise Bad("busy", "another request already has this id")
         link = self.link(rid)
@@ -766,6 +834,8 @@ class Gate:
         with self.lock:
             r = self._parked(msg["request"], peer)
             st = r["state"]
+            if (st in LIVE or st == "done") and self._signed_denial(peer, r["door"], r["args_sha256"], r["actions"]):
+                return {"v": 1, "state": "refused"}
         if st == "done":
             if r["tier"] == "window":       # a Window item runs with the window, not with a grant of its own
                 return {"v": 1, "state": "expired"}
@@ -797,6 +867,8 @@ class Gate:
                 raise Bad("not_eligible", "a Window item runs with the window")
             if before != "done" and not (before in LIVE and r["tier"] == "window"):
                 raise Bad("not_eligible", f"request is {before}")
+            if self._signed_denial(peer, r["door"], r["args_sha256"], r["actions"]):
+                raise Bad("not_eligible", "the operator denied this call")
             r["state"] = "using"
             self.save()
         ok = False
@@ -840,6 +912,8 @@ class Gate:
             return "signer"
         if uid == self.operator_uid:
             return "operator"
+        if uid is not None and uid == self.web_uid:
+            return "web"
         return None
 
     def handle_line(self, line: bytes, uid: int | None, *, conn=None) -> dict:
@@ -866,7 +940,12 @@ class Gate:
             if set(msg) != {"v", "op", "body"} or not isinstance(msg["body"], dict):
                 raise Bad("bad_shape", "line keys")
             op = msg["op"]
-            if op not in OPERATOR_OPS + (SIGNER_OPS if role == "signer" else ()):
+            if role == "web":
+                if op not in WEB_OPS:
+                    raise Bad("not_eligible", "op")
+                if "desk" in msg["body"]:
+                    raise Bad("desk_only", "the desk key approves through the touch service only")
+            elif op not in OPERATOR_OPS + (SIGNER_OPS if role == "signer" else ()):
                 raise Bad("not_eligible", "op")
             return getattr(self, "op_" + op.replace("/", "_"))(msg["body"])
         except Bad as e:
@@ -997,7 +1076,8 @@ def main(argv=None) -> int:
     gate = Gate(ex, {k: s.v("approve", k) for k in ("rp_id", "window_s", "request_life_s", "max_pending")},
                 state_path=paths.APPROVE_STATE + "/state.json",
                 door_uids={_uid(n) for n in s.v("approve", "door_users")}, operator_uid=_uid(s.operator),
-                signer_uids={_uid(n) for n in s.v("approve", "signer_users")}, log=log)
+                signer_uids={_uid(n) for n in s.v("approve", "signer_users")},
+                web_uid=_uid(s.v("approve", "web_user")) if s.v("approve", "web_user") else None, log=log)
     srv = serve(gate, a.socket or paths.APPROVE_SOCKET)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     log.event("approve_ready", socket=a.socket or paths.APPROVE_SOCKET, operator=s.operator, doors=len(gate.door_uids))

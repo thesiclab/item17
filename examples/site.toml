@@ -94,6 +94,7 @@ request_life_s = 7200            # a parked request waits this long for a touch
 max_pending = 50                 # waiting requests at most
 door_users = []                  # system users whose processes may park actions (the doors)
 signer_users = []                # system users that may deliver a proof (a touch service); root always may
+web_user = ""                    # the approval page's service user (docs/approve.md); empty = no page
 
 [site_package]                   # optional: your private adapters, rules and plugins (examples/site-package)
 path = ""                        # empty = no site package

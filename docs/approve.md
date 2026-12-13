@@ -111,6 +111,7 @@ each caller (SO_PEERCRED). The caller's user decides what it may ask:
 | a door user (`[approve] door_users`) | `{"v":1,"op":...}` (`common/door.py`) | `park`, `status`, `use`, `cancel` (its own requests only) |
 | the operator (`[operator] user`) and root | `{"v":1,"op":...,"body":{...}}` | `reviews`, `pending`, `state`, `status`, `approvers`, `tiers`, `window/begin`, `tier/begin`, `lock_up`, `cancel`, `cancel/all` |
 | root and `[approve] signer_users` | the same | also `begin`, `finish`, `finish_batch` |
+| the approval page's service (`[approve] web_user`) | the same | `reviews`, `pending`, `state`, `status`, `approvers`, `tiers`, `window/begin`, `tier/begin`, `lock_up`, `cancel`, `cancel/all`, `begin`, `finish`, `finish_batch`, `deny`; never a desk proof |
 
 A door parks a call with its rows and the SHA-256 of its exact arguments; the service decides the tier itself
 (`common/tiers_decide.py`) and answers `run`, or `park` with a request id. After a touch the executor writes a grant
@@ -121,6 +122,19 @@ exact arguments stay bound by their hash). A call parked only for a closed windo
 (its `link`); it gets no touch of its own. While the window is open no window-open request is queued. `finish` takes
 a key's proof only: the recovery phrase never travels over the socket. `cancel` needs no key; an approval already
 being delivered wins over it.
+
+**Signed Deny.** On the approval page a request can be denied with a phone passkey or a security key (never the
+desk key): `deny {"request","assertion"}` signs `SHA-256("item17-deny/v1\n" + canonical(record))` over the live
+begun record, so an approval assertion is never a Deny and a Deny is never an approval. A denied parked call ends
+`refused` with result `operator_denied`, and the same call (the door user, the door, the argument hash and the
+matched rows) stays refused for the rest of that request's life: a re-park answers
+`{"verdict":"refused","reason":"operator_denied"}` even when its row has since moved to Window or Free, the window
+is open, or the summary text differs; `status` answers `refused` and `use` is refused. Only the request's expiry
+lifts it. Nothing goes to the executor: a Deny only removes power.
+
+Cards are built from recorded facts. A summary line of the form `METHOD /path` is shown with every name in the
+path masked (`/repos/*/*/pulls/*/merge`): owners, repositories, organisations, users, numbers and commit ids never
+reach a card; the signed record keeps the full line.
 
 A peer the service gives no role is closed at accept, before any worker reads from it; at most 16 connections are
 served at once, and each request line must arrive within 10 seconds.
