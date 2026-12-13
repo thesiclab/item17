@@ -16,7 +16,8 @@ Rules: Host must equal rp_id exactly (else 421, no body); request bodies JSON, C
 answer; one log line per request {"ev":"http","t","route","status","ms"} and never the path, body or client address.
 Anything it does not understand is refused. Standard library only.
 
-Operator cancel (/api/cancel, /api/cancel/all) is free but is answered only for an operator device: a client address
+Operator cancel (/api/cancel, /api/cancel/all) and the YubiKey connector (/api/connector/poll, /api/connector/answer,
+adapt/approve_connector.py) are answered only for an operator device: a client address
 listed in `[approve] operator_devices` (name -> IPv4, a private address: RFC 1918 or 100.64.0.0/10), never the page's
 own `[approve] listen` address. Every process on this machine reaches the listener from that own address, whatever its
 user, so neither a job here nor an unlisted device can cancel the operator's requests through the page; the
@@ -111,9 +112,11 @@ POST_OPS = {("api", "begin"): "begin", ("api", "finish"): "finish", ("api", "fin
             ("api", "key", "remove", "begin"): "key/remove/begin",
             ("api", "push", "begin"): "push/begin", ("api", "push", "finish"): "push/finish",
             ("api", "push", "off"): "push/off", ("api", "push", "state"): "push/state",
+            ("api", "connector", "poll"): "connector/poll", ("api", "connector", "answer"): "connector/answer",
             ("api", "enroll", "finish"): "enroll_finish"}
 EMPTY_OPS = ("reviews", "pending", "state", "window/begin", "lock_up", "push/state", "tier/status")
-OPERATOR_DEVICE_OPS = ("cancel", "cancel/all")
+OPERATOR_DEVICE_OPS = ("cancel", "cancel/all", "connector/poll", "connector/answer")
+CONNECTOR_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")  # must equal adapt.approve_connector.NAME_RE
 FINISH_OPS = ("finish", "finish_batch", "deny", "state", "lock_up", "tier/begin")
 # (path parts, file in static/, content type): the installable app and the page's look
 APP_FILES = ((("manifest.webmanifest",), "approve.webmanifest", "application/manifest+json"),
@@ -348,6 +351,15 @@ def check_body(op: str, body) -> None:
         check_assertion(body["assertion"])
     elif op == "push/off":
         if keys != {"id"} or not isinstance(body["id"], str) or not re.fullmatch(r"[0-9a-f]{8}", body["id"]):
+            raise Refuse(400, "bad_shape")
+    elif op in ("connector/poll", "connector/answer"):
+        # a signed envelope: the approval service checks the signature, the clock, the nonce and the payload's exact
+        # shape (adapt/approve_connector.py); here only the outer shape
+        if keys != {"connector", "t", "nonce", "payload", "sig"} or not isinstance(body["connector"], str) or \
+                not CONNECTOR_NAME_RE.fullmatch(body["connector"]) or not isinstance(body["t"], int) or \
+                isinstance(body["t"], bool) or not isinstance(body["nonce"], str) or \
+                not TOKEN_RE.fullmatch(body["nonce"]) or not _b64u(body["sig"], 86, 86) or \
+                not isinstance(body["payload"], dict) or len(body["payload"]) > 5:
             raise Refuse(400, "bad_shape")
     elif op in EMPTY_OPS:
         if keys:

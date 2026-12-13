@@ -19,7 +19,9 @@ from tests.test_approve_gate import Base, park_msg
 from tests.test_approve_verify import NOW, RP_ID, SoftAuthenticator
 
 
-class DeskTouch(Base):
+class DeskBase(Base):
+    """The approval socket served, an enrolled desk key and a touch service (no tests of its own)."""
+
     def setUp(self):
         super().setUp()
         self.key = SoftAuthenticator(self.w.root, av.ALG_ES256, "desk", kind="desk")
@@ -73,6 +75,8 @@ class DeskTouch(Base):
     def status(self, rid):
         return self.client.call("status", request=rid)
 
+
+class DeskTouch(DeskBase):
     def test_one_touch_approves_every_batchable_waiting_item(self):
         older = self.park()
         self.w.now += 1

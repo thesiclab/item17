@@ -6,6 +6,10 @@ change only with a migration note.
 
 ## Unreleased
 
+- The YubiKey connector ([docs/approve.md](docs/approve.md#the-yubikey-connector),
+  [#164](https://github.com/thesiclab/item17/issues/164)): the desk key can stay plugged into the operator's own
+  computer; a tap-only connector there (`connector/trailcam_connector.py`) signs through the approval page, and the
+  touch service checks the assertion and co-signs. Enrol it with `adapt/approve_connector.py --enrol`.
 - The OAuth MCP relay rebuilds every answer from known fields, offers only tools a session listed, can let the
   server's read-only hints decide when `read_tools` is empty, and refreshes after a 401
   ([#138](https://github.com/thesiclab/item17/issues/138)).
