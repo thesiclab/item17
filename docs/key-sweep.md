@@ -4,6 +4,48 @@ A weekly job that answers one question: which credentials can the operator's use
 framework's doors and sealed stores? A key the session can read in a file works without any door, so every such key
 is either moved into a vault behind a door or deleted. Plain code, no model.
 
+## The sweep with you (at install)
+
+Every install ends with it: `item17 install-core --run`, `tools/item17-native install` and `trailcam item17 install`
+ask "Run it now? [Y/later]" when the install has passed. Say `later` and it waits: `item17 doctor` and Trailcam remind
+you until it has run once. Run it any time, as often as you like:
+
+```sh
+sudo tools/item17 sweep                                      # full install
+sudo /usr/local/lib/<prefix>-fw/tools/item17-native sweep    # native profile
+trailcam item17 sweep                                        # Trailcam (it asks for sudo)
+```
+
+1. **The scan** is the weekly scan below, started now: `keysweep/scan.py` as your user, through `systemd-run` with
+   the scan unit's sandbox (read-only, no network, no capabilities), with `/etc/<prefix>/key-sweep.toml`. The first
+   sweep writes that file when it is missing: your user, package caches excluded (`~/.cache`, `~/.npm`, cargo, go,
+   rustup, bun, pnpm, maven, gradle, nuget) and test fixtures allowed (`fixtures`, `testdata`, `__fixtures__`,
+   `node_modules` folders). When gitleaks is not installed, the sweep offers to download the release pinned in
+   [VENDOR.md](../VENDOR.md) to `/usr/local/bin/gitleaks` and checks both digests; no answer, no download.
+2. **The groups.** What was found, in the order that matters most: served or shared folders (`/srv`, `/var/www`,
+   `/tmp`, `~/public_html`), old copies and backups, session transcripts and logs, tool logins and keys in your
+   home, git history, other files. Each group lists its findings (path, line, kind, fingerprint), says in one line
+   why it matters, and asks one question with a recommended action (Enter takes it):
+
+   | Answer | What happens |
+   | --- | --- |
+   | `m` move into a door | for each key: door name, host, a read path and the header (known kinds come filled in), then the door pipeline's plan and `y/N` ([doors.md](doors.md)). The key goes from its file straight into the seal; after the door's TEST passes, it is redacted where it was found. A door that fails leaves the key where it is |
+   | `d` delete | the files, as your user, after one more `y/N` |
+   | `r` redact | in place, as your user: a private backup first, every copy of the key replaced with `REDACTED`, the file scanned again; clean, the backup is shredded; not clean, the original is put back |
+   | `a` allowlist | with a reason (20 characters or more): one `[[allow]]` entry per place in `key-sweep.toml`, so the weekly sweep lists it under its reason instead of asking |
+   | `s` skip | for now; the next sweep asks again |
+
+   Recommended: delete for served folders and old copies, redact for transcripts and logs, a door for logins and
+   other files (allowlist for SSH and signing keys, which cannot go behind a door), allowlist for git history (a key
+   in a commit stays in every clone: if the repository was ever public, also make a new key at the service). Only
+   allowlist and skip are offered for history.
+3. **The summary**: what each answer did, what is left (path, line, kind, fingerprint) and what could not be read.
+   `/etc/<prefix>/key-sweep.swept` records the time and counts; it ends the reminders.
+
+Nothing the sweep prints or writes holds a value. Files are changed only by `keysweep/fileops.py`, run as your user
+(a file another user owns, or a symlink, is refused). A value reaches the root process only to be sealed behind a
+door, over a pipe.
+
 ## How it runs
 
 1. `<prefix>-key-sweep-scan.timer` (Sunday 08:00 by default) starts `<prefix>-key-sweep-scan.service`. That unit runs

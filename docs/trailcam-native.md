@@ -21,6 +21,13 @@ unless there is a valid, unexpired Sas lease, in which case it shows the remaini
 the root-published lease at `/srv/pub/trailcam-mode/status.json`; Sas Mode itself is installed separately.
 Native uninstall removes the indicator, not the lease.
 
+## Secret sweep
+
+When the install has passed, it asks to run the secret sweep: keys your user can read, group by group, each with one
+question and a recommended action (door, delete, redact, allowlist, skip); values are never shown. Answer `later`
+to run it another time with `tools/item17-native sweep` from the installed tool (Trailcam: `trailcam item17
+sweep`); Trailcam reminds you until it has run once. See [key-sweep.md](key-sweep.md#the-sweep-with-you-at-install).
+
 ## First service: Telegram notifier
 
 1. Prepare a dedicated Telegram bot and add it only to the receiving chat, with permission to post there. Get the numeric chat ID and, for a forum, the numeric thread ID. Omit `--topic` for an ordinary chat; this binds the default/no-thread destination. Use a dedicated unused numeric UID in 20000–29999. The bot token must not be in the checkout, shell history, environment, or arguments.

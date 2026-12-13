@@ -116,3 +116,6 @@ tests/test_wallet_fork.py	*	mainnet.base.org	a config value in the module-choice
 docs/wallet.md	*	mainnet.base.org	the default RPC, documented
 docs/wallet.md	*	sepolia.base.org	the testnet RPC, documented
 tests/wallet_e2e_sepolia.py	*	faucet.circle.com	Circle's public testnet USDC faucet, named for the manual funding step
+keysweep/sweep.py	*	gitlab.com	door-question default: GitLab's public API host for a found GitLab token
+keysweep/sweep.py	*	api.openai.com	door-question default: OpenAI's public API host for a found OpenAI key
+keysweep/sweep.py	*	slack.com	door-question default: Slack's public API host for a found Slack token

@@ -14,6 +14,10 @@ Read-only (no root):
                                          an existing setup's jobs, vault reads and login files; names only, never a
                                          secret (run as the operator or root: another user's units need it)
 
+The secret sweep (root, on a terminal; install-core --run ends with it):
+  item17 sweep [--config F]              keys the operator's user can read, group by group, with one question each:
+                                         move into a door, delete, redact, allowlist or skip (docs/key-sweep.md)
+
 Root subcommands build a script (checks, printed plan, "Go ahead? [y/N]", undo first, apply, verify) and print how to
 run it; --run runs it now (as root), --simulate --root DIR runs it against a temp root (SIMULATE=1, nothing on the
 running system changes, even as root):
@@ -90,6 +94,8 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--json", action="store_true")
     p = sub.add_parser("doctor", parents=[common])
     p.add_argument("--token-file")
+    p = sub.add_parser("sweep", parents=[common])
+    p.add_argument("--config", help="key-sweep.toml (default: /etc/<prefix>/key-sweep.toml)")
     p = sub.add_parser("undo", parents=[common])
     p.add_argument("action", choices=("list", "run"))
     p.add_argument("id", nargs="?")
@@ -260,6 +266,9 @@ def main(argv=None) -> int:
             from tools import gw
             res = preflight.checks(preflight.Host(), s)
             print(preflight.report(res))
+            from keysweep import sweep
+            if os.path.exists(os.path.join(s.etc, "site.toml")) and sweep.pending(s):
+                print(f"WARN  secret sweep: {sweep.REMINDER}. Run: sudo tools/item17 sweep")
             argv2 = ["doctor"] + (["--token-file", a.token_file] if a.token_file else [])
             rc = gw.main(argv2)
             return 1 if rc or any(r[0] == "FAIL" for r in res) else 0
@@ -315,6 +324,9 @@ def main(argv=None) -> int:
             return jobctl.main([a.cmd, a.cls] + (["--exec"] if a.cmd == "run" and os.geteuid() == 0 else []))
         if a.cmd == "inventory":
             return _inventory(a, s)
+        if a.cmd == "sweep":
+            from keysweep import sweep
+            return sweep.main(["--config", a.config] if a.config else [], s=s)
         if a.cmd in ROOT_CMDS:
             from cli import script
             if a.simulate and not a.root:
@@ -325,7 +337,12 @@ def main(argv=None) -> int:
                 return 2
             b = build(a, s)
             dest = b.write(a.out)
-            return script.deliver(dest, simulate_root=a.root if a.simulate else None, run=a.run)
+            rc = script.deliver(dest, simulate_root=a.root if a.simulate else None, run=a.run)
+            if a.cmd == "install-core" and a.run and rc == 0 and os.path.exists(os.path.join(s.etc, "site.toml")):
+                # The install ends with the secret sweep, now or later (until it has run once, doctor reminds).
+                from keysweep import sweep
+                return sweep.offer(s, s.fw_lib)
+            return rc
     except (config.SiteError, OSError) as e:
         print(f"item17: {e}", file=sys.stderr)
         return 1
