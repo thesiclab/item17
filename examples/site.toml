@@ -67,6 +67,8 @@ betas = []                       # anthropic-beta values the pinned Claude Code 
 [alert]
 sender = "journal"               # or "telegram" (its own bot, not behind the gateway)
 telegram = {}                    # with telegram: { chat_id = "-1001234567890", topic = 0, credential = "alert-bot" }
+                                 # optional per-kind topics: topics = { check = 101, job-failed = 102 } (alert kind ->
+                                 # topic id; a kind not listed, or a topic Telegram refuses, goes to `topic`)
 
 [probe]
 schedule = "05:30"               # the chain probe, in the site zone

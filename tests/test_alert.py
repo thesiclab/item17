@@ -10,7 +10,8 @@ import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 from alert import notify_fail, probe
-from alert.sender import AlertService, Limiter, Rejected, TelegramSender, render, sanitize, send_alert, serve
+from alert.sender import (AlertService, Limiter, Rejected, TelegramSender, load_config, render, sanitize, send_alert,
+                          serve)
 from tests import fakes
 from tests.helpers import TmpDir, quiet_log
 
@@ -194,6 +195,52 @@ class TestServiceEndToEnd(unittest.TestCase):
             r = svc.handle(b'{"kind":"check"}\n', 1)
             self.assertEqual(r, {"ok": False, "error": "send failed"})
             self.assertNotIn("not-a-token", json.dumps(svc.log.events))
+
+
+class TestTopics(unittest.TestCase):
+    """[alert.telegram] topics: a kind goes to its own topic; a refused topic falls back to the default one."""
+
+    class Rec:
+        def __init__(self, refuse=()):
+            self.sent, self.refuse = [], set(refuse)
+
+        def send(self, text, topic=None):
+            self.sent.append(topic)
+            return 400 if topic in self.refuse else 200
+
+    def test_kind_topic_and_fallback(self):
+        rec = self.Rec()
+        svc = AlertService(rec, log=quiet_log("alert"), host="h", topics={"check": 101})
+        self.assertTrue(svc.handle(json.dumps({"kind": "check"}).encode(), 0)["sent"])
+        self.assertTrue(svc.handle(json.dumps({"kind": "job-failed", "unit": "x.service"}).encode(), 0)["sent"])
+        self.assertEqual(rec.sent, [101, None])
+        rec = self.Rec(refuse={102})
+        svc = AlertService(rec, log=quiet_log("alert"), host="h", topics={"check": 102})
+        self.assertTrue(svc.handle(json.dumps({"kind": "check"}).encode(), 0)["sent"])
+        self.assertEqual(rec.sent, [102, None])
+
+    def test_fake_telegram_gets_the_thread_id(self):
+        tg = FakeTelegram()
+        with TmpDir() as d:
+            cred = f"{d}/alert-bot"
+            with open(cred, "w") as f:
+                f.write(FAKE_BOT + "\n")
+            s = TelegramSender(cred, "-1001", 7, base_url=tg.url)
+            self.assertEqual((s.send("a"), s.send("b", 103)), (200, 200))
+        tg.close()
+        self.assertEqual([body["message_thread_id"] for _p, body in tg.calls], [7, 103])
+
+    def test_config_shapes(self):
+        with TmpDir() as d:
+            for topics, ok in (({"check": 104}, True), ({"Check": 104}, False), ({"check": 0}, False),
+                               ({"check": True}, False), ([], False)):
+                with open(f"{d}/alert.json", "w") as f:
+                    json.dump({"chat_id": "-1001234567890", "topic": 0, "host": "h", "topics": topics}, f)
+                if ok:
+                    self.assertEqual(load_config(f"{d}/alert.json")["topics"], topics)
+                else:
+                    with self.assertRaises(SystemExit):
+                        load_config(f"{d}/alert.json")
 
 
 class TestNotifyFail(unittest.TestCase):

@@ -268,8 +268,12 @@ def alert_json(s: "config.Site") -> str:
     if s.v("alert", "sender") == "journal":
         return json.dumps({"sender": "journal", "host": host}) + "\n"
     tg = s.v("alert", "telegram")
-    # the same bytes install-core wrote: printf '{"chat_id": "%s", "topic": %d, "host": "%s"}\n'
-    return '{"chat_id": "%s", "topic": %d, "host": "%s"}\n' % (tg["chat_id"], int(tg.get("topic", 0)), host)
+    # the same bytes install-core wrote: printf '{"chat_id": "%s", "topic": %d, "host": "%s"}\n'; per-kind topics,
+    # when the site names any, are appended as one more key
+    line = '{"chat_id": "%s", "topic": %d, "host": "%s"' % (tg["chat_id"], int(tg.get("topic", 0)), host)
+    if tg.get("topics"):
+        line += ', "topics": ' + json.dumps(tg["topics"], sort_keys=True)
+    return line + "}\n"
 
 
 def probe_files(s: "config.Site", fw_src: str) -> dict[str, str]:

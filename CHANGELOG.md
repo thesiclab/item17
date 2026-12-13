@@ -10,6 +10,8 @@ change only with a migration note.
 - Approvals: a signed Deny (phone passkey or security key) ends a waiting request, and the same call stays refused
   for the rest of that request's life even if its row moves to Free. The approval socket has a role for the
   approval page's service (`[approve] web_user`). Cards mask names in `METHOD /path` summaries.
+- Alerts: `[alert.telegram] topics` sends each alert kind to its own Telegram topic; a kind not listed, or a topic
+  Telegram refuses, goes to the default topic.
 - Native Trailcam installs stage [Sas Mode](docs/sas-mode.md): one dedicated touch grants an hour of foreground
   root commands in the operator's session. Commands are logged before running; Lock up and `/sas off` end the lease.
 - Native Trailcam installs show **Credentials locked** when there is no valid Sas lease and show the remaining
