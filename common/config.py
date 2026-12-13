@@ -163,6 +163,14 @@ SCHEMA: dict[str, dict[str, tuple[str, Any]]] = {
         "class": ("str", ""),                   # the one job class whose queue gets the events; empty = off
         "events": ("wordlist", ["app_mention"]),   # Events API event types written to the queue; the rest are acked and dropped
     },
+    "heal": {                                   # the healer (docs/heal.md)
+        "enabled": ("bool", False),
+        "daily": ("hhmm", "07:05"),             # the daily summary line, in the site zone
+        "restart": ("unitlist", []),            # always-on units it may restart; empty = the framework's services
+        "scope": ("wordlist", []),              # more unit-name prefixes whose failures the heal agent looks at
+        "never": ("unitlist", []),              # unit patterns the healer and its agent never touch
+        "repos": ("strlist", []),               # "owner/name" repositories the heal agent may open fix pull requests in
+    },
 }
 FREE_SECTIONS = ("adapters", "mcp")   # adapters.<name>: the adapter validates; mcp.servers.<name>: checked below
 MCP_KEYS = {"url", "host", "tls", "path", "credential", "read_tools", "create_tools"}
@@ -204,6 +212,10 @@ def _check(kind: str, v: Any, where: str) -> Any:
             bad("must be a short lower-case word")
         if kind == "path" and v and not (ABS_RE.fullmatch(v) or (v.startswith("~") and ABS_RE.fullmatch(v[1:] or "/"))):
             bad("must be an absolute path (or start with ~)")
+        return v
+    if kind == "bool":
+        if not isinstance(v, bool):
+            bad("must be true or false")
         return v
     if kind in ("int", "port"):
         if not isinstance(v, int) or isinstance(v, bool):

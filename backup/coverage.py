@@ -81,7 +81,9 @@ def decisions() -> list[Decision]:
 
 def fixed_sources() -> list[str]:
     """Sources restic is given besides /var/lib/<class> per manifest (missing ones are left out at run time)."""
-    return _table("FIXED_SOURCES", lambda: [_site().etc, "/srv/pub"])
+    # the healer's ledger and state when it is on (docs/heal.md)
+    return _table("FIXED_SOURCES", lambda: [_site().etc, "/srv/pub"] +
+                  ([f"/var/lib/{_site().prefix}-heal"] if _site().v("heal", "enabled") else []))
 
 
 def pub_skips() -> list[str]:

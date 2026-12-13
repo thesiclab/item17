@@ -61,14 +61,29 @@ def core_snippets(s: config.Site) -> dict[str, str]:
         # the alert sender's own bot: only with [alert] sender = "telegram"; the journal sender loads no credential
         "alert_credential": (f"LoadCredentialEncrypted=bot:/etc/credstore.encrypted/{s.prefix}-alert-bot\n"
                              if telegram else ""),
+        "heal_polkit": _heal_polkit(s),
     }
+
+
+def _heal_polkit(s: config.Site) -> str:
+    """The healer's polkit rule, from the restart list (heal/policy.py), or nothing when the healer is off."""
+    if not s.v("heal", "enabled"):
+        return ""
+    from heal import policy
+    return policy.render_polkit(heal_restart(s), s)
+
+
+def heal_restart(s: config.Site) -> tuple[str, ...]:
+    from heal import names
+    return tuple(s.v("heal", "restart")) or names.get(s).services
 
 
 class RenderError(Exception):
     pass
 
 
-def values(s: config.Site) -> dict[str, str]:
+def values(s: config.Site) -> dict[str, str | None]:
+    """The core's placeholders; None = an optional part the site does not turn on (its templates are not rendered)."""
     ports = s.data["ports"]
     tz = s.v("site", "timezone")
     v = {
@@ -86,6 +101,9 @@ def values(s: config.Site) -> dict[str, str]:
         "SLACK_SOCKET_QUEUE": s.v("classes", "queue_names").get(s.v("slack_socket", "class"),
                                                                 s.v("slack_socket", "class")),
         "APPROVE_LISTEN": s.v("approve", "listen"),   # the approval page's address; its templates need it set
+        # the healer's daily line; None (its templates are not rendered) unless [heal] enabled
+        "HEAL_DAILY": s.v("heal", "daily") if s.v("heal", "enabled") else None,
+        "HEAL_RESTART": ("[" + ", ".join(f'"{u}"' for u in heal_restart(s)) + "]") if s.v("heal", "enabled") else None,
     }
     for k, p in ports.items():
         v[f"PORT_{k.upper()}"] = str(p)
@@ -135,7 +153,7 @@ def snippets(text: str, s: config.Site, where: str = "") -> str:
 
 def fill(text: str, s: config.Site, where: str = "") -> str:
     text = snippets(text, s, where)
-    vals = values(s)
+    vals = {k: v for k, v in values(s).items() if v is not None}
     vals.update({k: v for k, v in site_values(s).items() if v is not None})
 
     def one(m: re.Match) -> str:
@@ -189,6 +207,12 @@ def installed_path(rel: str, s: config.Site) -> str | None:
     d, n = os.path.split(rel)
     if d in ("install/units", "alert/units", "jread/units"):
         return f"/etc/systemd/system/{n}"
+    if d.startswith("install/units/") and d.endswith(".d") and d.count("/") == 2:
+        return f"/etc/systemd/system/{d.split('/')[2]}/{n}"
+    if d == "install/polkit":
+        return f"/etc/polkit-1/rules.d/{n}"
+    if d == "heal":
+        return f"{s.etc}/heal/{n}"
     if d == "install/nft":
         return f"{s.etc}/nft/{n}"
     if d == "install/sysusers":
@@ -211,7 +235,7 @@ def render(s: config.Site | None = None) -> dict[str, str]:
         # a site service's file renders only on a site that has it: its adapter table ([adapters.<name>]) or its port
         # ([ports] <name>) is configured
         keys = [m.group(1) for m in PLACEHOLDER_RE.finditer(text)]
-        unset = {k for k, v in site_values(s).items() if v is None}
+        unset = {k for k, v in [*values(s).items(), *site_values(s).items()] if v is None}
         if any(k.startswith("ADAPTER:") and k.split(":")[1] not in s.data.get("adapters", {}) for k in keys) or \
                 any(k.startswith("PORT_") and k[5:].lower() not in s.data["ports"] for k in keys) or \
                 any(k in unset for k in keys) or ("APPROVE_LISTEN" in keys and not s.v("approve", "listen")):

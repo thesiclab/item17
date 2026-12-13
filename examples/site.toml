@@ -110,6 +110,14 @@ entry_points = {}                # e.g. { adapters = "mysite.adapters", compare_
 class = ""                       # the one class whose queue gets the events (example: "chat-bot"); empty = off
 events = ["app_mention"]         # Events API event types written to the queue; the rest are acknowledged and dropped
 
+[heal]                           # optional: the healer (docs/heal.md)
+enabled = false
+daily = "07:05"                  # the daily summary line, in the site zone
+restart = []                     # always-on units it may restart; empty = the framework's own services
+scope = []                       # more unit-name prefixes whose failures a heal agent looks at
+never = []                       # unit patterns the healer and its agent never touch (example: ["homebox-job-house-*"])
+repos = []                       # "owner/name" repositories a heal agent may open fix pull requests in
+
 # [mcp.servers.example]          # one table per MCP server the mcp route may reach
 # url = "https://mcp.example.com/mcp"   # plain http only to loopback or a lan_cidrs address
 # credential = "example-mcp"
