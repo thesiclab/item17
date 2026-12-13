@@ -62,14 +62,34 @@ class NativeTests(unittest.TestCase):
     def install_bundle(self, root):
         return native.build_install(self.site, REPO, 65534, b'test gateway payload')
 
+    def test_desk_touch_templates_follow_a_different_prefix(self):
+        from install import render
+
+        s = config.loads(native.site_text(REPO, 'nobody').replace('prefix = "trailcam"', 'prefix = "deskbox"'))
+        out = render.render(s)
+        rule = out['approve/72-deskbox-approve-touch.rules']
+        unit = out['approve/deskbox-approve-touch.service']
+        self.assertIn('GROUP="deskbox-approve-touch"', rule)
+        self.assertIn('TAG-="uaccess"', rule)
+        self.assertIn('User=deskbox-approve-touch', unit)
+        self.assertIn('Requires=deskbox-approve.service', unit)
+        self.assertIn('LoadCredential=desk_key:/etc/deskbox/approve/desk/key.pem', unit)
+        self.assertNotIn('trailcam', rule + unit)
+        self.assertIsNone(render.PLACEHOLDER_RE.search(rule + unit))
+
     def test_transaction_empty_uninstall_and_undo(self):
         with tempfile.TemporaryDirectory(dir=REPO) as scratch:
             root = Path(scratch)
             bundle = self.install_bundle(root)
             cfg = root / 'etc/trailcam/agentgateway/config.yaml'
+            desk_assets = [root / p for p in ('etc/systemd/system/trailcam-approve.service',
+                                              'etc/systemd/system/trailcam-approve-touch.service',
+                                              'etc/udev/rules.d/72-trailcam-approve-touch.rules',
+                                              'usr/local/lib/trailcam-fw/adapt/approve_touch.py')]
             result = self.run_bundle(bundle, root, answer='n')
             self.assertEqual(result.returncode, 0, result.stdout)
             self.assertFalse(cfg.exists())
+            self.assertFalse(any(p.exists() for p in desk_assets))
             result = self.run_bundle(bundle, root)
             self.assertEqual(result.returncode, 0, result.stdout)
             self.assertIn('TEST: empty policy', result.stdout)
@@ -77,6 +97,16 @@ class NativeTests(unittest.TestCase):
             units = root / 'etc/systemd/system'
             self.assertFalse((units / 'trailcam-adapt.socket').exists())
             self.assertFalse(list(units.glob('*job*')))
+            self.assertTrue(all(p.is_file() for p in desk_assets))
+            self.assertIn('72-trailcam-approve-touch.rules', result.stdout)
+            self.assertFalse(any('trailcam-approve' in line for line in result.stdout.splitlines()
+                                 if 'SIM (not run): systemctl enable --now' in line))
+            site_file = root / 'etc/trailcam/site.toml'
+            site_text = site_file.read_text().replace('rp_id = ""', 'rp_id = "approve.example.org"')
+            site_file.write_text(site_text)
+            # Approval setup adds files and changes only its site settings; it must not make removal impossible.
+            pub = root / 'etc/trailcam/approve/desk.pub'
+            pub.write_text('site approval key')
             state = root / native.native_state(self.site).lstrip('/')
             undo = next(state.glob('undo-native-install-*.sh'))
             self.assertEqual(state.stat().st_mode & 0o777, 0o700)
@@ -101,6 +131,13 @@ class NativeTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0, result.stdout)
             self.assertEqual(cfg.read_text(), 'preserve a local replacement')
             cfg.write_bytes(original_config)
+            changed_site = site_text.replace('agw = 16100', 'agw = 16200')
+            site_file.write_text(changed_site)
+            result = self.run_bundle(native.build_uninstall(self.site, root), root, suffix='02')
+            self.assertNotEqual(result.returncode, 0, result.stdout)
+            self.assertIn('preserve changed native site settings outside [approve]', result.stdout)
+            self.assertEqual(site_file.read_text(), changed_site)
+            site_file.write_text(site_text)
             status_dir = root / credential_status.LIB.lstrip('/')
             moved = root / 'moved-status'
             status_dir.rename(moved)
@@ -116,6 +153,9 @@ class NativeTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout)
             self.assertFalse(cfg.exists())
             self.assertFalse(key.exists())
+            self.assertFalse(any(p.exists() for p in desk_assets))
+            self.assertFalse(pub.exists())
+            self.assertIn('72-trailcam-approve-touch.rules', result.stdout)
             restore = next(state.glob('undo-native-uninstall-*.sh'))
             result = subprocess.run(['bash', str(restore), '--yes'], text=True, capture_output=True, timeout=10,
                                     env=dict(native.ENV, SIMULATE='1', ROOT=str(root)))
@@ -123,6 +163,9 @@ class NativeTests(unittest.TestCase):
             self.assertEqual(key.read_bytes(), original_key)
             self.assertTrue(cfg.exists())
             self.assertEqual(unrelated.read_text(), 'owned by another local component')
+            self.assertTrue(all(p.is_file() for p in desk_assets))
+            self.assertEqual(site_file.read_text(), site_text)
+            self.assertEqual(pub.read_text(), 'site approval key')
 
     def test_failed_install_and_failed_uninstall_restore(self):
         with tempfile.TemporaryDirectory(dir=REPO) as scratch:

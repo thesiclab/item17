@@ -13,7 +13,7 @@ import time
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from agentgateway import gen
-from common import doors, paths, tokens
+from common import config, doors, paths, tokens
 from gate import server, verbs
 from manifest import schema
 
@@ -126,9 +126,19 @@ def notify():
     print("TEST: Telegram accepted the message")
 
 
+def check_site(path, operator):
+    """Only [approve] may diverge from the native install's site template."""
+    template = Path(__file__).resolve().parents[1] / "templates/install/trailcam-native.toml"
+    expected = config.loads(template.read_text().replace("@OPERATOR@", operator)).data
+    current = config.load(path).data
+    return all(current[k] == v for k, v in expected.items() if k != "approve")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("action", choices=("gate", "test", "notify", "test-notifier"))
+    ap.add_argument("action", choices=("gate", "test", "notify", "test-notifier", "check-site"))
+    ap.add_argument("site", nargs="?")
+    ap.add_argument("operator", nargs="?")
     a = ap.parse_args()
     if a.action == "gate":
         gate_main()
@@ -136,6 +146,11 @@ def main():
         notify()
     elif a.action == "test-notifier":
         test_notifier()
+    elif a.action == "check-site":
+        if not (a.site and a.operator):
+            ap.error("check-site needs a site file and operator")
+        if not check_site(a.site, a.operator):
+            raise SystemExit(1)
     else:
         pipe_test()
 
