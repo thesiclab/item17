@@ -28,7 +28,9 @@ FAKE_PATH_PREFIXES = ("/home/operator", "/srv", "/usr/bin/",
                       "/usr/local/lib/i17-", "/etc/i17", "/etc/<prefix>", "/var/lib", "/root", "/run/i17-",
                       # system paths the aws-ebs example names (docs/aws-ebs.md)
                       "/usr/sbin/nologin", "/usr/sbin/resize2fs", "/usr/local/bin/aws_signing_helper",
-                      "/usr/local/sbin/ebs-ops-gate", "/etc/credstore.encrypted/i17-")
+                      "/usr/local/sbin/ebs-ops-gate", "/etc/credstore.encrypted/i17-",
+                      # the vault providers' default executables (docs/vault.md)
+                      "/usr/local/bin/pass-cli")
 
 
 class Examples(unittest.TestCase):

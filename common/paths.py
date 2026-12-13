@@ -66,6 +66,12 @@ def table(s: "config.Site | None" = None) -> dict:
         "FETCH_HOST_HEADER": f"x-{p}-fetch-host",
         "PREFIX": p,
         "PY": s.python,
+        "VAULT_USER": f"{p}-vault",                           # the vault door's service user (docs/vault.md)
+        "VAULT_SOCKET": f"/run/{p}-vault/door.sock",
+        "VAULT_ETC": f"{s.etc}/vault",                         # auth.json and keep.json, root-owned
+        "VAULT_STATE": f"/var/lib/{p}-vault",
+        "VAULT_LOG": f"/var/log/{p}-vault/reads.jsonl",
+        "SAS_READ_SOCKET": f"/run/{p}-sas/read.sock",          # the Sas broker's vault reads (only while On)
     }
 
 

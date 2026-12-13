@@ -96,6 +96,20 @@ signer_users = []                # system users that may deliver a proof (a touc
 path = ""                        # empty = no site package
 entry_points = {}                # e.g. { adapters = "mysite.adapters", compare_rules = "mysite.compare" }
 
+[vault]                          # the vault front (docs/vault.md); optional, no provider is required
+vaults = {}                      # name -> "pass:<vault share id>" (Proton Pass) or "op:<vault id>" (1Password)
+                                 # (example: { personal = "pass:AbC123", work = "op:xyz789" })
+default = ""                     # the vault a read uses when it names none (example: "personal")
+pass_cli = "/usr/local/bin/pass-cli"
+op = "/usr/bin/op"
+
+[sas]                            # Sas Mode (docs/sas-mode.md)
+vault_provider = ""              # "" = root only. "pass" or "op": Sas On also opens that provider's vaults
+vaults = []                      # names from [vault] vaults the Sas broker reads (example: ["personal"])
+provider_sha256 = ""             # the provider executable's SHA-256, required with a provider
+tpm_pcrs = "7"                   # PCRs the TPM share is sealed to; "" = host key only
+prf_input = "item17/sas-factor/v1"   # the keys' fixed PRF input; changing it voids every enrolled key
+
 # [mcp.servers.example]          # one table per MCP server the mcp route may reach
 # url = "https://mcp.example.com/mcp"   # plain http only to loopback or a lan_cidrs address
 # credential = "example-mcp"
