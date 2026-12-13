@@ -24,6 +24,7 @@ import re
 import threading
 import tomllib
 from typing import Any
+from urllib.parse import urlsplit
 
 FW_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SITE_POINTER = os.path.join(FW_ROOT, "SITE")
@@ -173,7 +174,7 @@ SCHEMA: dict[str, dict[str, tuple[str, Any]]] = {
     },
 }
 FREE_SECTIONS = ("adapters", "mcp")   # adapters.<name>: the adapter validates; mcp.servers.<name>: checked below
-MCP_KEYS = {"url", "host", "tls", "path", "credential", "read_tools", "create_tools"}
+MCP_KEYS = {"url", "host", "tls", "path", "credential", "read_tools", "create_tools", "oauth"}
 REQUIRED_PORTS = ("agw", "telegram_shim", "adapt", "fetch_shim")
 
 
@@ -329,8 +330,18 @@ def parse(doc: dict, source: str = "site.toml") -> "Site":
     if not isinstance(mcp, dict) or set(mcp) - {"servers"}:
         raise SiteError(f"{source}: [mcp] holds only [mcp.servers.<name>]")
     servers = {}
+    relay_ports = set(out["ports"].values()) | {out["gateway"]["bridge_port"]}
+    callback_ports = set()
     for name, spec in (mcp.get("servers") or {}).items():
         servers[name] = _mcp_server(name, spec, source, out["network"]["lan_cidrs"])
+        oauth = servers[name].get("oauth")
+        if oauth is not None:
+            if oauth["port"] in relay_ports:
+                raise SiteError(f"{source}: mcp.servers.{name}.oauth.port: port already in use")
+            relay_ports.add(oauth["port"])
+            callback_ports.add(oauth["callback_port"])
+    if relay_ports & callback_ports:
+        raise SiteError(f"{source}: mcp.servers: an OAuth callback port overlaps a service port")
     out["mcp"] = {"servers": servers}
     adapters = doc.get("adapters", {})
     if not isinstance(adapters, dict) or not all(isinstance(v, dict) for v in adapters.values()):
@@ -400,6 +411,45 @@ def _mcp_server(name: str, spec: Any, source: str, lan_cidrs: list[str]) -> dict
     out = {"host": hostport, "tls": tls, "path": path, "cred": cred, "read_tools": tuple(tools)}
     if ct:
         out["create_tools"] = ct
+    if "oauth" in spec:
+        if "credential" in spec or ct:
+            raise SiteError(f"{w}.oauth: cannot use credential or create_tools")
+        if not re.fullmatch(r"[a-z0-9-]{1,40}", name) or "url" not in spec or not tls:
+            raise SiteError(f"{w}.oauth: requires a service instance name and an HTTPS server url")
+        _oauth_url(spec["url"], f"{w}.url")
+        out["oauth"] = _mcp_oauth(spec["oauth"], spec["url"], f"{w}.oauth")
+    return out
+
+
+def _oauth_url(value: Any, where: str) -> str:
+    try:
+        if isinstance(value, str) and re.fullmatch(r"https://[!-~]+", value) and not re.search(r"[\\#]", value):
+            parts = urlsplit(value)
+            if parts.hostname and parts.username is None and (parts.port is None or parts.port > 0):
+                return value
+    except ValueError:
+        pass
+    raise SiteError(f"{where}: an HTTPS URL without user info or a fragment")
+
+
+def _mcp_oauth(spec: Any, url: str, where: str) -> dict:
+    endpoints = {"authorize", "token", "register"}
+    if not isinstance(spec, dict) or set(spec) - (endpoints | {"issuer", "scope", "resource", "port", "callback_port"}):
+        raise SiteError(f"{where}: an OAuth table with known keys")
+    issuer = _oauth_url(spec.get("issuer"), f"{where}.issuer")
+    if "?" in issuer:
+        raise SiteError(f"{where}.issuer: no query")
+    scope = _check("str", spec.get("scope", ""), f"{where}.scope")
+    if scope and not re.fullmatch(r"[\x21\x23-\x5b\x5d-\x7e]+(?: [\x21\x23-\x5b\x5d-\x7e]+)*", scope):
+        raise SiteError(f"{where}.scope: space-separated OAuth scopes")
+    resource = spec.get("resource", "")
+    out = {"issuer": issuer, "scope": scope, "resource": _oauth_url(url if resource == "" else resource,
+                                                                  f"{where}.resource"),
+           "port": _check("port", spec.get("port"), f"{where}.port"),
+           "callback_port": _check("port", spec.get("callback_port", 18647), f"{where}.callback_port")}
+    if out["port"] == out["callback_port"]:
+        raise SiteError(f"{where}.callback_port: must differ from the relay port")
+    out.update({key: _oauth_url(spec[key], f"{where}.{key}") for key in endpoints if key in spec})
     return out
 
 

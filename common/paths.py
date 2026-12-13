@@ -68,6 +68,8 @@ def table(s: "config.Site | None" = None) -> dict:
         "FETCH_HOST_HEADER": f"x-{p}-fetch-host",
         "PREFIX": p,
         "PY": s.python,
+        "OAUTH_ETC": f"{s.etc}/mcp-oauth",
+        "OAUTH_CREDSTORE": f"/etc/credstore.encrypted/{p}-agw",          # the gateway's credstore: oauth-<server>/ grants
     }
 
 

@@ -123,4 +123,10 @@ repos = []                       # "owner/name" repositories a heal agent may op
 # credential = "example-mcp"
 # read_tools = ["search"]
 
+# [mcp.servers.example-oauth]    # optional OAuth transport; no credential or create_tools
+# url = "https://mcp.example.com/mcp"
+# read_tools = ["search"]
+# oauth = { issuer = "https://mcp.example.com", scope = "mcp", resource = "", port = 15170, callback_port = 18647 }
+# To override discovery, add authorize, token and/or register HTTPS URLs to the oauth table.
+
 # [adapters.example]             # one table per site adapter; the adapter validates it
