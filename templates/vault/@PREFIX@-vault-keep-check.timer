@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: Apache-2.0
+[Unit]
+Description=@PREFIX_TITLE@ vault door: daily kept-items check
+
+[Timer]
+OnCalendar=*-*-* 07:30:00@TZ_SUFFIX@
+Persistent=true
+
+[Install]
+WantedBy=timers.target

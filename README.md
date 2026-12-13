@@ -130,6 +130,7 @@ or connect to an authorization service. An indicator is not proof that a particu
 | `templates/` | unit, nft, sysusers and tmpfiles templates (`@PREFIX@` and friends) |
 | `adapt/aws_ebs.py`, `docs/aws-ebs.md` | an optional AWS login adapter: grow a cloud data volume and its filesystem through fixed verbs, with an identity the session never holds |
 | `agentgateway/oauth_mcp.py`, [docs/mcp-oauth.md](docs/mcp-oauth.md) | use an operator-enrolled OAuth grant on a read-only MCP route |
+| `adapt/vault_*.py`, `docs/vault.md` | an optional vault front: `item17 vault`, a door to Proton Pass and 1Password; values only in Sas Mode and only into a command, masked in its output |
 | `common/upgrade_verbs.py`, `docs/upgrade.md` | the upgrade gate's verb table: the fixed strings an upgrade adapter sends to a host's forced-command gate, their deny lists and the gate's answer (the adapter and the host gate come next) |
 | `adapt/slack_socket.py`, `docs/slack-socket.md` | an optional Slack Socket Mode door: holds a Slack app's socket for one class and writes the events it lists to that class's queue, so the class needs no internet egress |
 | `heal/`, `docs/heal.md` | an optional healer: every 5 minutes it repairs a fixed list (clear a stale failure report, restart a listed always-on unit, reload changed unit files), alerts the rest, and hands failures to a heal agent class when one is installed |

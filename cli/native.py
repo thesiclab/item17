@@ -161,7 +161,8 @@ def framework_files(repo):
     for dirname in ("common", "manifest", "mint", "gate", "bridge", "agentgateway", "client/item17_client", "sasmode"):
         yield from sorted((repo / dirname).glob("*.py"))
     yield repo / "adapt/telegram_shim.py"
-    for name in ("approve_gate", "approve_exec", "approve_gate_exec", "approve_operator_wire", "approve_touch"):
+    for name in ("approve_gate", "approve_exec", "approve_gate_exec", "approve_operator_wire", "approve_touch",
+                 "door_wire", "sas_exec", "vault_door", "vault_front", "vault_policy", "vault_providers", "vault_types"):
         yield repo / f"adapt/{name}.py"
     for name in ("tiers-seed", "approve-enroll", "approve-master-set", "item17-operator-shell"):
         yield repo / f"tools/{name}"
@@ -170,6 +171,7 @@ def framework_files(repo):
     yield from sorted((repo / "templates/approve").glob("*.json"))
     yield repo / "install/native_runtime.py"
     yield repo / "install/negtest_rules.py"
+    yield repo / "install/secret_guard.py"   # the vault door's caller check
     for name in ("tools/item17-native", "tools/item17-door", "tools/door.py", "cli/door.py", "cli/native.py", "cli/script.py", "cli/preflight.py", "cli/credential_status.py",
                  "install/client_stamp.py", "install/render.py", "templates/install/trailcam-native.toml"):
         yield repo / name

@@ -1,0 +1,37 @@
+# SPDX-License-Identifier: Apache-2.0
+# The vault door (docs/vault.md). Its provider credentials are sealed with
+# `item17 seal vault-pass-token|vault-pass-key|vault-op-token --for adapter:vault`, which writes the
+# LoadCredentialEncrypted= drop-in for the ones present.
+[Unit]
+Description=@PREFIX_TITLE@ vault door
+Requires=@PREFIX@-vault.socket
+After=@PREFIX@-vault.socket network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=@PREFIX@-vault
+Group=@PREFIX@-vault
+Sockets=@PREFIX@-vault.socket
+StateDirectory=@PREFIX@-vault
+StateDirectoryMode=0700
+OpenFile=/var/log/@PREFIX@-vault/reads.jsonl:audit:append
+ExecStart=@PY@ -ISB @FW_LIB@/adapt/vault_door.py
+Restart=on-failure
+RestartSec=5
+UMask=0077
+LimitCORE=0
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+LockPersonality=yes
+SystemCallArchitectures=native
