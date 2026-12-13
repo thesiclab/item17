@@ -43,7 +43,6 @@ from __future__ import annotations
 
 import argparse
 import calendar
-import ctypes
 import datetime as _dt
 import http.client
 import json
@@ -51,7 +50,6 @@ import math
 import os
 import queue
 import re
-import resource
 import socket
 import ssl
 import struct
@@ -70,6 +68,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from common import aws_sigv4  # noqa: E402
 from common import ebs_verbs as ev  # noqa: E402
 from common.log import Log  # noqa: E402
+from common.nodump import no_core_dumps  # noqa: E402
 
 EC2_VERSION = "2016-11-15"
 MAX_BODY = 16384
@@ -306,15 +305,6 @@ def clock_synchronised(run=subprocess.run) -> str | None:
     if r.returncode == 0 and ans == "no":
         return "timedatectl says NTPSynchronized=no"
     return f"timedatectl exited {r.returncode} without a yes"
-
-
-def no_core_dumps() -> None:
-    """The process holds an AWS session in memory: no core file, and not dumpable (prctl PR_SET_DUMPABLE 0, which
-    also keeps other processes of the same uid from ptrace and /proc/<pid>/mem)."""
-    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
-    libc = ctypes.CDLL(None, use_errno=True)
-    if libc.prctl(4, 0, 0, 0, 0) != 0:   # PR_SET_DUMPABLE
-        raise OSError(ctypes.get_errno(), "prctl(PR_SET_DUMPABLE, 0)")
 
 
 # ------------------------------------------------------------------ the identity

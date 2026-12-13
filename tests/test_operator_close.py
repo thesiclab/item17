@@ -142,7 +142,8 @@ class OperatorUnits(unittest.TestCase):
             self.assertEqual(O.level4_findings(os.path.join(d, "none"), op()), [])
 
     def test_session_allow(self):
-        self.assertEqual(op().session_allow(), [f"/{M}/tmux-spawn-*.scope",
+        # the Sas run scopes (item17 vault get --exec) sit beside the session's own scopes
+        self.assertEqual(op().session_allow(), [f"/{M}/tmux-spawn-*.scope", f"/{M}/tbx-sas-run-*.scope",
                                                 f"/user.slice/user-{UID}.slice/session-*.scope"])
         self.assertEqual(O.Operator(uid=None, lookup=False).session_allow(), [])
 
@@ -238,7 +239,7 @@ class GuardByPath(Umask002, unittest.TestCase):
     def test_default_allow_is_the_session(self):
         with mock.patch("install.operator_units.pwd.getpwnam") as gp:
             gp.return_value.pw_uid = UID
-            self.assertEqual(stage8.default_allow(), [f"/{M}/tmux-spawn-*.scope",
+            self.assertEqual(stage8.default_allow(), [f"/{M}/tmux-spawn-*.scope", f"/{M}/tbx-sas-run-*.scope",
                                                       f"/user.slice/user-{UID}.slice/session-*.scope"])
             self.assertTrue(stage8.allowed("tmux-spawn-3.scope"))
             self.assertFalse(stage8.allowed("report-export.service"))

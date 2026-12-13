@@ -8,6 +8,8 @@ Read-only (no root):
   item17 doctor                          preflight, then the chain hop by hop (mint, JWKS, gate, agentgateway)
   item17 undo list                       the undo scripts root subcommands wrote
   item17 run|shell <class>               start a class's unit once (as root; else print the commands) / the shell command
+  item17 vault get|list|put|status|keep-check|log|relogin ...
+                                         the vault door and the Sas broker (docs/vault.md); values: Sas Mode only
   item17 inventory [--user U] [--out F] [--drafts DIR] [--secret-log F] [--egress-log F] [--json]
                                          an existing setup's jobs, vault reads and login files; names only, never a
                                          secret (run as the operator or root: another user's units need it)
@@ -17,6 +19,7 @@ run it; --run runs it now (as root), --simulate --root DIR runs it against a tem
 running system changes, even as root):
   item17 install-core [--agw-bin B] [--claude-bin B]
   item17 install-credential-status --provider FILE --client-gid GID
+  item17 install-vault                   the vault door (docs/vault.md); seal its provider credentials after
   item17 upgrade [--from TREE]
   item17 uninstall [--purge]
   item17 install-class MANIFEST          (an installed class: prints a diff, keeps the old copies for the undo)
@@ -47,7 +50,7 @@ if REPO not in sys.path:
 from common import config  # noqa: E402
 
 ROOT_CMDS = ("install-core", "upgrade", "uninstall", "install-class", "remove-class", "migrate", "seal", "pin",
-             "pin-claude", "close", "egress-lock", "install-credential-status")
+             "pin-claude", "close", "egress-lock", "install-credential-status", "install-vault")
 
 
 def _site(a) -> "config.Site":
@@ -111,6 +114,7 @@ def parser() -> argparse.ArgumentParser:
     p = sub.add_parser("install-credential-status", parents=[common, rootc])
     p.add_argument("--provider", help="reviewed site Python module exporting read_observation(); omit for status unavailable")
     p.add_argument("--client-gid", type=int, required=True, help="non-root primary group ID of the site operator")
+    sub.add_parser("install-vault", parents=[common, rootc])
     p = sub.add_parser("upgrade", parents=[common, rootc])
     p.add_argument("--from", dest="src", default=REPO)
     p = sub.add_parser("uninstall", parents=[common, rootc])
@@ -159,6 +163,9 @@ def _operator_uid(s, sysv) -> int:
 
 def build(a, s) -> "object":
     from cli import core, klass, migrate_cmd, ops
+    if a.cmd == "install-vault":
+        from cli import vault_install
+        return vault_install.build(s, REPO)
     if a.cmd == "install-credential-status":
         from cli import credential_status
         return credential_status.build(s, REPO, a.provider, a.client_gid)
@@ -225,6 +232,11 @@ def _inventory(a, s) -> int:
 
 
 def main(argv=None) -> int:
+    argv = sys.argv[1:] if argv is None else list(argv)
+    if argv[:1] == ["vault"]:
+        # the operator's vault client (docs/vault.md); its own words, no --site (it reads the installed site)
+        from adapt import vault_front
+        return vault_front.main(argv[1:])
     a = parser().parse_args(argv)
     try:
         if a.cmd == "init-site":

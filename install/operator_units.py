@@ -98,8 +98,10 @@ class Operator:
 
     @property
     def session_scopes(self) -> tuple[str, ...]:
-        """Session scope patterns that live under the manager (tmux-spawn-*.scope); login scopes sit beside it."""
-        return tuple(p for p in self.session_units if p != LOGIN_SCOPE)
+        """Session scope patterns that live under the manager (tmux-spawn-*.scope); login scopes sit beside it. The
+        Sas run scopes (`item17 vault get --exec`, sasmode/runscope.py) sit there too, only while Sas Mode is on."""
+        from sasmode import runscope
+        return (*(p for p in self.session_units if p != LOGIN_SCOPE), runscope.scope_prefix() + "*.scope")
 
     def session_unit(self, name: str) -> bool:
         if name in DISTRO_SESSION_UNITS or any(fnmatch.fnmatchcase(name, p) for p in self.allowed):

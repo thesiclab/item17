@@ -29,7 +29,7 @@ class TestLaptopPolicy(unittest.TestCase):
     def test_door_rows_and_fixed_rows(self):
         doc, cat, _ans = seeded()
         self.assertEqual(len(doc["rows"]), len(cat))
-        self.assertEqual(tiers.counts(doc), {"free": 2, "window": 4, "touch": 10})
+        self.assertEqual(tiers.counts(doc), {"free": 4, "window": 6, "touch": 10})
         for rid, tier in (("github-read", "free"), ("route-read", "free"), ("github-issue", "touch"),
                           ("github-comment", "touch"), ("github-pr", "touch"), ("github-push", "touch"),
                           ("route-write", "touch"), ("key-lend", "touch")):
@@ -76,7 +76,7 @@ class TestLaptopPolicy(unittest.TestCase):
                                capture_output=True, text=True)
             self.assertNotEqual(p.returncode, 0)                     # never overwrites
             p = subprocess.run([sys.executable, SEED, "--check", out], capture_output=True, text=True, check=True)
-            self.assertTrue(p.stdout.startswith("ok 16 rows"))
+            self.assertTrue(p.stdout.startswith("ok 20 rows"))
 
     def test_seed_never_writes_a_list_the_readers_refuse(self):
         # every row valid on its own, the whole file over FILE_MAX: tiers-seed refuses and writes nothing

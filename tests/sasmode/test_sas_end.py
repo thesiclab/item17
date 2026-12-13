@@ -182,9 +182,12 @@ class RunnerTests(LeaseFiles):
 
     def test_teardown_publishes_off_and_stops_only_elevate(self):
         with patch("common.paths.SAS_STATUS", self.path), patch.object(service, "_systemctl") as ctl, \
-                patch.object(status, "boottime_ns", self.lease.clock):
+                patch.object(status, "boottime_ns", self.lease.clock), \
+                patch.object(service.access, "site_operator_uid", return_value=4242), \
+                patch.object(service.runscope, "kill_run_scopes") as kill:
             service.teardown()
             ctl.assert_called_once_with("--no-block", "stop", service.paths.SAS_ELEVATE_UNIT)
+            kill.assert_called_once_with(4242)  # the vault run scopes end with the lease
             self.assertEqual(status.read_status(self.path, now_ns=self.now).mode, "off")
 
     def test_off_publication_failure_withdraws_the_previous_lease(self):
