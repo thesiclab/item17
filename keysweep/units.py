@@ -6,8 +6,10 @@
 writes the three unit files into DIR (an installer puts them in /etc/systemd/system). The scan unit runs scan.py as
 the config's user: systemd sets that user's uid, gid and supplementary groups (User=, no SupplementaryGroups=), no
 capabilities, no network, the whole file system read-only. Its stdout goes to a file systemd opens as root before it
-drops to the user (/var/lib/<prefix>-key-sweep-scan, root 0755, made by the installer), so the user can read but not
-write what the scan reported. When the scan ends either way, systemd starts the job class's unit, which reports.
+drops to the user, in OUT_DIR inside the class's own /var/lib folder (root:job-key-sweep 0750, made by the installer):
+the class reads it, nobody but root writes it, the operator does not read the raw lines (it reads the report), and
+the nightly backup covers it with the class's state. When the scan ends either way, systemd starts the job class's
+unit, which reports.
 """
 
 from __future__ import annotations
@@ -22,8 +24,7 @@ from keysweep.scan import ConfigError, load_config  # noqa: E402
 RUNTIME_MAX_SEC = 4 * 3600
 
 
-def out_dir(prefix: str) -> str:
-    return f"/var/lib/{prefix}-key-sweep-scan"
+OUT_DIR = "/var/lib/key-sweep/scan"
 
 
 def render(config_path: str, prefix: str, lib: str, python: str = "/usr/bin/python3") -> dict[str, str]:
@@ -32,7 +33,7 @@ def render(config_path: str, prefix: str, lib: str, python: str = "/usr/bin/pyth
     job = f"{prefix}-job-key-sweep.service"
 
     def service(test: bool) -> str:
-        out = os.path.join(out_dir(prefix), "test.jsonl" if test else "findings.jsonl")
+        out = os.path.join(OUT_DIR, "test.jsonl" if test else "findings.jsonl")
         what = "self test" if test else "gitleaks over what the user can read"
         then = [] if test else [f"OnSuccess={job}", f"OnFailure={job}"]
         return "\n".join([

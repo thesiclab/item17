@@ -230,6 +230,9 @@ class Report(Base):
         bad = [{"kind": "check", "check": "no-network", "ok": False, "detail": ""}, self.done(test=True)]
         self.assertEqual(self.run_report(self.scan_file(bad, "test.jsonl"), "--test"), 1)
         self.assertFalse(os.path.exists(os.path.join(self.d, "pub", "latest.md")))
+        shutil.rmtree(os.path.join(self.d, "client"))
+        self.assertEqual(self.run_report(os.path.join(self.d, "absent.jsonl"), "--test"), 0)
+        self.assertIn("self test has not run yet", read(self.sent))
 
     def test_prune_keeps_the_newest(self):
         pub = os.path.join(self.d, "pub")
@@ -247,14 +250,14 @@ class Units(Base):
         for line in (f"User={ME.pw_name}", "PrivateNetwork=yes", "ProtectSystem=strict", "ProtectHome=read-only",
                      "NoNewPrivileges=yes", "CapabilityBoundingSet=", "OnSuccess=lab-job-key-sweep.service",
                      "OnFailure=lab-job-key-sweep.service",
-                     "StandardOutput=truncate:/var/lib/lab-key-sweep-scan/findings.jsonl",
+                     "StandardOutput=truncate:/var/lib/key-sweep/scan/findings.jsonl",
                      "ExecStart=/usr/bin/python3 -I /usr/local/lib/lab-fw/keysweep/scan.py --config "):
             self.assertIn(line, svc)
         self.assertNotIn("SupplementaryGroups", svc)   # User= alone: exactly the group database's groups
         self.assertNotIn("PrivateTmp", svc)            # /tmp is swept as the user sees it
         t = files["lab-key-sweep-scan-test.service"]
         self.assertIn("--test", t)
-        self.assertIn("StandardOutput=truncate:/var/lib/lab-key-sweep-scan/test.jsonl", t)
+        self.assertIn("StandardOutput=truncate:/var/lib/key-sweep/scan/test.jsonl", t)
         self.assertNotIn("OnSuccess", t)
         self.assertIn("OnCalendar=Sun *-*-* 08:00:00 America/Denver", files["lab-key-sweep-scan.timer"])
 

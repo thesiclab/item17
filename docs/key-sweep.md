@@ -17,7 +17,8 @@ is either moved into a vault behind a door or deleted. Plain code, no model.
    the files but still in a commit is still readable). Files over `max_file_mb` are skipped. Inline `gitleaks:allow`
    comments are ignored: a key someone marked as fine in a repository is still a key on this disk.
 3. Its stdout is a file systemd opens as root before it drops to the operator
-   (`/var/lib/<prefix>-key-sweep-scan/findings.jsonl`): the operator can read it, not write it. One JSON line per
+   (`/var/lib/key-sweep/scan/findings.jsonl`, a folder root:job-key-sweep 0750 inside the class's own `/var/lib`
+   folder): the class reads it, only root writes it, and the backup keeps it with the class's state. One JSON line per
    finding: source, path, line, gitleaks rule, fingerprint, commit for history, and the allow reason when an allow
    entry matches. The last line says the scan finished, with counts.
 4. When the scan ends, either way, systemd starts the job class `key-sweep` (`OnSuccess=` and `OnFailure=`). It
@@ -59,17 +60,18 @@ reviewed every week.
 
 ## Install
 
-The class is a normal class (`examples/classes/key-sweep/job.toml`): install it like any other. The scan's units
-are rendered from the site config:
+The class is a normal class (`examples/classes/key-sweep/job.toml`): install it first, like any other (its TEST
+sends one line; until the scan's self test has run it says so). Then the scan's units, rendered from the site config:
 
 ```sh
+sudo tools/item17 install-class examples/classes/key-sweep/job.toml --site ./site.toml --run
 sudo install -m 0644 -o root -g root key-sweep.toml /etc/<prefix>/key-sweep.toml
-sudo install -d -m 0755 -o root -g root /var/lib/<prefix>-key-sweep-scan
+sudo install -d -m 0750 -o root -g job-key-sweep /var/lib/key-sweep/scan
 sudo python3 -I <FW_LIB>/keysweep/units.py --config /etc/<prefix>/key-sweep.toml --prefix <prefix> \
     --lib <FW_LIB> --out /etc/systemd/system
 sudo systemctl daemon-reload
 sudo systemctl start <prefix>-key-sweep-scan-test.service   # the self test: position checks + one generated key
-sudo systemctl start <prefix>-job-key-sweep-test.service    # the class's TEST: reads it, sends one line
+sudo systemctl start <prefix>-job-key-sweep-test.service    # the class's TEST again: now it reads the self test
 sudo systemctl enable --now <prefix>-key-sweep-scan.timer
 ```
 

@@ -6,7 +6,9 @@ network but the gateway, no read of the operator's files. Its only input is the 
 opened and the operator cannot write.
 
   report.py --findings <file> --out <publish folder>          the weekly report and the Telegram summary
-  report.py --findings <test file> --out <folder> --test      TEST: the scan's self test passed; one Telegram line
+  report.py --findings <test file> --out <folder> --test      TEST: the scan's self test passed (when it has run:
+                                                              the class is installed before the scan's units); one
+                                                              Telegram line, no report
 
 The report (report-<date>.md, latest.md, latest.json in --out): the counts, then one section per secret (findings
 grouped by kind and fingerprint, every place it was found: path, line, and the commit for history), each with what
@@ -147,10 +149,16 @@ def main(argv=None) -> int:
     ap.add_argument("--test", action="store_true")
     a = ap.parse_args(argv)
     now = datetime.datetime.now(datetime.timezone.utc)
+    missing = False
     try:
         r = load(a.findings)
     except OSError as e:
-        r = {"finding": [], "error": [], "check": [], "done": None, "bad": 0, "why": e.strerror}
+        missing = isinstance(e, FileNotFoundError)
+        r = {"finding": [], "error": [], "check": [], "done": None, "bad": 0}
+    if a.test and missing:
+        # installed before the scan's units (the class's user and group come first): the route alone is tested
+        send(a.client, f"key-sweep test {a.host}: report class ok; the scan's self test has not run yet")
+        return 0
     if a.test:
         d = r["done"]
         ok = bool(d and d.get("test") and r["check"] and all(c.get("ok") for c in r["check"]) and fresh(d, 1, now))
