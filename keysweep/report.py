@@ -35,6 +35,8 @@ def load(path: str) -> dict:
     r = {"finding": [], "error": [], "check": [], "done": None, "bad": 0}
     with open(path, encoding="utf-8") as f:
         for line in f:
+            if r["done"]:
+                r["bad"] += 1         # nothing may follow the done line
             try:
                 d = json.loads(line)
             except ValueError:
@@ -68,7 +70,8 @@ def summary(r: dict) -> dict:
 
 
 def place(f: dict) -> str:
-    s = f"{f['path']}:{f['line']}"
+    """For a Markdown code span: a backtick or line break in a path (names other users choose) cannot end it."""
+    s = f"{f['path']}:{f['line']}".replace("`", "'").replace("\n", " ")
     return s + (f" (commit {f['commit']})" if f.get("commit") else "")
 
 
@@ -161,7 +164,7 @@ def main(argv=None) -> int:
         return 0
     if a.test:
         d = r["done"]
-        ok = bool(d and d.get("test") and r["check"] and all(c.get("ok") for c in r["check"]) and fresh(d, 1, now))
+        ok = bool(d and d.get("test") and not r["bad"] and r["check"] and all(c.get("ok") for c in r["check"]) and fresh(d, 1, now))
         for c in r["check"]:
             print(f"key-sweep test: {c.get('check')}: {'ok' if c.get('ok') else 'FAIL'} ({c.get('detail')})")
         send(a.client, f"key-sweep test {a.host}: scan as {d['user'] if d else '?'} read-only, no network, "

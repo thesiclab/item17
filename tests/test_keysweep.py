@@ -53,6 +53,8 @@ class Config(Base):
             "unknown key": 'colour = "red"\n',
             "short reason": '[[exclude]]\npath = "/srv/x"\nreason = "because"\n',
             "allow without path or fingerprint": '[[allow]]\nrule = "jwt"\nreason = "a reason that is long enough"\n',
+            "empty schedule": "schedule = []\n",
+            "exclude not a list": 'exclude = "x"\n',
             "relative path": '[[exclude]]\npath = "srv/x"\nreason = "a reason that is long enough"\n',
             "unknown allow key": '[[allow]]\npath = "/x"\ncolour = "r"\nreason = "a reason that is long enough"\n',
         }
@@ -79,6 +81,18 @@ class Findings(unittest.TestCase):
         self.assertTrue(f["fp"].startswith("zq81…") and len(f["fp"]) == 4 + 1 + 12)
         self.assertEqual((f["path"], f["line"], f["commit"]), ("/srv/repo/a/.env", 3, rep[0]["Commit"][:12]))
 
+    def test_short_values_show_no_characters_and_a_value_in_its_path_is_masked(self):
+        self.assertTrue(scan.fingerprint("hunter2").startswith("…"))
+        rep = [{"File": f"keys/{self.SECRET}.txt", "StartLine": 1, "RuleID": "generic-api-key", "Secret": self.SECRET}]
+        (f,) = scan.records(rep, "dir", "", [])
+        self.assertEqual(f["path"], "keys/[value].txt")
+
+    def test_history_findings_under_an_exclude_are_dropped(self):
+        rep = [{"File": "skip/a.pem", "StartLine": 1, "RuleID": "private-key", "Secret": self.SECRET, "Commit": "c"},
+               {"File": "keep/a.pem", "StartLine": 1, "RuleID": "private-key", "Secret": self.SECRET, "Commit": "c"}]
+        out = list(scan.records(rep, "git", "/srv/repo", [], [{"path": "/srv/repo/skip", "reason": "x"}]))
+        self.assertEqual([f["path"] for f in out], ["/srv/repo/keep/a.pem"])
+
     def test_allow_needs_every_key_it_names(self):
         f = {"path": "/home/op/.kube/config", "rule": "kubernetes-secret-yaml", "fp": "abcd…0"}
         self.assertEqual(scan.allowed(f, [{"path": "/home/op/.kube", "reason": "r"}]), "r")
@@ -88,9 +102,13 @@ class Findings(unittest.TestCase):
         self.assertEqual(scan.allowed(f, [{"fingerprint": "abcd…0", "reason": "fp"}]), "fp")
 
     def test_gitleaks_config_is_toml_with_anchored_excludes(self):
-        c = tomllib.loads(scan.gitleaks_config([{"path": "/srv/pub", "reason": "x"}]))
+        odd = "/srv/it's ''' \\ odd"
+        c = tomllib.loads(scan.gitleaks_config([{"path": "/srv/pub", "reason": "x"}, {"path": odd, "reason": "x"}]))
         self.assertTrue(c["extend"]["useDefault"])
-        self.assertIn(r"^/srv/pub(/|$)", c["allowlists"][0]["paths"])
+        paths = c["allowlists"][0]["paths"]
+        self.assertIn(r"^/srv/pub(/|$)", paths)
+        self.assertRegex(odd + "/f", paths[1])
+        self.assertNotRegex("/r/.git/config", paths[-1])     # .git/config is a file like any other
 
 
 @unittest.skipUnless(GITLEAKS, "gitleaks is not installed")
@@ -123,6 +141,7 @@ class RealScan(Base):
             f'[[exclude]]\npath = "{root}/skip"\nreason = "a reason that is long enough"\n'
             f'[[allow]]\npath = "{root}/ok"\nreason = "by design in this test, long enough"\n'))
         c["home"] = root
+        c["gitleaks"] = GITLEAKS
         out = io.StringIO()
         with mock.patch.object(scan, "checks", lambda _c: []):
             self.assertEqual(scan.run(c, False, out), 0)
@@ -141,6 +160,7 @@ class RealScan(Base):
 
     def test_self_test_scans_the_generated_key(self):
         c = scan.load_config(self.config(""))
+        c["gitleaks"] = GITLEAKS
         out = io.StringIO()
         with mock.patch.object(scan, "checks", lambda _c: [{"check": "identity", "ok": True, "detail": ""}]):
             self.assertEqual(scan.run(c, True, out), 0)
@@ -229,6 +249,9 @@ class Report(Base):
         shutil.rmtree(os.path.join(self.d, "client"))
         bad = [{"kind": "check", "check": "no-network", "ok": False, "detail": ""}, self.done(test=True)]
         self.assertEqual(self.run_report(self.scan_file(bad, "test.jsonl"), "--test"), 1)
+        shutil.rmtree(os.path.join(self.d, "client"))
+        after = ok + [{"kind": "check", "check": "late", "ok": True, "detail": ""}]   # a line after done
+        self.assertEqual(self.run_report(self.scan_file(after, "test.jsonl"), "--test"), 1)
         self.assertFalse(os.path.exists(os.path.join(self.d, "pub", "latest.md")))
         shutil.rmtree(os.path.join(self.d, "client"))
         self.assertEqual(self.run_report(os.path.join(self.d, "absent.jsonl"), "--test"), 0)

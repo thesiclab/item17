@@ -88,8 +88,13 @@ def load_config(path: str) -> dict:
         if not isinstance(c[k], str) or not c[k]:
             raise ConfigError(f"{k}: must be a non-empty string")
     for k in ("roots", "paths", "schedule"):
-        if not isinstance(c[k], list) or not all(isinstance(x, str) and x for x in c[k]):
+        if not isinstance(c[k], list) or not all(isinstance(x, str) and x and "\n" not in x for x in c[k]):
             raise ConfigError(f"{k}: must be a list of strings")
+    if not c["schedule"]:
+        raise ConfigError("schedule: at least one OnCalendar= line")
+    for k in ("exclude", "allow"):
+        if not isinstance(c[k], list):
+            raise ConfigError(f"{k}: must be a list of tables ([[{k}]])")
     for k in ("max_file_mb", "git_jobs"):
         if not isinstance(c[k], int) or isinstance(c[k], bool) or not 1 <= c[k] <= 1000:
             raise ConfigError(f"{k}: must be an integer 1-1000")
@@ -106,7 +111,7 @@ def load_config(path: str) -> dict:
     excl = []
     for i, e in enumerate(c["exclude"]):
         w = f"exclude[{i}]"
-        if not isinstance(e, dict) or set(e) != {"path", "reason"}:
+        if not isinstance(e, dict) or set(e) != {"path", "reason"} or not isinstance(e["path"], str):
             raise ConfigError(f"{w}: needs exactly path and reason")
         _reason(e["reason"], w)
         excl.append({"path": _abs(e["path"], home, w), "reason": e["reason"]})
@@ -150,8 +155,10 @@ def scan_roots(c: dict) -> list[str]:
 
 # ---------------------------------------------------------------- findings
 def fingerprint(secret: str) -> str:
-    """First 4 characters and a sha256 prefix: enough to match a finding across runs and places, never the value."""
-    return secret[:4] + "…" + hashlib.sha256(secret.encode("utf-8", "surrogateescape")).hexdigest()[:12]
+    """First 4 characters and a sha256 prefix: enough to match a finding across runs and places, never the value.
+    A value shorter than 16 characters shows no characters at all (4 of them would be too much of it)."""
+    head = secret[:4] if len(secret) >= 16 else ""
+    return head + "…" + hashlib.sha256(secret.encode("utf-8", "surrogateescape")).hexdigest()[:12]
 
 
 def allowed(f: dict, allow: list[dict]) -> str | None:
@@ -168,20 +175,28 @@ def allowed(f: dict, allow: list[dict]) -> str | None:
 
 
 def gitleaks_config(excludes: list[dict]) -> str:
-    """The default rules, plus the excludes and .git folders (history is the git scan's) as path allowlists."""
-    paths = [f"^{re.escape(e['path'].rstrip('/'))}(/|$)" for e in excludes] + [r"(^|/)\.git(/|$)"]
-    body = ", ".join("'''" + p + "'''" for p in paths)
+    """The default rules, plus the excludes and git's object store (history is the git scan's; .git/config and the
+    rest of .git are files like any other) as path allowlists."""
+    paths = [f"^{re.escape(e['path'].rstrip('/'))}(/|$)" for e in excludes] + [r"(^|/)\.git/objects(/|$)"]
+    body = ", ".join(json.dumps(p) for p in paths)   # a JSON string is a valid TOML basic string
     return ("[extend]\nuseDefault = true\n\n[[allowlists]]\ndescription = \"key-sweep excludes\"\n"
             f"paths = [{body}]\n")
 
 
-def records(report: list, source: str, base: str, allow: list[dict]):
+def records(report: list, source: str, base: str, allow: list[dict], excludes: list[dict] = ()):
+    """One line per finding. History findings under an excluded path are dropped like the files there; a value that
+    also appears in its own path (a file named after the key) is masked there."""
     for r in report:
+        secret = r.get("Secret") or r.get("Match") or ""
         path = r.get("File") or ""
         if source == "git":
             path = os.path.join(base, path)
+        if any(under(path, e["path"]) for e in excludes):
+            continue
+        if len(secret) >= 8:
+            path = path.replace(secret, "[value]")
         f = {"kind": "finding", "source": source, "path": path, "line": r.get("StartLine") or 0,
-             "rule": r.get("RuleID") or "unknown", "fp": fingerprint(r.get("Secret") or r.get("Match") or "")}
+             "rule": r.get("RuleID") or "unknown", "fp": fingerprint(secret)}
         if source == "git":
             f["commit"] = (r.get("Commit") or "")[:12]
         why = allowed(f, allow)
@@ -199,8 +214,9 @@ def gitleaks(c: dict, mode: str, target: str, stdin: bytes | None = None) -> tup
         argv.insert(3, "--log-opts=--all")
     env = {"PATH": "/usr/bin:/bin", "HOME": c["home"], "LANG": "C.UTF-8",
            "GITLEAKS_CONFIG_TOML": gitleaks_config(c["exclude"]),
-           # a repository another user owns is still read (git log only); git would refuse it as "dubious"
-           "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "safe.directory", "GIT_CONFIG_VALUE_0": "*"}
+           # no safe.directory override: git refuses a repository another user owns, whose config could run a
+           # helper as the operator. Its files are still swept by the dir scan; its history is "not scanned".
+           }
     try:
         p = subprocess.run(argv, input=stdin, stdout=subprocess.PIPE, cwd="/", env=env, check=False)
     except OSError as e:
@@ -243,7 +259,7 @@ def checks(c: dict) -> list[dict]:
         try:
             fd = os.open(probe, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         except OSError as e:
-            out.append({"check": f"read-only {d}", "ok": e.errno in (errno.EROFS, errno.EACCES, errno.EPERM),
+            out.append({"check": f"read-only {d}", "ok": e.errno == errno.EROFS,
                         "detail": os.strerror(e.errno)})
         else:
             os.close(fd)
@@ -297,10 +313,10 @@ def run(c: dict, test: bool, out) -> int:
     for ch in checks(c):
         emit(out, {"kind": "check", **ch})
         ok = ok and ch["ok"]
-    done = {"kind": "done", "test": test, "started": started, "user": c["user"], "gitleaks": version(c)}
     if not ok:
         emit(out, {"kind": "error", "source": "check", "path": "", "why": "a position check failed; nothing scanned"})
         return 1
+    done = {"kind": "done", "test": test, "started": started, "user": c["user"], "gitleaks": version(c)}
     if test:
         key, rule = test_key()
         report, err = gitleaks(c, "stdin", "", stdin=key)
@@ -314,7 +330,7 @@ def run(c: dict, test: bool, out) -> int:
         if err:
             n["errors"] += 1
             emit(out, {"kind": "error", "source": source, "path": base, "why": err})
-        for f in records(report, source, base, c["allow"]):
+        for f in records(report, source, base, c["allow"], c["exclude"]):
             n["findings"] += 1
             n["allowed"] += "allowed" in f
             emit(out, f)

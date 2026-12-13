@@ -15,7 +15,10 @@ is either moved into a vault behind a door or deleted. Plain code, no model.
 2. It runs [gitleaks](https://github.com/gitleaks/gitleaks) (pinned in [VENDOR.md](../VENDOR.md), default rules)
    `dir` over each root, then `git --log-opts=--all` over each repository found under the roots (a key deleted from
    the files but still in a commit is still readable). Files over `max_file_mb` are skipped. Inline `gitleaks:allow`
-   comments are ignored: a key someone marked as fine in a repository is still a key on this disk.
+   comments are ignored: a key someone marked as fine in a repository is still a key on this disk. `.git/config`
+   and the rest of `.git` are scanned like other files; only `.git/objects` is left to the history scan. A
+   repository another user owns gets no history scan (git refuses it, and its config could run a helper as the
+   operator): it is listed under "Not scanned", and its files are still swept.
 3. Its stdout is a file systemd opens as root before it drops to the operator
    (`/var/lib/key-sweep/scan/findings.jsonl`, a folder root:job-key-sweep 0750 inside the class's own `/var/lib`
    folder): the class reads it, only root writes it, and the backup keeps it with the class's state. One JSON line per
@@ -27,8 +30,9 @@ is either moved into a vault behind a door or deleted. Plain code, no model.
    path. A scan that did not finish gets a Telegram line saying so, and no report.
 
 A secret value never leaves the scan process. gitleaks' JSON report comes back over a pipe, is parsed in memory and
-dropped; every output carries a fingerprint instead: the value's first 4 characters and a 12-character sha256
-prefix, enough to match one secret across places and weeks.
+dropped (the unit sets `LimitCORE=0`, so no core dump keeps it); every output carries a fingerprint instead: the
+value's first 4 characters and a 12-character sha256 prefix (no characters for a value shorter than 16), enough to
+match one secret across places and weeks. A value that also appears in its own path is masked there as `[value]`.
 
 ## The report
 
@@ -76,6 +80,9 @@ sudo systemctl enable --now <prefix>-key-sweep-scan.timer
 ```
 
 ## Limits
+
+- History is read from folders holding a `.git` folder. A submodule's history lives in its parent's `.git/modules`
+  and is not read on its own; a worktree shares its main repository's history.
 
 - The scan runs as the operator's uid, so a process of that user could interfere with it while it runs: stop it
   (the report then says the scan did not finish), or, where `kernel.yama.ptrace_scope` is 0, trace it and change
