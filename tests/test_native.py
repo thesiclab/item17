@@ -84,8 +84,13 @@ class NativeTests(unittest.TestCase):
             cfg = root / 'etc/trailcam/agentgateway/config.yaml'
             desk_assets = [root / p for p in ('etc/systemd/system/trailcam-approve.service',
                                               'etc/systemd/system/trailcam-approve-touch.service',
+                                              'etc/systemd/system/trailcam-approve-web.service',
+                                              'etc/systemd/system/trailcam-approve-cert.timer',
                                               'etc/udev/rules.d/72-trailcam-approve-touch.rules',
-                                              'usr/local/lib/trailcam-fw/adapt/approve_touch.py')]
+                                              'usr/local/lib/trailcam-fw/adapt/approve_touch.py',
+                                              'usr/local/lib/trailcam-fw/adapt/approve_web.py',
+                                              'usr/local/lib/trailcam-fw/adapt/static/approve.html',
+                                              'usr/local/lib/trailcam-fw/tools/approve-cert')]
             sas_units = [root / f'etc/systemd/system/trailcam-sas{suffix}' for suffix in
                          ('.service', '-elevate.service', '-stop.timer', '-stop.service')]
             fw = root / 'usr/local/lib/trailcam-fw'
@@ -249,6 +254,73 @@ class NativeTests(unittest.TestCase):
             self.assertTrue(command.is_file())
             self.assertTrue(public.is_dir())
             self.assertFalse(status.exists())
+
+    def test_installed_tree_runs_the_approval_services(self):
+        with tempfile.TemporaryDirectory(dir=REPO) as scratch:
+            root = Path(scratch)
+            self.assertEqual(self.run_bundle(self.install_bundle(root), root).returncode, 0)
+            fw = root / 'usr/local/lib/trailcam-fw'
+            # only the staged tree on the path: a module the install leaves out stops the service at start
+            p = subprocess.run([sys.executable, '-IB', '-c', 'import sys; sys.path[:0] = [sys.argv[1]]; '
+                                'import adapt.approve_gate, adapt.approve_web, adapt.approve_touch', str(fw)],
+                               cwd=scratch, capture_output=True, text=True, timeout=20)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertFalse((root / 'etc/systemd/system/trailcam-approve-web.socket').exists())
+
+    def test_approval_page_setup_and_undo(self):
+        with tempfile.TemporaryDirectory(dir=REPO) as scratch:
+            root = Path(scratch)
+            self.assertEqual(self.run_bundle(self.install_bundle(root), root).returncode, 0)
+            site_file = root / 'etc/trailcam/site.toml'
+            with self.assertRaisesRegex(ValueError, 'rp_id'):
+                native.build_approve_page(self.site, REPO, root, '100.64.0.1', [])
+            before = site_file.read_text().replace('rp_id = ""', 'rp_id = "approve.example.org"\ncert_tool = ""')
+            site_file.write_text(before)
+            for listen, devices in (('8.8.8.8', []), ('100.64.0.1', ['phone=100.64.0.1']),
+                                    ('100.64.0.1', ['Phone=100.64.0.7']), ('100.64.0.1', ['phone=1.1.1.1'])):
+                with self.subTest(listen=listen, devices=devices), self.assertRaises(ValueError):
+                    native.build_approve_page(self.site, REPO, root, listen, devices)
+            bundle = native.build_approve_page(self.site, REPO, root, '100.64.0.1',
+                                               ['phone=100.64.0.7', 'laptop=192.168.1.5'])
+            result = self.run_bundle(bundle, root, suffix='02')
+            self.assertNotEqual(result.returncode, 0, result.stdout)
+            self.assertIn('FAIL certificate installed by hand', result.stdout)
+            tls = root / 'etc/trailcam/approve/tls'
+            tls.mkdir(mode=0o700)
+            for name in ('cert.pem', 'key.pem'):
+                (tls / name).write_text(name)
+            result = self.run_bundle(bundle, root, suffix='03')
+            self.assertEqual(result.returncode, 0, result.stdout)
+            site = config.load(str(site_file))
+            self.assertEqual(site.v('approve', 'web_user'), 'trailcam-approve-web')
+            self.assertEqual(site.v('approve', 'listen'), '100.64.0.1')
+            self.assertEqual(site.v('approve', 'operator_devices'), {'phone': '100.64.0.7', 'laptop': '192.168.1.5'})
+            self.assertTrue(native_runtime.check_site(str(site_file), 'nobody'))
+            socket_unit = root / 'etc/systemd/system/trailcam-approve-web.socket'
+            self.assertIn('ListenStream=100.64.0.1:443\n', socket_unit.read_text())
+            self.assertIn('SIM (not run): systemctl restart trailcam-approve.service', result.stdout)
+            self.assertIn('SIM (not run): systemctl enable --now trailcam-approve-web.socket', result.stdout)
+            self.assertNotIn('approve-cert', result.stdout)
+            with self.assertRaisesRegex(ValueError, 'already set up'):
+                native.build_approve_page(self.site, REPO, root, '100.64.0.1', [])
+            undo = root / native.native_state(self.site).lstrip('/') / 'undo-native-approve-page-20261211T000003.sh'
+            result = subprocess.run(['bash', str(undo), '--yes'], text=True, capture_output=True, timeout=10,
+                                    env=dict(native.ENV, SIMULATE='1', ROOT=str(root)))
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn('systemctl disable --now trailcam-approve-web.socket', result.stdout)
+            self.assertEqual(site_file.read_text(), before)
+            self.assertFalse(socket_unit.exists())
+            self.assertEqual((tls / 'key.pem').read_text(), 'key.pem')
+            # with a certificate tool the setup gets the pair itself and renews it weekly
+            site_file.write_text(before.replace('cert_tool = ""', 'cert_tool = "/bin/true"'))
+            result = self.run_bundle(native.build_approve_page(self.site, REPO, root, '10.1.2.3', []), root, suffix='04')
+            self.assertEqual(result.returncode, 0, result.stdout)
+            self.assertIn('tools/approve-cert', result.stdout)
+            self.assertIn('systemctl enable --now trailcam-approve-cert.timer', result.stdout)
+            self.assertEqual(config.load(str(site_file)).v('approve', 'operator_devices'), {})
+            result = self.run_bundle(native.build_uninstall(self.site, root), root, suffix='05')
+            self.assertEqual(result.returncode, 0, result.stdout)
+            self.assertFalse(socket_unit.exists())
 
     def test_service_ids_exclude_delegated_user_and_group_ranges(self):
         with tempfile.TemporaryDirectory() as tmp:

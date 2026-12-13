@@ -44,6 +44,23 @@ Doors let the operator's session use an HTTP service without holding its key. Ad
 (`/usr/local/lib/trailcam-fw`); see [doors.md](doors.md). A door needs the tier list, so install the approval service
 first.
 
+## Approval page
+
+The install stages the approval page (`trailcam-approve-web.service`, its account and its certificate timer) but does
+not start it. After `[approve] rp_id` is set and `trailcam-approve.service` runs, turn it on as root from the
+installed tool:
+
+```sh
+tools/item17-native approve-page setup --operator operator --listen 100.64.0.1 --device phone=100.64.0.7
+```
+
+It sets `[approve] web_user`, `listen` and `operator_devices` (each `--device NAME=IP` may cancel from the page),
+installs the listener on `listen`:443, restarts the approval service, gets the certificate with `[approve] cert_tool`
+(or uses the pair installed by hand in `/etc/trailcam/approve/tls` when `cert_tool = ""`) and starts the listener.
+Its TEST asks `https://<rp_id>/healthz` over TLS on `listen`. Its undo turns the page off and restores `site.toml`.
+Phone alerts (Web Push) need the full install: a native grant never holds a raw credential, so the push class
+cannot run here; laptops get phone approvals later through Trailcam's phone relay. The away reminder still alerts.
+
 ## Remove
 
 Run the exact `undo-native-enroll-telegram-…sh` path printed by enrollment, as root from a terminal, and confirm the plan. It withdraws the grant, stops its units, removes the seal and account, and checks that the empty pipe answers. Revoke the bot token with Telegram if it is no longer needed. Then use `trailcam item17 uninstall` as the original user, or from the verified checkout as root:
