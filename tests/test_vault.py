@@ -9,6 +9,7 @@ from pathlib import Path
 import stat
 import tempfile
 import unittest
+import uuid
 from unittest import mock
 
 from adapt import sas_exec, vault_front, vault_policy as vp
@@ -391,8 +392,8 @@ class MaskedRunner(unittest.TestCase):
         from sasmode import runscope
         with tempfile.TemporaryDirectory() as tmp:
             manager = Path(runscope.user_manager(4242, tmp))
-            run = manager / f'{runscope.scope_prefix()}12345678-1234-1234-1234-123456789abc.scope'
-            pane = manager / 'tmux-spawn-12345678-1234-1234-1234-123456789abc.scope'
+            run = manager / f'{runscope.scope_prefix()}{uuid.uuid4()}.scope'
+            pane = manager / f'tmux-spawn-{uuid.uuid4()}.scope'
             for d in (run, pane):
                 d.mkdir(parents=True)
                 (d / 'cgroup.kill').write_bytes(b'')
