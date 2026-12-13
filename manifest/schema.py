@@ -537,6 +537,10 @@ def _route(name: str, d: dict, where: str) -> dict:
         if _opt(d, "edit_tool", bool, False, where):
             out["edit_tool"] = True
         return out
+    if name == "webpush":
+        # a payload-free Web Push to Chrome's push service (gate/verbs.py webpush): no parameters, pass-through
+        _check_keys(d, set(), where)
+        return {}
     if name == "fetch":
         _check_keys(d, {"hosts", "max_bytes"}, where)
         hosts = PRIVATE_LIST if d.get("hosts") == PRIVATE_LIST else _strlist(d, "hosts", where, HOST_RE)

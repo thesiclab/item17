@@ -61,7 +61,7 @@ from common import config
 
 # the routes the core itself builds (gate/verbs.py BUILDERS + fetch); every other route is the site package's (a
 # gateway route or an adapter route)
-CORE_ROUTES = ("telegram", "anthropic", "fetch", "mcp")
+CORE_ROUTES = ("telegram", "anthropic", "fetch", "mcp", "webpush")
 ENTRY_POINTS = ("adapters", "compare_rules", "migrate", "templates", "backup_decisions", "generators",
                 "secret_patterns", "gateway_routes", "claude_settings")
 SECRET_USES = ("gate", "scrub")

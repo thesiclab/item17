@@ -154,7 +154,8 @@ SCHEMA: dict[str, dict[str, tuple[str, Any]]] = {
         "web_user": ("str", ""),
         "listen": ("str", ""),                  # the approval page's own private IPv4 address (port 443); empty: no page
         "operator_devices": ("table", {}),
-        "cert_tool": ("path", "/usr/bin/tailscale"),   # tools/approve-cert: issues the page's certificate; empty: by hand      # name -> private IPv4 of a device that may cancel from the page                # the approval page's service user (docs/approve.md); empty: no page
+        "cert_tool": ("path", "/usr/bin/tailscale"),
+        "push_class": ("str", ""),             # the job class that sends phone alerts (approve-push); empty: no push   # tools/approve-cert: issues the page's certificate; empty: by hand      # name -> private IPv4 of a device that may cancel from the page                # the approval page's service user (docs/approve.md); empty: no page
     },
     "site_package": {
         "path": ("path", ""),

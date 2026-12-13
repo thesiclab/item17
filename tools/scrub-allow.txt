@@ -101,3 +101,9 @@ adapt/slack_socket.py	*	C5AB0DC85B11	the tail of RFC 6455's fixed WebSocket GUID
 tests/test_approve_web.py	*	*	documentation-style private addresses (100.64.0.x): the operator-device rules need private ones
 examples/site.toml	101-102	*	example private addresses for the approval page listen address and an operator device
 heal/cases.py	34	6865616c3131	the tail of a fixed UUID namespace for heal case ids, not a MAC address
+agentgateway/gen.py	*	fcm.googleapis.com	Chrome's public Web Push service: the only push host phone alerts use
+jobs/approve_push/push.py	*	fcm.googleapis.com	Chrome's public Web Push service: the only push host phone alerts use
+tests/test_approve_push.py	*	fcm.googleapis.com	Chrome's public Web Push service: the only push host phone alerts use
+adapt/approve_gate.py	*	fcm.googleapis.com	Chrome's public Web Push service: the only push host phone alerts use
+jobs/approve_push/push.py	*	approvals@example.invalid	the VAPID contact default, a reserved example domain
+docs/approve.md	*	fcm.googleapis.com	Chrome's public Web Push service: the only push host phone alerts use

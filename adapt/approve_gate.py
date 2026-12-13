@@ -67,6 +67,13 @@ ENTRY_KEYS = frozenset(("kind", "subject", "target", "state", "sent_at", "not_af
                         "actions", "peer", "tier", "args_sha256", "result", "new_key"))
 ENROLL_MAX = 20                    # key enrolments open at once (the page is reachable on the network)
 ENROLL_TOKEN_LIFE_S = 600
+# Phone push (docs/approve.md, Phone alerts): a phone opts in with its own passkey; the push class reads the file
+PUSH_PREFIX = b"item17-approve-push/v1\n"
+PUSH_MAX = 8                       # subscriptions kept (the newest)
+PUSH_PENDING_MAX = 8               # opt-ins open at once
+PUSH_PENDING_LIFE_S = 600
+PUSH_KEY_FIELDS = ("p256dh", "auth")
+ENDPOINT_RE = re.compile(r"^https://fcm\.googleapis\.com/(fcm/send|wp)/[A-Za-z0-9_:-]{16,1024}$")
 CANCELLED = "operator_cancelled"   # the result of an operator cancel
 DENIED = "operator_denied"         # the result of a signed Deny: it holds for the same call until the request's life ends
 DENY_PREFIX = b"item17-deny/v1\n"  # a Deny signs SHA-256(DENY_PREFIX + canonical(record)): never an approval challenge
@@ -86,7 +93,12 @@ WINDOW_ENTRY = "window"            # the folded entry of the closed window's wai
 # cancel only from a listed operator device. It never carries a desk proof or the recovery phrase.
 WEB_OPS = ("reviews", "pending", "state", "status", "approvers", "tiers", "window/begin", "tier/begin", "tier/status",
            "lock_up", "cancel", "cancel/all", "begin", "finish", "finish_batch", "deny", "key/add/start",
-           "key/add/attest", "key/remove/begin")
+           "key/add/attest", "key/remove/begin", "push/state", "push/begin", "push/finish", "push/off")
+
+
+def push_challenge(endpoint: str, token: str, keys: dict) -> bytes:
+    """What a phone's passkey signs to opt in: the endpoint, the one-time token and the subscription's keys."""
+    return hashlib.sha256(PUSH_PREFIX + canon.canonical({"endpoint": endpoint, "token": token, **keys})).digest()
 
 
 def mask_path(target: str) -> str:
@@ -171,7 +183,7 @@ class Bad(Exception):
 class Gate:
     def __init__(self, executor: ax.Executor, acfg: dict, *, state_path: str, door_uids=frozenset(),
                  operator_uid: int, signer_uids=frozenset(), web_uid: int | None = None, log: Log | None = None,
-                 clock=time.time, spawn=None, notify=None):
+                 clock=time.time, spawn=None, notify=None, push_path: str | None = None):
         """acfg: rp_id, window_s, request_life_s, max_pending, optional away_reminder_s (the site's [approve]).
         spawn(fn, *args) runs a delivery off the socket thread (a thread by default; tests run it inline). web_uid:
         the approval page's service user, or None when the site has no page. notify(alert) sends one alert line
@@ -193,6 +205,8 @@ class Gate:
         self.spawn = spawn or (lambda fn, *a: threading.Thread(target=fn, args=a, daemon=True).start())
         self.notify, self.nudged = notify, False
         self.enrolling: dict = {}      # key/add/start tokens -> {"at", "label"} (in memory: a restart asks again)
+        self.push_pending: dict = {}   # push/begin tokens -> {"endpoint", "keys", "at"}
+        self.push_path = push_path     # the subscriptions file (paths.APPROVE_PUSH_SUBS); None: no phone push
         self.lock = threading.RLock()
         self.data = self._load()
         p = executor.p
@@ -475,6 +489,110 @@ class Gate:
             raise Bad("unknown_credential", "not enrolled")
         rid, _r = self._new("key-remove", None, f"Remove key {cred.label}", target=cred.id)
         return {"v": 1, "ok": True, "request": rid, "link": self.link(rid)}
+
+    # -------------------------------------------------------------- phone push (the push class reads the file)
+
+    def _push_read(self) -> list:
+        try:
+            if self.push_path is None:
+                return []
+            with open(self.push_path, "rb") as f:
+                d = canon.parse_canonical(f.read(65536).rstrip(b"\n"))
+        except FileNotFoundError:
+            return []
+        except (OSError, canon.CanonError):
+            raise Bad("bad_shape", "push subscriptions file") from None
+        subs = d.get("subscriptions") if isinstance(d, dict) and d.get("v") == 1 else None
+        if not isinstance(subs, list):
+            raise Bad("bad_shape", "push subscriptions file")
+        fields = {"id", "endpoint", "label", "added"}
+        return [x for x in subs if isinstance(x, dict) and set(x) in (fields, fields | set(PUSH_KEY_FIELDS))]
+
+    def _push_write(self, subs: list) -> None:
+        """Atomic, 0640: the folder (made by tools/approve-push-key, root:job-<push class> 0750) lets the class read."""
+        d = os.path.dirname(self.push_path) if self.push_path else ""
+        if not d or not os.path.isdir(d):
+            raise Bad("not_eligible", "phone push is not set up here (tools/approve-push-key)")
+        tmp = os.path.join(d, f".subscriptions.json.{os.getpid()}.tmp")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o640)
+        try:
+            os.fchmod(fd, 0o640)
+            os.write(fd, canon.canonical({"v": 1, "subscriptions": subs}) + b"\n")
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.replace(tmp, self.push_path)
+
+    def _push_notice(self, on: bool, sid: str) -> None:
+        """An alert says every change, so a phone the operator did not add (or remove) is seen."""
+        if self.notify is not None:
+            try:
+                self.notify({"kind": "approve-push", "on": on, "id": sid})
+            except (OSError, ValueError):
+                self.ev("push_notice_failed", id=sid)
+
+    def op_push_state(self, body: dict) -> dict:
+        self._keys(body, set())
+        return {"v": 1, "ok": True, "subscriptions": [{"id": x["id"], "label": x["label"], "added": x["added"]}
+                                                       for x in self._push_read()]}
+
+    def op_push_begin(self, body: dict) -> dict:
+        if not isinstance(body, dict) or set(body) not in ({"endpoint"}, {"endpoint", *PUSH_KEY_FIELDS}):
+            raise Bad("bad_shape", "push subscription fields")
+        if not isinstance(body["endpoint"], str) or not ENDPOINT_RE.fullmatch(body["endpoint"]):
+            raise Bad("bad_shape", "endpoint: Chrome's push service (https://fcm.googleapis.com/...) only")
+        keys = {k: body[k] for k in PUSH_KEY_FIELDS if k in body}
+        if keys and not (isinstance(keys["p256dh"], str) and re.fullmatch(r"[A-Za-z0-9_-]{87}", keys["p256dh"]) and
+                         isinstance(keys["auth"], str) and re.fullmatch(r"[A-Za-z0-9_-]{22}", keys["auth"])):
+            raise Bad("bad_shape", "push subscription keys")
+        if not self.push_path or not os.path.isdir(os.path.dirname(self.push_path)):
+            raise Bad("not_eligible", "phone push is not set up here (tools/approve-push-key)")
+        now = self.now()
+        tok = canon.b64u_encode(os.urandom(16))
+        with self.lock:
+            self.push_pending = {k: e for k, e in self.push_pending.items() if e["at"] + PUSH_PENDING_LIFE_S > now}
+            if len(self.push_pending) >= PUSH_PENDING_MAX:
+                raise Bad("rate", "too many push opt-ins are open; wait 10 minutes")
+            self.push_pending[tok] = {"endpoint": body["endpoint"], "keys": keys, "at": now}
+        return {"v": 1, "ok": True, "token": tok}
+
+    def op_push_finish(self, body: dict) -> dict:
+        """The phone's own passkey (never the desk key) signs push_challenge; then the subscription is written."""
+        self._keys(body, {"token", "assertion"})
+        now = self.now()
+        with self.lock:
+            e = self.push_pending.pop(body["token"], None) if isinstance(body["token"], str) else None
+        if e is None or e["at"] + PUSH_PENDING_LIFE_S <= now:
+            raise Bad("not_eligible", "the opt-in token is unknown or older than 10 minutes")
+        try:
+            cred = self.precheck(push_challenge(e["endpoint"], body["token"], e["keys"]), body["assertion"])
+        except av.Refused as x:
+            raise Bad(x.reason, x.detail) from None
+        if cred.kind == "desk":
+            raise Bad("desk_only", "a phone opts in with its own passkey")
+        sid = hashlib.sha256(e["endpoint"].encode()).hexdigest()[:8]
+        with self.lock:
+            subs = [x for x in self._push_read() if x["id"] != sid]
+            subs.append({"id": sid, "endpoint": e["endpoint"], "label": cred.label, "added": now, **e["keys"]})
+            self._push_write(subs[-PUSH_MAX:])
+        self.ev("push_on", id=sid, credential_label=cred.label)
+        self._push_notice(True, sid)
+        return {"v": 1, "ok": True, "id": sid, "label": cred.label}
+
+    def op_push_off(self, body: dict) -> dict:
+        """Free: it only removes a way to be told."""
+        self._keys(body, {"id"})
+        if not isinstance(body["id"], str) or not re.fullmatch(r"[0-9a-f]{8}", body["id"]):
+            raise Bad("bad_shape", "id")
+        with self.lock:
+            subs = self._push_read()
+            left = [x for x in subs if x["id"] != body["id"]]
+            if len(left) == len(subs):
+                raise Bad("not_eligible", "no such subscription")
+            self._push_write(left)
+        self.ev("push_off", id=body["id"])
+        self._push_notice(False, body["id"])
+        return {"v": 1, "ok": True}
 
     def op_tier_begin(self, body: dict) -> dict:
         """{"v":2,"row","from","to"}: tightening runs now (free); loosening makes a request for a touch."""
@@ -1232,7 +1350,7 @@ def main(argv=None) -> int:
                 door_uids={_uid(n) for n in s.v("approve", "door_users")}, operator_uid=_uid(s.operator),
                 signer_uids={_uid(n) for n in s.v("approve", "signer_users")},
                 web_uid=_uid(s.v("approve", "web_user")) if s.v("approve", "web_user") else None, log=log,
-                notify=alert_sender.send_alert)
+                notify=alert_sender.send_alert, push_path=paths.APPROVE_PUSH_SUBS)
     srv = serve(gate, a.socket or paths.APPROVE_SOCKET)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     log.event("approve_ready", socket=a.socket or paths.APPROVE_SOCKET, operator=s.operator, doors=len(gate.door_uids))
