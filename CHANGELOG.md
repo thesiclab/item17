@@ -6,6 +6,9 @@ change only with a migration note.
 
 ## Unreleased
 
+- An optional [healer](docs/heal.md): every 5 minutes it clears stale failure reports, restarts listed always-on
+  units and reloads changed unit files, and sends one alert for everything else. It never starts a one-shot unit
+  and never touches Sas Mode units ([#133](https://github.com/thesiclab/item17/issues/133)).
 - The approval page: approve, deny, cancel, open the window, edit tiers and add or remove keys from a phone over
   HTTPS on the site's private address, installable as an app (`adapt/approve_web.py`, `[approve] web_user`, `listen`,
   `operator_devices`, `cert_tool`). `tools/approve-enroll LABEL` enrols the first phone key through the page;

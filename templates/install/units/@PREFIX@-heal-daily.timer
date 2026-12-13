@@ -1,0 +1,10 @@
+# The healer's daily line, [heal] daily in the site zone.
+[Unit]
+Description=@PREFIX_TITLE@ healer daily line, @HEAL_DAILY@
+
+[Timer]
+OnCalendar=*-*-* @HEAL_DAILY@:00@TZ_SUFFIX@
+Persistent=true
+
+[Install]
+WantedBy=timers.target

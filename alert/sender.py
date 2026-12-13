@@ -36,7 +36,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from common import paths  # noqa: E402
 from common.log import Log  # noqa: E402
 
-KINDS = ("job-failed", "probe-failed", "check", "gateway", "approve-away")
+KINDS = ("job-failed", "probe-failed", "check", "gateway", "approve-away", "heal-alert", "heal-daily")
 ROOT_KINDS = ("approve-away",)     # only the root approval service may send these
 REQUEST_RE = re.compile(r"^q[0-9]{14}-[0-9a-f]{8}$")
 EPOCH_MIN, EPOCH_MAX = 1_600_000_000, 4_000_000_000
@@ -45,6 +45,36 @@ UNIT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9:_.\\@-]{0,200}\.(service|timer)$")
 COUNT_RE = re.compile(r"^[a-z][a-z0-9_]{0,30}$")
 MAX_COUNTS = 10
 MAX_LINE = 4096
+
+# The healer (heal/, docs/heal.md) sends two more kinds, accepted only from the kernel uid of user <prefix>-heal:
+#   {"kind": "heal-alert", "unit": "x.service", "cause": "exit-code", "action": "none-one-shot", "since": 1796400000,
+#    "exit_code": 1, "restarts": 0}
+#   {"kind": "heal-daily", "healed": 2, "items": [{"unit": "x.service", "verb": "restart", "at": 1796400000}],
+#    "more": 0, "lost": [{"unit": "x.service", "at": 1796400000}], "holding": ["y.service"], "paused": false,
+#    "scans": 288, "since": 1796300000}
+# Every field is an enum, a unit name, a bool or a bounded int; the line is rendered from them (no free text).
+HEAL_KINDS = ("heal-alert", "heal-daily")
+HEAL_CAUSES = ("stopped-during-package-run", "start-limit-hit", "exit-code", "signal", "core-dump", "oom-kill", "timeout",
+               "watchdog", "dependency-failed", "credentials-failed", "no-run-token", "exec-failed", "unit-file-stale",
+               "unit-gone", "unknown")
+# the healer's action words and the fixed text each renders as
+HEAL_ACTIONS = {
+    "none-one-shot": "none (one-shot, never re-run)",
+    "not-listed": "none (not on the repair list)",
+    "holding": "restart limit reached, holding (no more restarts for 24 quiet hours)",
+    "lost-report": "none; its failure report was lost (the alert service was down)",
+    "waiting-mint": "waiting (the mint is down: that is the cause)",
+    "waiting-gate": "waiting (the gate is down: that is the cause)",
+    "inactive": "none (stopped, the healer never starts a stopped unit)",
+    "unit-gone": "none (its unit file is gone; root clears it: systemctl reset-failed)",
+    "refused": "repair refused (polkit or systemd said no)",
+    "repair-failed": "repair failed",
+    "clear-limit": "none (20 reports cleared today: something else is wrong)",
+    "storm": "healer paused for 6 h: 6 repairs in an hour",
+    "config": "healer stopped: its unit list does not parse",
+    "healer-silent": "the heal agent gave no verdict in 1 h (journalctl -u <prefix>-job-heal-agent)",
+}
+HEAL_VERBS = {"clear-report": "report cleared", "restart": "restarted", "reload": "reload"}
 
 
 class Rejected(Exception):
@@ -58,6 +88,8 @@ def sanitize(msg) -> dict:
     kind = msg.get("kind")
     if kind not in KINDS:
         raise Rejected("bad kind")
+    if kind in HEAL_KINDS:
+        return _sanitize_heal(msg, kind)
     out: dict = {"kind": kind}
     if kind == "approve-away":
         # the approval service's away reminder: a request id, when it started waiting, how many more wait; no text
@@ -97,6 +129,68 @@ def sanitize(msg) -> dict:
     return out
 
 
+def _int(v, lo: int, hi: int, what: str) -> int:
+    if not isinstance(v, int) or isinstance(v, bool) or not lo <= v <= hi:
+        raise Rejected(f"bad {what}")
+    return v
+
+
+def _unit(v, what: str = "unit") -> str:
+    if not isinstance(v, str) or not UNIT_RE.fullmatch(v):
+        raise Rejected(f"bad {what}")
+    return v
+
+
+def _sanitize_heal(msg: dict, kind: str) -> dict:
+    out: dict = {"kind": kind}
+    if kind == "heal-alert":
+        if set(msg) - {"kind", "unit", "cause", "action", "since", "exit_code", "restarts"}:
+            raise Rejected("unknown field")
+        if msg.get("unit") is not None:
+            out["unit"] = _unit(msg["unit"])
+        if msg.get("cause") is not None:
+            if msg["cause"] not in HEAL_CAUSES:
+                raise Rejected("bad cause")
+            out["cause"] = msg["cause"]
+        if msg.get("action") not in HEAL_ACTIONS:
+            raise Rejected("bad action")
+        out["action"] = msg["action"]
+        if msg.get("since") is not None:
+            out["since"] = _int(msg["since"], EPOCH_MIN, EPOCH_MAX, "since")
+        if msg.get("exit_code") is not None:
+            out["exit_code"] = _int(msg["exit_code"], -1, 65535, "exit_code")
+        if msg.get("restarts") is not None:
+            out["restarts"] = _int(msg["restarts"], 0, 10**6, "restarts")
+        if "unit" not in out and out["action"] not in ("storm", "config"):
+            raise Rejected("heal-alert needs unit")
+        return out
+    if set(msg) - {"kind", "healed", "items", "more", "lost", "holding", "paused", "scans", "since"}:
+        raise Rejected("unknown field")
+    for k in ("healed", "more", "scans"):
+        out[k] = _int(msg.get(k, 0), 0, 10**6, k)
+    out["since"] = _int(msg.get("since"), EPOCH_MIN, EPOCH_MAX, "since")
+    paused = msg.get("paused", False)
+    if not isinstance(paused, bool):
+        raise Rejected("bad paused")
+    out["paused"] = paused
+    items, lost, holding = msg.get("items", []), msg.get("lost", []), msg.get("holding", [])
+    if not all(isinstance(x, list) and len(x) <= 5 for x in (items, lost, holding)):
+        raise Rejected("bad list")
+    out["items"] = []
+    for it in items:
+        if not isinstance(it, dict) or set(it) != {"unit", "verb", "at"} or it["verb"] not in HEAL_VERBS:
+            raise Rejected("bad item")
+        u = it["unit"] if it["unit"] == "systemd" and it["verb"] == "reload" else _unit(it["unit"])
+        out["items"].append({"unit": u, "verb": it["verb"], "at": _int(it["at"], EPOCH_MIN, EPOCH_MAX, "at")})
+    out["lost"] = []
+    for it in lost:
+        if not isinstance(it, dict) or set(it) != {"unit", "at"}:
+            raise Rejected("bad lost")
+        out["lost"].append({"unit": _unit(it["unit"]), "at": _int(it["at"], EPOCH_MIN, EPOCH_MAX, "at")})
+    out["holding"] = [_unit(u) for u in holding]
+    return out
+
+
 def _uid_label(uid: int) -> str:
     try:
         import pwd
@@ -108,6 +202,59 @@ def _uid_label(uid: int) -> str:
 def _host_label() -> str:
     from common import config
     return config.site().v("operator", "host_label")
+
+
+def _heal_action(action: str) -> str:
+    return HEAL_ACTIONS[action].replace("<prefix>", paths.PREFIX)
+
+
+def _short(unit: str) -> str:
+    """score for <prefix>-job-score.service (the daily line's names)."""
+    job = f"{paths.PREFIX}-job-"
+    if unit.startswith(job):
+        unit = unit[len(job):]
+    return unit[:-len(".service")] if unit.endswith(".service") else unit
+
+
+def _hm(t: int, fmt: str = "%H:%M") -> str:
+    return time.strftime(fmt, time.localtime(t))
+
+
+def render_heal(alert: dict, host: str, peer_uid: int | None) -> str:
+    frm = "from=" + (_uid_label(peer_uid) if isinstance(peer_uid, int) else "unknown")
+    if alert["kind"] == "heal-alert":
+        if "unit" not in alert:
+            return f"[{host}] heal: {_heal_action(alert['action'])} (journalctl -u {paths.PREFIX}-heal) {frm}"
+        u = alert["unit"]
+        parts = [f"[{host}] heal: {u}", "stopped" if alert["action"] == "inactive" else "failed"]
+        if "since" in alert:
+            parts.append("since " + _hm(alert["since"]))
+        if "cause" in alert:
+            parts.append(f"cause={alert['cause']}")
+        if "exit_code" in alert:
+            parts.append(f"exit={alert['exit_code']}")
+        if "restarts" in alert:
+            parts.append(f"restarts={alert['restarts']}")
+        parts.append(f"action={_heal_action(alert['action'])}")
+        since = f' --since "{_hm(alert["since"], "%Y-%m-%d %H:%M")}"' if "since" in alert else ""
+        parts.append(f"read: journalctl -u {u}{since}")
+        parts.append(frm)
+        return " ".join(parts)
+    n = alert["healed"]
+    head = f"[{host}] healed {n} thing{'' if n == 1 else 's'} since {_hm(alert['since'], '%a %H:%M')}"
+    names = [f"{_short(i['unit'])} ({HEAL_VERBS[i['verb']]} {_hm(i['at'])})" for i in alert["items"]]
+    line = head + (": " + ", ".join(names) if names else "")
+    if alert["more"]:
+        line += f" and {alert['more']} more (/var/lib/{paths.PREFIX}-heal/ledger.jsonl)"
+    if alert["lost"]:
+        line += "; lost reports (the alert service was down): " + ", ".join(
+            f"{_short(i['unit'])} failed {_hm(i['at'])}" for i in alert["lost"])
+    if alert["holding"]:
+        line += "; holding: " + ", ".join(_short(u) for u in alert["holding"])
+    if alert["paused"]:
+        line += "; PAUSED (storm stop)"
+    line += f"; {alert['scans']} scans {frm}"
+    return line
 
 
 def _page() -> str:
@@ -128,6 +275,8 @@ def render(alert: dict, host: str | None = None, peer_uid: int | None = None, pa
         if page:
             line += f". Open: https://{page}/" + (f"r/{alert['request']}" if alert["request"] else "")
         return line
+    if alert["kind"] in HEAL_KINDS:
+        return render_heal(alert, host, peer_uid)
     parts = [f"[{host}] {alert['kind']}"]
     if "unit" in alert:
         parts.append(alert["unit"])
@@ -233,10 +382,20 @@ class JournalSender:
         return 200
 
 
+def _heal_uid() -> int | None:
+    """The healer's uid: the only sender of the heal kinds."""
+    try:
+        import pwd
+        return pwd.getpwnam(f"{paths.PREFIX}-heal").pw_uid
+    except (KeyError, ImportError):
+        return None
+
+
 class AlertService:
     def __init__(self, sender, limiter: Limiter | None = None, log: Log | None = None, host: str | None = None,
-                 topics: dict | None = None):
+                 topics: dict | None = None, heal_uid: Callable[[], int | None] = _heal_uid):
         """topics: alert kind -> Telegram topic id ([alert.telegram] topics); a kind not listed goes to the default."""
+        self.heal_uid = heal_uid
         self.sender = sender
         self.limiter = limiter or Limiter()
         self.log = log or Log(f"{paths.PREFIX}-alert")
@@ -254,6 +413,11 @@ class AlertService:
         if alert["kind"] in ROOT_KINDS and peer_uid != 0:
             self.log.event("reject", peer_uid=peer_uid, reason=f"{alert['kind']} only from root")
             return {"ok": False, "error": f"{alert['kind']} only from root"}
+        if alert["kind"] in HEAL_KINDS:
+            hu = self.heal_uid()
+            if hu is None or peer_uid != hu:
+                self.log.event("reject", peer_uid=peer_uid, reason="heal kinds only from the healer")
+                return {"ok": False, "error": "heal kinds only from the healer"}
         key = alert.get("unit") or alert["kind"]
         fp = json.dumps(alert, sort_keys=True)
         if not self.limiter.allow(key, fp, peer_uid):
