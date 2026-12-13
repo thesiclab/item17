@@ -25,7 +25,9 @@ The file, `/etc/<prefix>/doors/<door>.json` (root 0644), JSON:
 
 Rows: every method must have a row without `paths`; a request takes every row whose methods and paths match it, and
 the strictest tier wins. `paths` are lower-case patterns matched against the lower-cased path inside the door
-(`*` matches anything: "/api/v1/configs*", "*api_key*"). A row that allows a write is never Free. Row ids start with "<door>-". The TEST and
+(`*` matches anything: "/api/v1/configs*", "*api_key*"). A row that allows a write is never Free, except in a
+door marked `"money": true` (the wallet door, docs/wallet.md): a loopback signer whose spending limits are enforced
+on-chain, where the chain, not the window, is the limit. Row ids start with "<door>-". The TEST and
 the probe are reads (GET or HEAD): they never need a touch. `limits` (optional): what does not work through the door,
 one line each, for the access map.
 
@@ -58,7 +60,7 @@ METHODS = ("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE")
 READS = ("GET", "HEAD")
 # names the core routes and the pipe's own services use
 RESERVED = frozenset(("telegram", "anthropic", "fetch", "mcp", "adapt", "approve", "gate", "mint", "agw", "doors"))
-KEYS = frozenset(("v", "door", "service", "upstream", "auth", "rows", "test", "probe", "limits"))
+KEYS = frozenset(("v", "door", "service", "upstream", "auth", "rows", "test", "probe", "limits", "money"))
 ROW_KEYS = frozenset(("id", "methods", "paths", "tier", "action", "what"))
 FILE_MAX = 64 * 1024
 SESSION_UNIT = "session"
@@ -162,6 +164,10 @@ def parse(doc, source: str = "door") -> Door:
     where = f"door {name}"
     service = _text(doc["service"], f"{where}: service", 200)
     host, tls = _upstream(doc["upstream"])
+    money = doc.get("money", False)
+    if money is not False and (money is not True or tls or not host.startswith(("127.", "[::1]"))):
+        raise DoorError(f"{where}: money is true only for a loopback signer whose limits the chain enforces "
+                        "(docs/wallet.md)")
     auth = doc["auth"]
     if not isinstance(auth, dict) or not {"header"} <= set(auth) <= {"header", "prefix"} or \
             not isinstance(auth["header"], str) or not HEADER_RE.fullmatch(auth["header"]) or \
@@ -184,7 +190,7 @@ def parse(doc, source: str = "door") -> Door:
             raise DoorError(f"{where}: row {rid}: methods from {list(METHODS)}")
         if r["tier"] not in tiers.TIERS:
             raise DoorError(f"{where}: row {rid}: tier is one of {list(tiers.TIERS)}")
-        if r["tier"] == "free" and not set(ms) <= set(READS):
+        if r["tier"] == "free" and not set(ms) <= set(READS) and not money:
             raise DoorError(f"{where}: row {rid}: a row that allows a write is never free")
         ps = r.get("paths", [])
         if not isinstance(ps, list) or len(ps) > 16 or not all(
