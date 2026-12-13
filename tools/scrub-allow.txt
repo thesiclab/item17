@@ -106,3 +106,4 @@ jobs/approve_push/push.py	*	fcm.googleapis.com	Chrome's public Web Push service:
 tests/test_approve_push.py	*	fcm.googleapis.com	Chrome's public Web Push service: the only push host phone alerts use
 adapt/approve_gate.py	*	fcm.googleapis.com	Chrome's public Web Push service: the only push host phone alerts use
 jobs/approve_push/push.py	*	approvals@example.invalid	the VAPID contact default, a reserved example domain
+docs/approve.md	*	fcm.googleapis.com	Chrome's public Web Push service: the only push host phone alerts use
