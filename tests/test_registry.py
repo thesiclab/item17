@@ -398,7 +398,7 @@ class LoaderSafety(unittest.TestCase):
 # Every import in core is on this allowlist (stdlib, the core's own packages, the two pip deps),
 # including imports inside functions; none reaches a site package or a module that left core.
 CORE_PACKAGES = {"common", "mint", "gate", "bridge", "agentgateway", "manifest", "alert", "jread", "adapt", "backup",
-                 "install", "tools", "migrate", "inventory", "cli", "item17_client", "sasmode"}
+                 "install", "tools", "migrate", "inventory", "cli", "item17_client", "sasmode", "keysweep"}
 THIRD_PARTY = {"cryptography", "jwt"}
 
 

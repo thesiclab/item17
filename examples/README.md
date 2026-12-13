@@ -12,6 +12,7 @@
 | `publish-report` | publish to the operator: no route out at all, an output folder the operator reads |
 | `backup` | the stated exception: `read_everything`, one allowed address, a raw credential |
 | `agent-weekly` | a scheduled agent job: a brief, a published Markdown report, and a Telegram summary |
+| `key-sweep` | a class another unit starts: the key sweep's report (`docs/key-sweep.md`), with its site config `key-sweep.toml` |
 
 - `quickstart/`: the smallest class, `hello.toml` (one fetch of example.com, no chat route) and its script
   `hello.py`; `docs/quickstart.md` step 5 copies both.

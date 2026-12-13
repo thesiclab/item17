@@ -28,7 +28,11 @@ FAKE_PATH_PREFIXES = ("/home/operator", "/srv", "/usr/bin/",
                       "/usr/local/lib/i17-", "/etc/i17", "/etc/<prefix>", "/var/lib", "/root", "/run/i17-",
                       # system paths the aws-ebs example names (docs/aws-ebs.md)
                       "/usr/sbin/nologin", "/usr/sbin/resize2fs", "/usr/local/bin/aws_signing_helper",
-                      "/usr/local/sbin/ebs-ops-gate", "/etc/credstore.encrypted/i17-")
+                      "/usr/local/sbin/ebs-ops-gate", "/etc/credstore.encrypted/i17-",
+                      # the key sweep's scanner (VENDOR.md)
+                      "/usr/local/bin/gitleaks")
+# whole system folders an example names as such (the key sweep's roots): only these exact paths, nothing under them
+FAKE_PATH_EXACT = {"/home", "/tmp", "/var/tmp"}
 
 
 class Examples(unittest.TestCase):
@@ -49,8 +53,8 @@ class Examples(unittest.TestCase):
     def test_example_classes_parse_and_generate(self):
         with config.using(self.site()):
             ms = load_dir(CLASSES)
-            self.assertEqual(sorted(ms), ["agent-weekly", "backup", "claude-digest", "daily-score", "publish-report",
-                                          "status-bot"])
+            self.assertEqual(sorted(ms), ["agent-weekly", "backup", "claude-digest", "daily-score", "key-sweep",
+                                          "publish-report", "status-bot"])
             for m in ms.values():
                 files = generate.files_for(m)
                 self.assertIn(f"/etc/systemd/system/i17-job-{m.job_class}.service", files)
@@ -84,7 +88,8 @@ class Examples(unittest.TestCase):
                 with open(p, encoding="utf-8", errors="replace") as f:
                     text = f.read()
                 for m in HOST_PATH.finditer(text):
-                    self.assertTrue(m.group(1).startswith(FAKE_PATH_PREFIXES), f"{p}: {m.group(1)}")
+                    self.assertTrue(m.group(1).startswith(FAKE_PATH_PREFIXES) or m.group(1) in FAKE_PATH_EXACT,
+                                    f"{p}: {m.group(1)}")
 
     def test_fake_set_checks_catch_a_real_value(self):
         self.assertIsNotNone(HOST_PATH.search('command = ["/home/alice/bin/job"]'))
