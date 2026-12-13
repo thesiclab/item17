@@ -362,6 +362,18 @@ def service(m: Manifest, helper: str | None = None) -> str:
         L.append(f"Environment={_env()}_CLAUDE_BIN={schema._v('CLAUDE_BIN')}")
         # the Claude classes: research's edit stage gets the Edit-allowing job settings (schema EDIT_TOOL_CLASSES)
         L.append(f"Environment={_env()}_CLAUDE_SETTINGS={m.claude_settings}")
+    if m.agent:
+        p, a = _env(), m.agent
+        L += [f"Environment={p}_AGENT_ENGINE={a['engine']}",
+              f"Environment={p}_AGENT_BRIEF={a['brief']}",
+              f"Environment={p}_AGENT_TIME_LIMIT={a['time_limit_sec']}",
+              f"Environment={p}_PUB_DIR=/srv/pub/{m.job_class}"]
+        if a["model"]:
+            L.append(f"Environment={p}_AGENT_MODEL={a['model']}")
+        if a["notify"]:
+            L.append(f"Environment={p}_AGENT_NOTIFY=1")
+        if a["engine"] == "codex":
+            L.append(f"Environment={p}_CODEX_BIN={_q([config.site().v('codex', 'bin')])}")
     if m.long_running:
         L.append(f"Environment={_env()}_HEARTBEAT={m.heartbeat}")
     elif not m.private_network:

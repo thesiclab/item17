@@ -114,6 +114,9 @@ SCHEMA: dict[str, dict[str, tuple[str, Any]]] = {
         "bin": ("path", "/usr/local/lib/<prefix>-claude/current/claude"),
         "betas": ("strlist", []),
     },
+    "codex": {
+        "bin": ("path", "/usr/local/lib/<prefix>-codex/current/codex"),
+    },
     "alert": {
         "sender": ("sender", "journal"),
         "telegram": ("table", {}),

@@ -46,10 +46,11 @@ class Examples(unittest.TestCase):
         self.assertEqual(s.v("classes", "read_everything"), ["backup"])
         return s
 
-    def test_five_examples_parse_and_generate(self):
+    def test_example_classes_parse_and_generate(self):
         with config.using(self.site()):
             ms = load_dir(CLASSES)
-            self.assertEqual(sorted(ms), ["backup", "claude-digest", "daily-score", "publish-report", "status-bot"])
+            self.assertEqual(sorted(ms), ["agent-weekly", "backup", "claude-digest", "daily-score", "publish-report",
+                                          "status-bot"])
             for m in ms.values():
                 files = generate.files_for(m)
                 self.assertIn(f"/etc/systemd/system/i17-job-{m.job_class}.service", files)
