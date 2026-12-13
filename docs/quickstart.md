@@ -198,7 +198,7 @@ What the undos leave on purpose (the fresh-machine VM test finds exactly these a
 ## Later
 
 - More classes: [examples/](../examples/) has fetch and notify, a Claude digest, a long-running bot, publishing to
-  the operator, backup, and a weekly agent job.
+  the operator, backup, a weekly agent job, and the key sweep.
 - When every job runs as its own user: `sudo tools/item17 close --site ./site.toml --run` (the secret guard to
   enforce, the nightly check strict) and, if you want the operator's own units held to the session,
   `sudo tools/item17 egress-lock --site ./site.toml --run`. Without `--run` they only build the script. Moving jobs

@@ -12,6 +12,11 @@ change only with a migration note.
   approval page's service (`[approve] web_user`). Cards mask names in `METHOD /path` summaries.
 - Alerts: `[alert.telegram] topics` sends each alert kind to its own Telegram topic; a kind not listed, or a topic
   Telegram refuses, goes to the default topic.
+- Key sweep ([docs/key-sweep.md](docs/key-sweep.md), [#131](https://github.com/thesiclab/item17/issues/131)): a
+  weekly gitleaks scan, run as the operator's user with no network and a read-only file system, of every credential
+  that user can read outside the doors (homes, `/srv`, `/tmp`, `/var/tmp`, git history). Job class `key-sweep`
+  publishes the report (path, line, kind and fingerprint per finding; never a value) and sends the counts to
+  Telegram. Site config `/etc/<prefix>/key-sweep.toml` holds the roots, excludes and the allowlist with reasons.
 - Native Trailcam installs stage [Sas Mode](docs/sas-mode.md): one dedicated touch grants an hour of foreground
   root commands in the operator's session. Commands are logged before running; Lock up and `/sas off` end the lease.
 - Native Trailcam installs show **Credentials locked** when there is no valid Sas lease and show the remaining

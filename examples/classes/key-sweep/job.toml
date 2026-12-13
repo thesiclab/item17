@@ -1,0 +1,40 @@
+# Example 6: the key sweep (docs/key-sweep.md). Every Sunday the scan unit runs gitleaks as the operator's user
+# (read-only, no network) over what that user can read; when it ends, systemd starts this class, which turns the
+# scan's lines into a report in its publish folder and one Telegram line with the counts and the report's path.
+# The class itself reads no operator file: only the scan's output, which root opened. It has no timer of its own:
+# the scan unit's OnSuccess= and OnFailure= start it. Shows: a class started by another unit, publishes,
+# a text route. Values are fake.
+schema = 1
+class = "key-sweep"
+uid = 20050
+description = "Key sweep report: credentials the operator can read outside the doors"
+command = ["/usr/bin/python3", "-I", "/usr/local/lib/i17-fw/keysweep/report.py",
+           "--findings", "/var/lib/i17-key-sweep-scan/findings.jsonl", "--out", "/srv/pub/key-sweep",
+           "--scan-unit", "i17-key-sweep-scan.service"]
+
+[helpers]
+# TEST: reads the scan unit's self test (i17-key-sweep-scan-test.service) and sends one line; writes no report
+test = ["/usr/bin/python3", "-I", "/usr/local/lib/i17-fw/keysweep/report.py",
+        "--findings", "/var/lib/i17-key-sweep-scan/test.jsonl", "--out", "/srv/pub/key-sweep", "--test"]
+
+[token]
+ttl_seconds = 600
+
+[sandbox]
+# the scan output folder /var/lib/i17-key-sweep-scan is root 0755 (ProtectSystem=strict leaves it readable)
+runtime_max_sec = 600
+
+[io]
+publishes = true
+pub_readers = ["operator"]
+
+[routes.telegram]
+chat_id = "-1001234567890"
+topic = 106
+verbs = ["sendMessage"]
+max_bytes = 4096
+content = "text"
+
+[quota]
+requests_per_minute = 5
+max_connections = 1
