@@ -30,7 +30,9 @@ FAKE_PATH_PREFIXES = ("/home/operator", "/srv", "/usr/bin/",
                       "/usr/sbin/nologin", "/usr/sbin/resize2fs", "/usr/local/bin/aws_signing_helper",
                       "/usr/local/sbin/ebs-ops-gate", "/etc/credstore.encrypted/i17-",
                       # the key sweep's scanner (VENDOR.md)
-                      "/usr/local/bin/gitleaks")
+                      "/usr/local/bin/gitleaks",
+                      # the vault providers' default executables (docs/vault.md)
+                      "/usr/local/bin/pass-cli")
 # whole system folders an example names as such (the key sweep's roots): only these exact paths, nothing under them
 FAKE_PATH_EXACT = {"/home", "/tmp", "/var/tmp"}
 

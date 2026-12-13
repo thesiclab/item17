@@ -173,6 +173,24 @@ SCHEMA: dict[str, dict[str, tuple[str, Any]]] = {
         "never": ("unitlist", []),              # unit patterns the healer and its agent never touch
         "repos": ("strlist", []),               # "owner/name" repositories the heal agent may open fix pull requests in
     },
+    "vault": {                                  # the vault front and door (docs/vault.md); no provider is required
+        # name -> "<provider>:<vault id>", provider "pass" (Proton Pass, pass-cli) or "op" (1Password, op).
+        # Example: { personal = "pass:AbC123", work = "op:xyz789" }. Empty: `item17 vault` has nothing to read.
+        "vaults": ("table", {}),
+        "default": ("str", ""),                 # the vault a read uses when it names none; empty = it must name one
+        "pass_cli": ("path", "/usr/local/bin/pass-cli"),
+        "op": ("path", "/usr/bin/op"),
+    },
+    "sas": {                                    # Sas Mode (docs/sas-mode.md)
+        # "" = Sas Mode is root only (no vault). "pass" or "op": Sas On also unseals that provider's credential
+        # (TPM share + the operator's key) and a root broker serves reads of `vaults` during the lease.
+        "vault_provider": ("str", ""),
+        "vaults": ("wordlist", []),             # names from [vault] vaults that the broker reads
+        "provider_sha256": ("str", ""),         # the provider executable's pinned SHA-256 (required with a provider)
+        "tpm_pcrs": ("str", "7"),               # PCRs the TPM share is sealed to ("" = host key only, no TPM)
+        # the fixed WebAuthn PRF / hmac-secret input of the operator's keys; changing it invalidates every enrolled key
+        "prf_input": ("str", "item17/sas-factor/v1"),
+    },
 }
 FREE_SECTIONS = ("adapters", "mcp")   # adapters.<name>: the adapter validates; mcp.servers.<name>: checked below
 MCP_KEYS = {"url", "host", "tls", "path", "credential", "read_tools", "create_tools", "oauth"}
@@ -327,6 +345,7 @@ def parse(doc: dict, source: str = "site.toml") -> "Site":
         raise SiteError(f"{source}: slack_socket.class must be a class name (or empty: the door is off)")
     if bool(ss["class"]) != ("slack_socket" in out["ports"]):
         raise SiteError(f"{source}: the Slack Socket Mode door needs both [slack_socket] class and [ports] slack_socket")
+    _vault_and_sas(out["vault"], out["sas"], source)
     mcp = doc.get("mcp", {})
     if not isinstance(mcp, dict) or set(mcp) - {"servers"}:
         raise SiteError(f"{source}: [mcp] holds only [mcp.servers.<name>]")
@@ -349,6 +368,37 @@ def parse(doc: dict, source: str = "site.toml") -> "Site":
         raise SiteError(f"{source}: [adapters.<name>] must be tables")
     out["adapters"] = copy.deepcopy(adapters)
     return Site(out, source)
+
+
+VAULT_PROVIDERS = ("pass", "op")
+VAULT_REF_RE = re.compile(r"^(pass|op):([A-Za-z0-9_+=.-]{1,256})$")
+
+
+def _vault_and_sas(vault: dict, sas: dict, source: str) -> None:
+    for name, ref in vault["vaults"].items():
+        if not WORD_RE.fullmatch(name) or not isinstance(ref, str) or not VAULT_REF_RE.fullmatch(ref):
+            raise SiteError(f'{source}: vault.vaults.{name}: a short lower-case name = "pass:<id>" or "op:<id>"')
+    if vault["default"] and vault["default"] not in vault["vaults"]:
+        raise SiteError(f"{source}: vault.default: not a name in vault.vaults")
+    provider = sas["vault_provider"]
+    if provider and provider not in VAULT_PROVIDERS:
+        raise SiteError(f'{source}: sas.vault_provider: "", "pass" or "op"')
+    if not re.fullmatch(r"(|[0-9]{1,2}(\+[0-9]{1,2})*)", sas["tpm_pcrs"]):
+        raise SiteError(f'{source}: sas.tpm_pcrs: PCR numbers joined by "+" (e.g. "7" or "7+14"), or ""')
+    if not re.fullmatch(r"[ -~]{1,64}", sas["prf_input"]):
+        raise SiteError(f"{source}: sas.prf_input: 1-64 printable ASCII characters")
+    if not provider:
+        if sas["vaults"] or sas["provider_sha256"]:
+            raise SiteError(f"{source}: sas.vaults and sas.provider_sha256 need sas.vault_provider")
+        return
+    if not re.fullmatch(r"[0-9a-f]{64}", sas["provider_sha256"]):
+        raise SiteError(f"{source}: sas.provider_sha256: the provider executable's SHA-256 (64 hex digits)")
+    if not sas["vaults"]:
+        raise SiteError(f"{source}: sas.vaults: at least one vault for the broker")
+    for name in sas["vaults"]:
+        ref = vault["vaults"].get(name)
+        if ref is None or not ref.startswith(provider + ":"):
+            raise SiteError(f"{source}: sas.vaults: {name} is not a {provider} vault in vault.vaults")
 
 
 def _telegram_target(t: dict, where: str, when: str, *, topics: bool = False) -> None:

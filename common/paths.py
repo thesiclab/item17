@@ -71,6 +71,12 @@ def table(s: "config.Site | None" = None) -> dict:
         "PY": s.python,
         "OAUTH_ETC": f"{s.etc}/mcp-oauth",
         "OAUTH_CREDSTORE": f"/etc/credstore.encrypted/{p}-agw",          # the gateway's credstore: oauth-<server>/ grants
+        "VAULT_USER": f"{p}-vault",                           # the vault door's service user (docs/vault.md)
+        "VAULT_SOCKET": f"/run/{p}-vault/door.sock",
+        "VAULT_ETC": f"{s.etc}/vault",                         # auth.json and keep.json, root-owned
+        "VAULT_STATE": f"/var/lib/{p}-vault",
+        "VAULT_LOG": f"/var/log/{p}-vault/reads.jsonl",
+        "SAS_READ_SOCKET": f"/run/{p}-sas/read.sock",          # the Sas broker's vault reads (only while On)
     }
 
 
