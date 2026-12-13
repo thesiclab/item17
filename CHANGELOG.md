@@ -6,6 +6,10 @@ change only with a migration note.
 
 ## Unreleased
 
+- The approval page: approve, deny, cancel, open the window, edit tiers and add or remove keys from a phone over
+  HTTPS on the site's private address, installable as an app (`adapt/approve_web.py`, `[approve] web_user`, `listen`,
+  `operator_devices`, `cert_tool`). `tools/approve-enroll LABEL` enrols the first phone key through the page;
+  `tools/approve-cert` renews its certificate.
 - Desk touch: the touch service writes the circle's state (`/srv/pub/<prefix>-approve/indicator.json`: red, green,
   grey) for a status light or kiosk, and one touch approves every batchable waiting item. A touch that has waited
   `[approve] away_reminder_s` (default 15 minutes) sends one alert with a link to the page, never the request's words.

@@ -85,6 +85,7 @@ def values(s: config.Site) -> dict[str, str]:
         # the Slack Socket Mode door's queue (its templates render only with [ports] slack_socket)
         "SLACK_SOCKET_QUEUE": s.v("classes", "queue_names").get(s.v("slack_socket", "class"),
                                                                 s.v("slack_socket", "class")),
+        "APPROVE_LISTEN": s.v("approve", "listen"),   # the approval page's address; its templates need it set
     }
     for k, p in ports.items():
         v[f"PORT_{k.upper()}"] = str(p)
@@ -213,7 +214,7 @@ def render(s: config.Site | None = None) -> dict[str, str]:
         unset = {k for k, v in site_values(s).items() if v is None}
         if any(k.startswith("ADAPTER:") and k.split(":")[1] not in s.data.get("adapters", {}) for k in keys) or \
                 any(k.startswith("PORT_") and k[5:].lower() not in s.data["ports"] for k in keys) or \
-                any(k in unset for k in keys):
+                any(k in unset for k in keys) or ("APPROVE_LISTEN" in keys and not s.v("approve", "listen")):
             continue
         name = fill(rel, s, rel)
         if name in out:

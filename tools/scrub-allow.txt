@@ -98,3 +98,5 @@ adapt/approve_gate.py	*	cred.be	the credential's backup-eligible flag (WebAuthn 
 tests/test_session_gate.py	*	settings.local	the harness's settings.local.json file name, not a domain
 adapt/slack_socket.py	*	slack.com	Slack's public API host: the receiver opens Socket Mode there and nowhere else
 adapt/slack_socket.py	*	C5AB0DC85B11	the tail of RFC 6455's fixed WebSocket GUID, not a MAC address
+tests/test_approve_web.py	*	*	documentation-style private addresses (100.64.0.x): the operator-device rules need private ones
+examples/site.toml	101-102	*	example private addresses for the approval page listen address and an operator device

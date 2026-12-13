@@ -118,9 +118,26 @@ FINISH_OPS = ("finish", "finish_batch", "deny", "state", "lock_up", "tier/begin"
 # (path parts, file in static/, content type): the installable app and the page's look
 APP_FILES = ((("manifest.webmanifest",), "approve.webmanifest", "application/manifest+json"),
              (("sw.js",), "sw.js", "text/javascript; charset=utf-8"),
-             (("static", "icon-192.png"), "icon-192.png", "image/png"),
-             (("static", "icon-512.png"), "icon-512.png", "image/png"),
              (("static", "approve.css"), "approve.css", "text/css; charset=utf-8"))
+ICON_SIZES = (192, 512)            # the app's icons, drawn at start (no binary file in the tree)
+
+
+def icon_png(n: int) -> bytes:
+    """The app icon: a blue circle in a light ring on a dark square, n x n, 8-bit RGB PNG."""
+    import zlib
+    bg, ring, dot = b"\x1d\x27\x33", b"\xe6\xeb\xf0", b"\x24\x55\x7a"
+    rows = []
+    for y in range(n):
+        row = bytearray(b"\0")
+        for x in range(n):
+            r = ((x - n / 2) ** 2 + (y - n / 2) ** 2) ** 0.5
+            row += dot if r < n * 0.30 else ring if r < n * 0.36 else bg
+        rows.append(bytes(row))
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", n, n, 8, 2, 0, 0, 0)) + \
+        chunk(b"IDAT", zlib.compress(b"".join(rows), 9)) + chunk(b"IEND", b"")
 
 
 class Refuse(Exception):
@@ -394,7 +411,8 @@ class Service:
             raise StartError("[operator] host_label: letters, digits, space, dot, dash, underscore")
         self.page_html = html.replace(HOST_PLACEHOLDER, cfg.host.encode())
         # a missing app file turns its route off (404); one that fails its check stops the start like the page's
-        self.app_files: dict[tuple, tuple[bytes, str]] = {}
+        self.app_files: dict[tuple, tuple[bytes, str]] = {("static", f"icon-{n}.png"): (icon_png(n), "image/png")
+                                                          for n in ICON_SIZES}
         for route, name, ctype in APP_FILES:
             fp = os.path.join(static_dir, name)
             if not os.path.lexists(fp):

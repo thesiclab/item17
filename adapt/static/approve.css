@@ -1,0 +1,29 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+:root { color-scheme: light dark; --bg: #f4f5f7; --fg: #1d2733; --card: #fff; --line: #d0d5dc; --red: #b3261e;
+        --green: #1e7a3c; --accent: #24557a; }
+@media (prefers-color-scheme: dark) { :root { --bg: #12171d; --fg: #e7ebf0; --card: #1d2733; --line: #34404d; } }
+* { box-sizing: border-box; }
+body { margin: 0; font: 16px/1.45 system-ui, sans-serif; background: var(--bg); color: var(--fg); }
+header { padding: 12px 16px; border-bottom: 1px solid var(--line); }
+header h1 { margin: 0; font-size: 20px; }
+header p { margin: 2px 0 0; opacity: .75; font-size: 14px; }
+main { padding: 12px 16px 80px; max-width: 720px; margin: 0 auto; }
+section { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 12px; margin: 12px 0; }
+h2 { font-size: 17px; margin: 0 0 8px; }
+.card { border-top: 1px solid var(--line); padding: 8px 0; }
+.card:first-of-type { border-top: 0; }
+.who { font-size: 13px; opacity: .75; }
+.mono { font-family: ui-monospace, monospace; font-size: 13px; overflow-wrap: anywhere; white-space: pre-wrap; }
+button { font: inherit; padding: 10px 14px; margin: 4px 6px 4px 0; border-radius: 8px; border: 1px solid var(--line);
+         background: var(--card); color: var(--fg); }
+button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+button.danger { background: var(--red); color: #fff; border-color: var(--red); }
+button:disabled { opacity: .5; }
+#big { position: fixed; inset: 0; width: 100%; height: 100%; margin: 0; border-radius: 0; font-size: 26px; z-index: 9; }
+#status { position: fixed; left: 0; right: 0; bottom: 0; margin: 0; padding: 10px 16px; background: var(--card);
+          border-top: 1px solid var(--line); min-height: 1em; }
+#status:empty { display: none; }
+.ok { color: var(--green); } .bad { color: var(--red); }
+table { width: 100%; border-collapse: collapse; font-size: 14px; }
+td { padding: 6px 4px; border-top: 1px solid var(--line); vertical-align: top; }
+select { font: inherit; }

@@ -152,7 +152,8 @@ SCHEMA: dict[str, dict[str, tuple[str, Any]]] = {
         "away_reminder_s": ("int", 900),        # one alert when a touch has waited this long (0 = off)
         "web_user": ("str", ""),
         "listen": ("str", ""),                  # the approval page's own private IPv4 address (port 443); empty: no page
-        "operator_devices": ("table", {}),      # name -> private IPv4 of a device that may cancel from the page                # the approval page's service user (docs/approve.md); empty: no page
+        "operator_devices": ("table", {}),
+        "cert_tool": ("path", "/usr/bin/tailscale"),   # tools/approve-cert: issues the page's certificate; empty: by hand      # name -> private IPv4 of a device that may cancel from the page                # the approval page's service user (docs/approve.md); empty: no page
     },
     "site_package": {
         "path": ("path", ""),

@@ -1,6 +1,9 @@
 #!/usr/bin/python3 -I
-"""Enroll a YubiKey plugged into this machine (a desk key); list or remove enrolled keys (docs/approve.md).
+"""Enroll a phone passkey or security key through the approval page, or a YubiKey plugged into this machine (a desk
+key); list or remove enrolled keys (docs/approve.md).
 
+  approve-enroll LABEL             open https://<rp_id>/e/<token> on the phone, create the passkey there, type the
+                                   8-hex fingerprint the page shows (the approval page must be running)
   approve-enroll --desk LABEL      touch the key to create it, then once more to prove it (before it is enrolled)
   approve-enroll --list
   approve-enroll --remove LABEL | --remove-all
@@ -19,6 +22,7 @@ import re
 import secrets
 import socket
 import subprocess
+import shutil
 import sys
 import time
 
@@ -33,6 +37,45 @@ STATE = paths.APPROVE_STATE + '/exec'
 def run(tool, name, *args, **kwargs):
     return subprocess.run([tool.binary(name), *args], check=True, env={'PATH': '/usr/bin:/bin', 'LC_ALL': 'C'},
                           timeout=120, stdout=subprocess.PIPE, **kwargs).stdout
+
+
+def browser_key(tool, rp_id):
+    """The first phone passkey or security key: the page (adapt/approve_web.py) writes the browser's registration
+    answer into the enrolment folder, which exists only while this runs; the fingerprint the browser shows, typed
+    here, binds what the operator saw to what is enrolled."""
+    import pwd
+    folder = tool.path(paths.APPROVE_ENROLL)
+    web = config.site().v('approve', 'web_user')
+    if not web:
+        raise ToolError('site config [approve] web_user is empty: the approval page is not set up')
+    uid, gid = tool.owner, os.getegid()
+    if not tool.simulate:
+        account = pwd.getpwnam(web)
+        uid, gid = account.pw_uid, account.pw_gid
+    unit = f'{paths.PREFIX}-approve-web.service'
+    token = secrets.token_urlsafe(16)
+    os.mkdir(folder, 0o700)  # exclusive: never adopt or clean another enrolment
+    try:
+        os.chown(folder, tool.owner, gid)
+        os.chmod(folder, 0o770)  # the page service opens the folder O_RDONLY before openat()
+        run(tool, 'systemctl', 'restart', unit)   # its optional ReadWritePaths now exists
+        print(f'Open https://{rp_id}/e/{token} on the phone and create the passkey.', flush=True)
+        typed = input('Type the 8-hex fingerprint the page shows: ').strip().lower()
+        if not re.fullmatch('[0-9a-f]{8}', typed):
+            raise ToolError('expected the 8-hex fingerprint')
+        answer = canon.parse(av.read_checked(f'{folder}/{token}.json', uid, 16 * 1024))
+        if not isinstance(answer, dict) or answer.get('token') != token:
+            raise ToolError('invalid enrolment hand-off')
+        new = enroll.parse_new_credential(answer['credential_id'], answer['attestation_object'],
+                                          answer['client_data_json'], challenge=av.enroll_challenge(token),
+                                          rp_id=rp_id, origin='https://' + rp_id)
+        if not secrets.compare_digest(typed, new.spki_sha256[:8]):
+            raise ToolError('fingerprint mismatch; nothing enrolled')
+        return new
+    finally:
+        os.chmod(folder, 0o700)
+        shutil.rmtree(folder)
+        run(tool, 'systemctl', 'restart', unit)
 
 
 def desk_key(tool, rp):
@@ -131,10 +174,13 @@ def execute(args, tool):
             print('This removes the last key: the recovery phrase is needed and will be spent '
                   '(make a new one with approve-master-set).')
     else:
-        label = args.desk
+        label = args.desk if args.desk is not None else args.label
         if not av.LABEL_RE.fullmatch(label) or any(v.label == label for v in old.values()):
             raise ToolError('invalid or duplicate label')
-        new, prove = desk_key(tool, rp_id)
+        if args.desk is not None:
+            new, prove = desk_key(tool, rp_id)
+        else:
+            new = browser_key(tool, rp_id)
         if new.id in old or new.id in av.revoked_ids(state):
             raise ToolError('credential already enrolled or revoked')
         print(f'Plan: enroll {label}, kind {new.kind}, alg {new.alg}, fingerprint {new.spki_sha256[:8]}')
@@ -189,7 +235,8 @@ def execute(args, tool):
                 enroll.remove_credential(path, targets[0].id, allow_last=True)
         else:
             print('Writing the proven credential.')
-            enroll.add_credential(path, new, args.desk, int(time.time()), enrolled_by='desk')
+            enroll.add_credential(path, new, label, int(time.time()),
+                                  enrolled_by='desk' if args.desk is not None else 'page')
     for _ in targets if removing else [new]:
         tool.alert('approver_revoked' if removing else 'approver_enrolled')
     if removing and last:
@@ -205,6 +252,7 @@ def execute(args, tool):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     group = parser.add_mutually_exclusive_group(required=True)
+    group.add_argument('label', nargs='?', help='label for a phone passkey or security key, enrolled on the page')
     group.add_argument('--desk', metavar='LABEL')
     group.add_argument('--remove', metavar='LABEL')
     group.add_argument('--remove-all', action='store_true')
