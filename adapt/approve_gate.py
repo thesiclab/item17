@@ -49,6 +49,7 @@ from adapt import approve_exec as ax  # noqa: E402
 from alert import sender as alert_sender  # noqa: E402
 from adapt.approve_gate_exec import parse_gate_state, read_gate_file  # noqa: E402
 from common import approve_canon as canon  # noqa: E402
+from common import approve_enroll as enroll  # noqa: E402
 from common import approve_verify as av  # noqa: E402
 from common import config, paths  # noqa: E402
 from common import tiers as tiersmod  # noqa: E402
@@ -63,7 +64,9 @@ B64U_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 STATES = ("posted", "begun", "sending", "done", "refused", "expired", "using", "used", "unknown")
 LIVE = ("posted", "begun")
 ENTRY_KEYS = frozenset(("kind", "subject", "target", "state", "sent_at", "not_after", "record", "title", "door",
-                        "actions", "peer", "tier", "args_sha256", "result"))
+                        "actions", "peer", "tier", "args_sha256", "result", "new_key"))
+ENROLL_MAX = 20                    # key enrolments open at once (the page is reachable on the network)
+ENROLL_TOKEN_LIFE_S = 600
 CANCELLED = "operator_cancelled"   # the result of an operator cancel
 DENIED = "operator_denied"         # the result of a signed Deny: it holds for the same call until the request's life ends
 DENY_PREFIX = b"item17-deny/v1\n"  # a Deny signs SHA-256(DENY_PREFIX + canonical(record)): never an approval challenge
@@ -81,8 +84,9 @@ WAITING_MAX = 50                   # request ids in the circle's file
 WINDOW_ENTRY = "window"            # the folded entry of the closed window's waiting items in desk_queue
 # the approval page's service ([approve] web_user): what a phone or browser may ask; the page service itself admits a
 # cancel only from a listed operator device. It never carries a desk proof or the recovery phrase.
-WEB_OPS = ("reviews", "pending", "state", "status", "approvers", "tiers", "window/begin", "tier/begin", "lock_up",
-            "cancel", "cancel/all", "begin", "finish", "finish_batch", "deny")
+WEB_OPS = ("reviews", "pending", "state", "status", "approvers", "tiers", "window/begin", "tier/begin", "tier/status",
+           "lock_up", "cancel", "cancel/all", "begin", "finish", "finish_batch", "deny", "key/add/start",
+           "key/add/attest", "key/remove/begin")
 
 
 def mask_path(target: str) -> str:
@@ -140,6 +144,9 @@ def check_state(d) -> dict:
         raise ValueError("state: keys")
     # The pre-Sas state file has no card counter. Retain all of its requests, including spent grants.
     cards = d.setdefault("sas_cards", {"asked": 0, "full": 0})
+    for r in d["requests"].values():      # a state file from before page key enrolment has no new_key
+        if isinstance(r, dict):
+            r.setdefault("new_key", None)
     if not isinstance(cards, dict) or set(cards) != {"asked", "full"} or \
             type(cards["asked"]) is not int or not 0 <= cards["asked"] < canon.INT_MAX or \
             type(cards["full"]) is not int or cards["full"] != sum(n <= cards["asked"] for n in SAS_FULL_AT):
@@ -185,6 +192,7 @@ class Gate:
         self.clock = clock
         self.spawn = spawn or (lambda fn, *a: threading.Thread(target=fn, args=a, daemon=True).start())
         self.notify, self.nudged = notify, False
+        self.enrolling: dict = {}      # key/add/start tokens -> {"at", "label"} (in memory: a restart asks again)
         self.lock = threading.RLock()
         self.data = self._load()
         p = executor.p
@@ -254,7 +262,8 @@ class Gate:
 
     def _new(self, kind: str, subject, title: str, *, sas_cards: dict | None = None, **extra) -> tuple[str, dict]:
         now = self.now()
-        rid = f"q{ts14(now)}-{av.subject_id8(subject)}"
+        # a key-remove names the key it removes (its target); every other kind its subject
+        rid = f"q{ts14(now)}-{av.subject_id8(extra['target'] if kind == 'key-remove' else subject)}"
         with self.lock:
             live = sum(1 for r in self.requests.values() if r["state"] in LIVE and r["not_after"] > now)
             if live >= self.acfg["max_pending"]:
@@ -266,7 +275,8 @@ class Gate:
                 raise Bad("busy", "the same request this second; ask again")
             r = {"kind": kind, "subject": subject, "target": None, "state": "posted", "sent_at": now,
                  "not_after": now + self.acfg["request_life_s"], "record": None, "title": printable(title, 200),
-                 "door": None, "tier": None, "args_sha256": None, "result": None, "actions": None, "peer": None}
+                 "door": None, "tier": None, "args_sha256": None, "result": None, "actions": None, "peer": None,
+                 "new_key": None}
             r.update(extra)
             self.requests[rid] = r
             old_cards = self.data["sas_cards"]
@@ -408,6 +418,63 @@ class Gate:
             return tiersmod.read(self.tiers_path, self.owner)
         except tiersmod.TierError as e:
             raise Bad("bad_shape", f"tier list: {e}") from None
+
+    def op_tier_status(self, body: dict) -> dict:
+        """Whether the executor can edit the tier list now (the page asks before it offers a tier edit)."""
+        self._keys(body, set())
+        a = self.call({"v": 1, "verb": "tier_status"})
+        if a.outcome != "ok" or "TIER_EDIT 1" not in a.lines:
+            raise Bad("busy", "the tier executor is unavailable")
+        return {"v": 1, "ok": True, "tier_edit": 1}
+
+    # -------------------------------------------------------------- keys from the page (another key approves)
+
+    def op_key_add_start(self, body: dict) -> dict:
+        """A one-time token the page's new passkey signs as its registration challenge (av.enroll_challenge)."""
+        self._keys(body, {"label"})
+        if not isinstance(body["label"], str) or not av.LABEL_RE.fullmatch(body["label"]):
+            raise Bad("bad_shape", "label: lower case letters, digits and dashes, at most 32")
+        now = self.now()
+        tok = canon.b64u_encode(os.urandom(16))
+        with self.lock:
+            self.enrolling = {k: e for k, e in self.enrolling.items() if e["at"] + ENROLL_TOKEN_LIFE_S > now}
+            if len(self.enrolling) >= ENROLL_MAX:
+                raise Bad("rate", "too many key enrolments are open; wait 10 minutes")
+            self.enrolling[tok] = {"at": now, "label": body["label"]}
+        return {"v": 1, "ok": True, "token": tok, "label": body["label"]}
+
+    def op_key_add_attest(self, body: dict) -> dict:
+        """The new key's registration answer becomes a key-add request: its fingerprint is in the record another
+        enrolled key signs; the executor parses the attestation again itself."""
+        self._keys(body, {"token", "credential_id", "attestation_object", "client_data_json"})
+        now = self.now()
+        with self.lock:
+            e = self.enrolling.pop(body["token"], None) if isinstance(body["token"], str) else None
+        if e is None or e["at"] + ENROLL_TOKEN_LIFE_S <= now:
+            raise Bad("not_eligible", "the enrolment token is unknown or older than 10 minutes")
+        try:
+            new = enroll.parse_new_credential(body["credential_id"], body["attestation_object"],
+                                              body["client_data_json"], challenge=av.enroll_challenge(body["token"]),
+                                              rp_id=self.acfg["rp_id"], origin=self.acfg["origin"])
+        except enroll.EnrollRefused as x:
+            raise Bad(x.reason, x.detail) from None
+        if new.id in self.ex._approvers():
+            raise Bad("not_eligible", "this key is enrolled already")
+        subj = {"credential_id": new.id, "spki_sha256": new.spki_sha256, "label": e["label"],
+                "enroll_token": body["token"]}
+        nk = {k: body[k] for k in ("credential_id", "attestation_object", "client_data_json")}
+        rid, _r = self._new("key-add", subj, f"Add key {e['label']} ({new.kind}, {new.spki_sha256[:8]})", new_key=nk)
+        return {"v": 1, "ok": True, "request": rid, "fp8": new.spki_sha256[:8], "link": self.link(rid)}
+
+    def op_key_remove_begin(self, body: dict) -> dict:
+        """A request to remove an enrolled key; a different key approves it (the last key goes only at the terminal,
+        with the recovery phrase: tools/approve-enroll --remove)."""
+        self._keys(body, {"credential_id"})
+        cred = self.ex._approvers().get(body["credential_id"]) if isinstance(body["credential_id"], str) else None
+        if cred is None:
+            raise Bad("unknown_credential", "not enrolled")
+        rid, _r = self._new("key-remove", None, f"Remove key {cred.label}", target=cred.id)
+        return {"v": 1, "ok": True, "request": rid, "link": self.link(rid)}
 
     def op_tier_begin(self, body: dict) -> dict:
         """{"v":2,"row","from","to"}: tightening runs now (free); loosening makes a request for a touch."""
@@ -551,7 +618,10 @@ class Gate:
                 proof = {"kind": "webauthn", "assertion": body["assertion"]}
             if r["kind"] == "key-remove" and cred.id == rec["target_credential"]:
                 raise Bad("last_credential", "use a different key")
-            envelope = canon.canonical({"v": av.VERSION, "record": rec, "proof": proof})
+            env = {"v": av.VERSION, "record": rec, "proof": proof}
+            if r["kind"] == "key-add":
+                env["new_key"] = r["new_key"]
+            envelope = canon.canonical(env)
             if len(envelope) > av.envelope_limit(rec):
                 raise Bad("too_big", "envelope")
             r["state"] = "sending"

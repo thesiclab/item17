@@ -150,7 +150,9 @@ SCHEMA: dict[str, dict[str, tuple[str, Any]]] = {
         "door_users": ("wordlist", []),         # system users whose processes may park actions (the doors)
         "signer_users": ("wordlist", []),       # system users that may deliver a proof (a touch service); root always
         "away_reminder_s": ("int", 900),        # one alert when a touch has waited this long (0 = off)
-        "web_user": ("str", ""),                # the approval page's service user (docs/approve.md); empty: no page
+        "web_user": ("str", ""),
+        "listen": ("str", ""),                  # the approval page's own private IPv4 address (port 443); empty: no page
+        "operator_devices": ("table", {}),      # name -> private IPv4 of a device that may cancel from the page                # the approval page's service user (docs/approve.md); empty: no page
     },
     "site_package": {
         "path": ("path", ""),
