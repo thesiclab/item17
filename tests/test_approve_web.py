@@ -124,6 +124,16 @@ class Page(unittest.TestCase):
         self.assertEqual(self.post("/api/cancel/all", {"requests": [body["request"]]}, "100.64.0.7").status, 200)
         self.assertEqual([x["op"] for x in self.sock.lines], ["cancel", "cancel/all"])
 
+    def test_the_connector_only_from_a_listed_operator_device_and_in_its_envelope(self):
+        env = {"connector": "laptop", "t": 1, "nonce": "N" * 22, "payload": {"key": True}, "sig": "S" * 86}
+        for peer in (None, "100.64.0.1", "100.64.0.9"):
+            self.assertEqual(self.post("/api/connector/poll", env, peer).status, 403, peer)
+        for bad in ({**env, "extra": 1}, {**env, "connector": "Laptop"}, {**env, "t": True}, {**env, "sig": "S"}):
+            self.assertEqual(self.post("/api/connector/poll", bad, "100.64.0.7").status, 400)
+        self.assertEqual(self.post("/api/connector/poll", env, "100.64.0.7").status, 200)
+        self.assertEqual(self.post("/api/connector/answer", env, "100.64.0.7").status, 200)
+        self.assertEqual([x["op"] for x in self.sock.lines], ["connector/poll", "connector/answer"])
+
     def test_operator_device_lists_fail_closed(self):
         listen = web.ipaddress.IPv4Address("100.64.0.1")
         self.assertEqual(len(web.operator_devices({"a": "100.64.0.7", "b": "192.168.1.7"}, listen)), 2)

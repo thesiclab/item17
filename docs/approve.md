@@ -110,8 +110,8 @@ each caller (SO_PEERCRED). The caller's user decides what it may ask:
 | --- | --- | --- |
 | a door user (`[approve] door_users`) | `{"v":1,"op":...}` (`common/door.py`) | `park`, `status`, `use`, `cancel` (its own requests only) |
 | the operator (`[operator] user`) and root | `{"v":1,"op":...,"body":{...}}` | `reviews`, `pending`, `state`, `status`, `approvers`, `tiers`, `window/begin`, `tier/begin`, `lock_up`, `cancel`, `cancel/all` |
-| root and `[approve] signer_users` | the same | also `begin`, `finish`, `finish_batch`, `desk_queue` |
-| the approval page's service (`[approve] web_user`) | the same | `reviews`, `pending`, `state`, `status`, `approvers`, `tiers`, `window/begin`, `tier/begin`, `tier/status`, `lock_up`, `cancel`, `cancel/all`, `begin`, `finish`, `finish_batch`, `deny`, `key/add/start`, `key/add/attest`, `key/remove/begin`; never a desk proof |
+| root and `[approve] signer_users` | the same | also `begin`, `finish`, `finish_batch`, `desk_queue`, `connector/sync` |
+| the approval page's service (`[approve] web_user`) | the same | `reviews`, `pending`, `state`, `status`, `approvers`, `tiers`, `window/begin`, `tier/begin`, `tier/status`, `lock_up`, `cancel`, `cancel/all`, `begin`, `finish`, `finish_batch`, `deny`, `key/add/start`, `key/add/attest`, `key/remove/begin`, `push/*`, `connector/poll`, `connector/answer`; never a desk proof |
 
 A door parks a call with its rows and the SHA-256 of its exact arguments; the service decides the tier itself
 (`common/tiers_decide.py`) and answers `run`, or `park` with a request id. After a touch the executor writes a grant
@@ -194,6 +194,29 @@ systemctl enable --now PREFIX-approve-touch.service
 Generate the pair only once. The unit receives the private key via systemd credentials; the root approval service
 reads `desk.pub`. Before native uninstall, disable and stop both approval services so their state can be saved.
 Unplug and replug the key after setup or removal so the new device permissions apply.
+
+### The YubiKey connector
+
+When the agent runs on this host over SSH, the enrolled desk YubiKey can stay plugged into the operator's own
+computer. A tap-only connector there (`connector/trailcam_connector.py`, a systemd user service; Trailcam installs it)
+polls the approval page every 2 s (`/api/connector/poll`, from an `[approve] operator_devices` address only) and
+says whether a key is plugged in. When the circle is red, the touch service offers it one job: the SHA-256 of the
+client data it built and the enrolled credential ids. The key signs with presence only (`fido2-assert -G -t
+up=true`, the same call as here), the connector returns the raw assertion (`/api/connector/answer`), and the touch
+service checks it against the enrolled key before it co-signs. The executor sees the same desk proof as a touch on
+this host. A key at the connector goes first; one plugged in here still works.
+
+Each connector call is signed with the connector's own Ed25519 key. It authenticates the relay only: its holder can
+say a key is there when it is not, or drop a touch, never approve. Enrol it once, as root, with the line
+`trailcam_connector.py --keygen` printed on that computer, after comparing the fingerprints:
+
+```sh
+python3 -I /usr/local/lib/PREFIX-fw/adapt/approve_connector.py --enrol trailcam-connector-v1 NAME KEY
+python3 -I /usr/local/lib/PREFIX-fw/adapt/approve_connector.py --remove NAME      # the undo
+```
+
+It writes `/etc/PREFIX/approve/connectors.json` (root 0644, at most 4 connectors) and keeps the previous file beside
+it. The relay holds the offer and its answer in memory only.
 
 ## The approval page
 

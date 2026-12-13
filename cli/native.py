@@ -168,9 +168,9 @@ def framework_files(repo):
                     "alert"):
         yield from sorted((repo / dirname).glob("*.py"))
     yield repo / "adapt/telegram_shim.py"
-    for name in ("approve_gate", "approve_exec", "approve_gate_exec", "approve_operator_wire", "approve_touch",
-                 "approve_web", "door_wire", "sas_exec", "vault_door", "vault_front", "vault_policy", "vault_providers",
-                 "vault_types"):
+    for name in ("approve_connector", "approve_gate", "approve_exec", "approve_gate_exec", "approve_operator_wire",
+                 "approve_touch", "approve_web", "door_wire", "sas_exec", "vault_door", "vault_front", "vault_policy",
+                 "vault_providers", "vault_types"):
         yield repo / f"adapt/{name}.py"
     yield from sorted((repo / "adapt/static").iterdir())
     for name in ("tiers-seed", "approve-enroll", "approve-master-set", "approve-cert", "item17-operator-shell"):

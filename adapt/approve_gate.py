@@ -18,7 +18,9 @@ kernel names the caller (SO_PEERCRED); its user decides what it may ask:
       sas/begin, sas/off, sas/status. Only the operator can also use the door's park shape, and only for an
       ordinary Touch call that can run without a grant during Sas Mode in their verified session scope.
   root and the signer users ([approve] signer_users, a touch service): also begin, finish, finish_batch (a key's
-      proof; never the recovery phrase)
+      proof; never the recovery phrase), desk_queue, connector/sync (the YubiKey connector's job and answer)
+  the approval page's service ([approve] web_user): WEB_OPS, among them connector/poll and connector/answer, the
+      YubiKey connector's signed calls (adapt/approve_connector.py)
 A peer with no role is closed at accept; at most WORKERS_MAX connections are served at once.
 
 Free operations only remove power: lock up, tightening a row, cancelling a waiting request. Loosening a row and opening
@@ -45,6 +47,7 @@ from socketserver import StreamRequestHandler, ThreadingMixIn, UnixStreamServer
 if __name__ == "__main__":  # the installed entry point runs with python3 -I
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from adapt import approve_connector  # noqa: E402
 from adapt import approve_exec as ax  # noqa: E402
 from alert import sender as alert_sender  # noqa: E402
 from adapt.approve_gate_exec import parse_gate_state, read_gate_file  # noqa: E402
@@ -85,15 +88,17 @@ SAS_FULL_AT = (1, 5, 20)
 
 OPERATOR_OPS = ("reviews", "pending", "state", "status", "approvers", "tiers", "window/begin", "tier/begin",
                 "sas/begin", "sas/off", "sas/status", "lock_up", "cancel", "cancel/all")
-SIGNER_OPS = ("begin", "finish", "finish_batch", "desk_queue")
+SIGNER_OPS = ("begin", "finish", "finish_batch", "desk_queue", "connector/sync")
 TEXT_MAX = 120                     # one circle entry's text
 WAITING_MAX = 50                   # request ids in the circle's file
 WINDOW_ENTRY = "window"            # the folded entry of the closed window's waiting items in desk_queue
 # the approval page's service ([approve] web_user): what a phone or browser may ask; the page service itself admits a
-# cancel only from a listed operator device. It never carries a desk proof or the recovery phrase.
+# cancel and the YubiKey connector only from a listed operator device. It never carries a desk proof or the recovery
+# phrase.
 WEB_OPS = ("reviews", "pending", "state", "status", "approvers", "tiers", "window/begin", "tier/begin", "tier/status",
            "lock_up", "cancel", "cancel/all", "begin", "finish", "finish_batch", "deny", "key/add/start",
-           "key/add/attest", "key/remove/begin", "push/state", "push/begin", "push/finish", "push/off")
+           "key/add/attest", "key/remove/begin", "push/state", "push/begin", "push/finish", "push/off",
+           "connector/poll", "connector/answer")
 
 
 def push_challenge(endpoint: str, token: str, keys: dict) -> bytes:
@@ -213,6 +218,9 @@ class Gate:
         self.tiers_path, self.owner = p.tiers, executor.owner
         self.window_path = os.path.join(p.gate_dir, "window.json")
         self.lockup_path = os.path.join(p.gate_dir, "lockup.json")
+        # the YubiKey connector on the operator's own computer (adapt/approve_connector.py): memory only
+        self.connector = approve_connector.Relay(os.path.join(os.path.dirname(p.approvers), "connectors.json"),
+                                                 owner_uid=lambda: self.owner, clock=self.now, ev=self.ev)
 
     # -------------------------------------------------------------- state
 
@@ -1151,6 +1159,18 @@ class Gate:
         except Exception as e:  # noqa: BLE001 - fail closed
             self.ev("approve_error", err=type(e).__name__)
             return {"v": 1, "ok": False, "reason": "bad_shape"}
+
+    # -------------------------------------------------------------- the YubiKey connector (signed, relayed)
+
+    def op_connector_poll(self, body: dict) -> dict:
+        return self.connector.poll(body)
+
+    def op_connector_answer(self, body: dict) -> dict:
+        return self.connector.answer_op(body)
+
+    def op_connector_sync(self, body: dict) -> dict:
+        """The touch service's side (signer role only, never the page)."""
+        return self.connector.sync(body)
 
     # -------------------------------------------------------------- the touch circle (docs/approve.md, Desk touch)
 
