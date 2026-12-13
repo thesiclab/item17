@@ -17,7 +17,7 @@ REPO = Path(__file__).resolve().parents[1]
 PROVIDER = REPO / 'install/credential-status/provider.py'
 SECOND = 1_000_000_000
 NOW = 100 * SECOND
-BOOT_ID = '01234567-89ab-cdef-0123-456789abcdef'
+BOOT_ID = 'test-boot-id'
 
 
 class SasLeaseTests(unittest.TestCase):
