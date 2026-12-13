@@ -6,6 +6,8 @@ change only with a migration note.
 
 ## Unreleased
 
+- The native release workflow signs a build provenance attestation for `item17-native.tar`; check it with
+  `gh attestation verify`. `docs/trailcam-native.md`, Release.
 - CI publishes the native framework archive Trailcam pins: a tag `native-<full commit ID>` makes the GitHub release of
   that name with `item17-native.tar` (`git archive`) and checks the download from the public URL.
   `docs/trailcam-native.md`, Release.
