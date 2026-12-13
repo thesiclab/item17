@@ -4,7 +4,7 @@ This is a fresh, empty profile, not `install-core`, a migration, or an approval 
 
 ## Install
 
-Bring a reviewed public checkout and a locally staged agentgateway v1.7.0 linux-amd64 binary verified against [VENDOR.md](../VENDOR.md). Root must control the checkout, binary, and their parent directories; do not execute the installer from an operator-writable working tree. The install does not fetch anything. Prepare Linux amd64 with kernel 6.5+, cgroup v2, running systemd 255+, Python 3.11+ with `cryptography` and `jwt`, nftables, and normal systemd, iproute2 and account tools. Use an existing non-root login with a non-root primary group. The host must have non-delegated service IDs available and no competing site-specific unit overrides. The reader starts without an authority.
+Bring a reviewed public checkout and a locally staged agentgateway v1.7.0 linux-amd64 binary verified against [VENDOR.md](../VENDOR.md). Root must control the checkout, binary, and their parent directories; do not execute the installer from an operator-writable working tree. The install does not fetch anything. Prepare Linux amd64 with kernel 6.5+, cgroup v2, running systemd 255+, Python 3.11+ with `cryptography` and `jwt`, nftables, and normal systemd, iproute2 and account tools. Use an existing non-root login with a non-root primary group. The host must have non-delegated service IDs available and no competing site-specific unit overrides.
 
 From a root terminal whose current directory is the verified checkout, replacing `operator` and the binary path:
 
@@ -16,7 +16,10 @@ Review the printed plan and answer `y` to proceed; everything else declines. The
 
 The profile owns `/etc/trailcam`, `/usr/local/lib/trailcam-fw`, and root-only `/usr/local/lib/trailcam-native-install` for undo records. `trailcam-nft.service` loads only its own table in one atomic transaction. It is ordered after `nftables.service`; a systemd reload or restart reapplies the native table. A host-wide flush and this reapplication are separate transactions. If an administrator runs `nft flush ruleset` outside systemd, **restart `trailcam-nft.service`** before relying on the pipe. For planned manual firewall changes, stop the pipe first. The installer does not edit the host firewall configuration.
 
-The fresh credential reader returns no claim. If the site later supplies a read-only authority, place its reviewed `read_observation()` adapter at `/usr/local/lib/item17-credential-status/provider.py` (root-owned, readable by the unprivileged service) and restart `trailcam-credential-status.service`. Do not run a second installer over the native reader. Remove this site-owned adapter before uninstalling the pipe.
+The credential indicator is available to the operator's primary group. Trailcam shows **Credentials locked**
+unless there is a valid, unexpired Sas lease, in which case it shows the remaining time. The provider reads
+the root-published lease at `/srv/pub/trailcam-mode/status.json`; Sas Mode itself is installed separately.
+Native uninstall removes the indicator, not the lease.
 
 ## First service: Telegram notifier
 
