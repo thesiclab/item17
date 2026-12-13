@@ -286,7 +286,8 @@ def parse(doc: dict, source: str = "site.toml") -> "Site":
     # the alert and probe chat targets: install-core writes them into alert.json and the probe class, so a missing or
     # malformed chat id is a one-line error here, not a traceback (or broken JSON) later
     if out["alert"]["sender"] == "telegram":
-        _telegram_target(out["alert"]["telegram"], f"{source}: alert.telegram", 'with sender = "telegram"')
+        _telegram_target(out["alert"]["telegram"], f"{source}: alert.telegram", 'with sender = "telegram"',
+                         topics=True)
     if out["probe"]["telegram"]:
         _telegram_target(out["probe"]["telegram"], f"{source}: probe.telegram", "when given")
     op = out["operator"]
@@ -313,8 +314,9 @@ def parse(doc: dict, source: str = "site.toml") -> "Site":
     return Site(out, source)
 
 
-def _telegram_target(t: dict, where: str, when: str) -> None:
-    extra = set(t) - {"chat_id", "topic", "credential"}
+def _telegram_target(t: dict, where: str, when: str, *, topics: bool = False) -> None:
+    """topics: the alert target may also route kinds to their own topics (`topics = { <alert kind> = <topic id> }`)."""
+    extra = set(t) - {"chat_id", "topic", "credential"} - ({"topics"} if topics else set())
     if extra:
         raise SiteError(f"{where}: unknown key(s) {', '.join(sorted(extra))}")
     chat = t.get("chat_id")
@@ -326,6 +328,11 @@ def _telegram_target(t: dict, where: str, when: str) -> None:
     cred = t.get("credential")
     if cred is not None and (not isinstance(cred, str) or not CRED_RE.fullmatch(cred)):
         raise SiteError(f"{where}.credential: a credential name")
+    per_kind = t.get("topics", {})
+    if not isinstance(per_kind, dict) or not all(
+            isinstance(k, str) and re.fullmatch(r"[a-z][a-z0-9-]{0,31}", k) and isinstance(v, int)
+            and not isinstance(v, bool) and 0 < v < 2 ** 31 for k, v in per_kind.items()):
+        raise SiteError(f"{where}.topics: alert kind -> a positive topic id (e.g. {{ check = 101 }})")
 
 
 def _mcp_server(name: str, spec: Any, source: str, lan_cidrs: list[str]) -> dict:

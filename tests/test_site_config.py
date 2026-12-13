@@ -3,12 +3,14 @@ one process, templated names, the forwarder allow-list fix and the golden compar
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
 import tomllib
 import unittest
 
+from cli import core
 from common import config, paths, tokens
 from manifest import generate
 from manifest.schema import ManifestError, parse
@@ -120,7 +122,11 @@ class Validation(unittest.TestCase):
                 (minimal('[alert]\nsender = "telegram"\ntelegram = { chat_id = "-1\\" x" }'), "alert.telegram.chat_id"),
                 (minimal('[alert]\nsender = "telegram"\ntelegram = { chat_id = "-100", topic = "a" }'), "alert.telegram.topic"),
                 (minimal('[alert]\nsender = "telegram"\ntelegram = { chat_id = "-100", chat = 1 }'), "unknown key(s) chat"),
-                (minimal('[probe]\ntelegram = { topic = 103 }'), "probe.telegram.chat_id")):
+                (minimal('[probe]\ntelegram = { topic = 103 }'), "probe.telegram.chat_id"),
+                (minimal('[alert]\nsender = "telegram"\ntelegram = { chat_id = "-100", topics = { check = 0 } }'),
+                 "alert.telegram.topics"),
+                (minimal('[probe]\ntelegram = { chat_id = "-100", topics = { check = 101 } }'),
+                 "unknown key(s) topics")):
             with self.subTest(frag=frag):
                 with self.assertRaises(config.SiteError) as cm:
                     config.loads(text)
@@ -131,6 +137,11 @@ class Validation(unittest.TestCase):
                                  'telegram = { chat_id = "-1001234567890", topic = 101, credential = "alert-bot" }'))
         self.assertEqual(s.v("alert", "telegram")["chat_id"], "-1001234567890")
         config.loads(minimal('[alert]\nsender = "journal"\ntelegram = {}'))
+        s = config.loads(minimal('[alert]\nsender = "telegram"\n'
+                                 'telegram = { chat_id = "-1001234567890", topics = { check = 101 } }'))
+        self.assertEqual(json.loads(core.alert_json(s))["topics"], {"check": 101})
+        s = config.loads(minimal('[alert]\nsender = "telegram"\ntelegram = { chat_id = "-1001234567890" }'))
+        self.assertNotIn("topics", json.loads(core.alert_json(s)))
 
     def test_the_example_site_loads(self):
         s = config.load(os.path.join(ROOT, "examples", "site.toml"))

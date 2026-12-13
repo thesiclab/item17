@@ -176,11 +176,13 @@ class TelegramSender:
             raise RuntimeError("alert bot credential has an unexpected shape")
         return tok
 
-    def send(self, text: str) -> int:
+    def send(self, text: str, topic: int | None = None) -> int:
+        """topic: the message thread for this line; None = the default topic."""
         body = {"chat_id": self.chat_id, "text": text[:3500],
                 "link_preview_options": {"is_disabled": True}, "disable_notification": False}
-        if self.topic:
-            body["message_thread_id"] = self.topic
+        topic = self.topic if topic is None else topic
+        if topic:
+            body["message_thread_id"] = topic
         req = urllib.request.Request(
             f"{self.base_url}/bot{self._token()}/sendMessage", data=json.dumps(body).encode(),
             headers={"Content-Type": "application/json"}, method="POST")
@@ -198,7 +200,7 @@ class JournalSender:
     def __init__(self, stream=None):
         self.stream = stream or sys.stderr
 
-    def send(self, text: str) -> int:
+    def send(self, text: str, topic: int | None = None) -> int:
         line = " | ".join(text[:3500].splitlines())
         self.stream.write(f"<4>ALERT {line}\n")
         self.stream.flush()
@@ -206,11 +208,14 @@ class JournalSender:
 
 
 class AlertService:
-    def __init__(self, sender, limiter: Limiter | None = None, log: Log | None = None, host: str | None = None):
+    def __init__(self, sender, limiter: Limiter | None = None, log: Log | None = None, host: str | None = None,
+                 topics: dict | None = None):
+        """topics: alert kind -> Telegram topic id ([alert.telegram] topics); a kind not listed goes to the default."""
         self.sender = sender
         self.limiter = limiter or Limiter()
         self.log = log or Log(f"{paths.PREFIX}-alert")
         self.host = _host_label() if host is None else host
+        self.topics = dict(topics or {})
 
     def handle(self, raw: bytes, peer_uid: int | None) -> dict:
         try:
@@ -226,8 +231,13 @@ class AlertService:
             self.log.event("suppress", peer_uid=peer_uid, key=key)
             return {"ok": True, "sent": False, "reason": "rate-limited or duplicate"}
         text = render(alert, self.host, peer_uid)
+        topic = self.topics.get(alert["kind"])
         try:
-            status = self.sender.send(text)
+            status = self.sender.send(text, topic) if topic else self.sender.send(text)
+            if topic and status != 200:
+                # the kind's own topic was refused (a wrong or deleted topic): the line goes to the default topic
+                self.log.event("topic-refused", peer_uid=peer_uid, key=key, topic=topic, status=status)
+                status = self.sender.send(text)
         except Exception as e:  # noqa: BLE001 - log the type, never the credential
             self.log.event("send-error", peer_uid=peer_uid, key=key, error=type(e).__name__)
             return {"ok": False, "error": "send failed"}
@@ -298,9 +308,21 @@ def send_alert(msg: dict, path: str | None = None, timeout: float = 5.0) -> dict
         c.close()
 
 
+TOPIC_KIND_RE = re.compile(r"^[a-z][a-z0-9-]{0,31}$")
+
+
+def check_topics(topics) -> dict:
+    """{kind: topic id}: alert kind names (shape only: a topic for a kind nobody sends is harmless) to positive ids."""
+    if not isinstance(topics, dict) or not all(
+            isinstance(k, str) and TOPIC_KIND_RE.fullmatch(k) and isinstance(v, int) and not isinstance(v, bool)
+            and 0 < v < 2 ** 31 for k, v in topics.items()):
+        raise ValueError("topics: alert kind -> a positive topic id")
+    return dict(topics)
+
+
 def load_config(path: str) -> dict:
-    """Small JSON config: {"chat_id": "-100...", "topic": 0, "host": "<label>"} for the telegram sender, or
-    {"sender": "journal", "host": "<label>"} for the journal sender."""
+    """Small JSON config: {"chat_id": "-100...", "topic": 0, "host": "<label>"[, "topics": {kind: id}]} for the
+    telegram sender, or {"sender": "journal", "host": "<label>"} for the journal sender."""
     with open(path) as f:
         cfg = json.load(f)
     if cfg.get("sender", "telegram") not in ("telegram", "journal"):
@@ -309,6 +331,10 @@ def load_config(path: str) -> dict:
         return cfg
     if not isinstance(cfg.get("chat_id"), str) or not re.fullmatch(r"^-?[0-9]{1,20}$", cfg["chat_id"]):
         raise SystemExit("config: chat_id must be a numeric string")
+    try:
+        cfg["topics"] = check_topics(cfg.get("topics", {}))
+    except ValueError as e:
+        raise SystemExit(f"config: {e}") from None
     return cfg
 
 
@@ -328,7 +354,7 @@ def main(argv=None) -> int:
             print("alert-bot credential missing", file=sys.stderr)
             return 1
         backend = TelegramSender(cred, cfg["chat_id"], int(cfg.get("topic", 0)), a.base_url)
-    svc = AlertService(backend, host=str(cfg.get("host", _host_label()))[:20])
+    svc = AlertService(backend, host=str(cfg.get("host", _host_label()))[:20], topics=cfg.get("topics"))
     svc.log.event("start", socket=a.socket)
     serve(svc, a.socket)
     return 0
