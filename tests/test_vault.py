@@ -6,6 +6,7 @@ from __future__ import annotations
 import io
 import os
 from pathlib import Path
+import stat
 import tempfile
 import unittest
 from unittest import mock
@@ -166,8 +167,16 @@ class Door(SiteCase):
         digest = vp.digest(self.cfg_file, os.geteuid())
         self.svc.config_file, self.svc.config_digest = self.cfg_file, digest
         self.assertTrue(self.ask()[0]['ok'])
+        original = self.cfg_file.read_bytes()
         self.cfg_file.write_bytes(canon.canonical(dict(self.auth, retired=[])))
         self.assertEqual(self.ask()[0]['reason'], 'restart_required')
+        self.cfg_file.write_bytes(original)
+        self.assertEqual(self.ask()[0]['reason'], 'restart_required')  # latched until a restart
+
+    def test_a_parked_list_binds_the_provider_vault(self):
+        self.gate.park.return_value = {'verdict': 'park', 'tier': 'window', 'request': RID}
+        self.svc.handle(self.p, dict(v=1, op='list', vault='work', reason='r'))
+        self.assertIn('W1', self.gate.park.call_args.args[3][0])
 
     def test_unknown_vault(self):
         self.assertEqual(self.ask(vault='nope')[0]['reason'], 'unknown_vault')
@@ -204,7 +213,7 @@ class Provider(SiteCase):
     def providers(self, *, op='', passcli=''):
         return Providers({'key_provider': 'env'}, self.root, self.creds,
                          pass_cli=fake_cli(self.root / 'pass-cli', passcli or 'exit 1\n'),
-                         op=fake_cli(self.root / 'op', op or 'exit 1\n'))
+                         op=fake_cli(self.root / 'op', op or 'exit 1\n'), exe_owner=os.geteuid())
 
     def test_one_password_reads_by_field_id_and_puts_with_read_back(self):
         script = f'''echo "$OP_SERVICE_ACCOUNT_TOKEN $*" >>{self.log}
@@ -340,7 +349,11 @@ class InstallVault(SiteCase):
         self.assertIn(f'ExecStart={s.python} -ISB {s.fw_lib}/adapt/vault_door.py', unit.read_text())
         keep = root / f'etc/{s.prefix}/vault/keep.json'
         auth = root / f'etc/{s.prefix}/vault/auth.json'
-        self.assertEqual(json_doc(keep), {'v': 1, 'items': []})
+        # the seeds are what the door's own readers accept, and not world-readable
+        self.assertEqual(vp.config_file(auth, os.geteuid())[1], frozenset())
+        with mock.patch.object(vp.tiers, 'read', return_value=seeded()[0]):
+            self.assertTrue(vp.Keep(keep, self.root / 'tiers', os.geteuid()).good)
+        self.assertEqual({stat.S_IMODE(p.stat().st_mode) for p in (keep, auth, keep.parent)}, {0o640, 0o750})
         keep.write_text('{"items":[],"v":1,"edited":1}')
         undo, = root.rglob('undo-install-vault-*.sh')
         removed = run(undo)
@@ -354,10 +367,6 @@ class InstallVault(SiteCase):
         from tests.helpers import ROOT
         with config.using(config.load(TESTBOX_SITE)) as s, self.assertRaises(ValueError):
             vault_install.build(s, ROOT)
-
-
-def json_doc(path):
-    return canon.parse(path.read_bytes().rstrip(b'\n'))
 
 
 class MaskedRunner(unittest.TestCase):
@@ -377,6 +386,19 @@ class MaskedRunner(unittest.TestCase):
         self.assertEqual(out, b'login ' + sas_exec.MASK + b' pass ')
         out2, *_ = sas_exec.scrub(held + b'er22 done', values, hidden, final=True)
         self.assertEqual(out2, sas_exec.MASK + b' done')
+
+    def test_teardown_kills_only_run_scopes(self):
+        from sasmode import runscope
+        with tempfile.TemporaryDirectory() as tmp:
+            manager = Path(runscope.user_manager(4242, tmp))
+            run = manager / f'{runscope.scope_prefix()}12345678-1234-1234-1234-123456789abc.scope'
+            pane = manager / 'tmux-spawn-12345678-1234-1234-1234-123456789abc.scope'
+            for d in (run, pane):
+                d.mkdir(parents=True)
+                (d / 'cgroup.kill').write_bytes(b'')
+            self.assertEqual(runscope.kill_run_scopes(4242, tmp), 1)
+            self.assertEqual(((run / 'cgroup.kill').read_bytes(), (pane / 'cgroup.kill').read_bytes()), (b'1', b''))
+            self.assertEqual(runscope.kill_run_scopes(1, tmp), 0)  # no user manager: nothing to end
 
     def test_the_runner_refuses_outside_its_scope(self):
         r, w = os.pipe()

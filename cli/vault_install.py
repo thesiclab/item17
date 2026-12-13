@@ -40,7 +40,8 @@ def build(s, repo) -> Bundle:
     for name, path in dest.items():
         b.add(path, render.fill((tdir / name).read_text(), s, name))
     etc = names["VAULT_ETC"]
-    seeds = {f"{etc}/auth.json": canon.canonical(AUTH) + b"\n", f"{etc}/keep.json": canon.canonical(KEEP) + b"\n"}
+    # exactly the canonical bytes the door's readers accept (adapt/vault_policy.py): no trailing newline
+    seeds = {f"{etc}/auth.json": canon.canonical(AUTH), f"{etc}/keep.json": canon.canonical(KEEP)}
     for path, data in seeds.items():
         b.add(path, data)
     b.array("FILES", dest.values())
@@ -73,7 +74,7 @@ done
         *(f"  {x}" for x in dest.values()),
         "create the user $USER and the group $USER-clients (with $OPERATOR in it), the log folder",
         "write $VAULT_ETC/auth.json and keep.json (empty) when absent",
-        "enable $SERVICE.socket and $SERVICE-keep-check.timer; TEST: item17 vault status as $OPERATOR",
+        "enable $SERVICE.socket and $SERVICE-keep-check.timer; TEST: the door starts",
         "then seal the provider credentials: item17 seal vault-op-token --for adapter:vault (and/or vault-pass-token,",
         "vault-pass-key); list readable items in keep.json (docs/vault.md)",
     ]
@@ -82,15 +83,18 @@ for path in "${FILES[@]}"; do
     info "Installing $path"
     install -D -m 0644 -- "$HERE/payload$path" "$ROOT$path"
 done
-install -d -m 0755 "$ROOT$VAULT_ETC"
+root_cmd systemd-sysusers "/etc/sysusers.d/$SERVICE.conf"
+# identifiers only, but an inventory: root and the door's group read it, nobody else
+install -d -m 0750 "$ROOT$VAULT_ETC"
+chgrp "$USER" "$ROOT$VAULT_ETC"
 for path in "${SEEDS[@]}"; do
     if [[ ! -e "$ROOT$path" ]]; then
         info "Writing $path"
-        install -m 0644 -- "$HERE/payload$path" "$ROOT$path"
+        install -m 0640 -- "$HERE/payload$path" "$ROOT$path"
+        chgrp "$USER" "$ROOT$path"
         : >"$STATE/install-vault-$TS.$(basename "$path").new"
     fi
 done
-root_cmd systemd-sysusers "/etc/sysusers.d/$SERVICE.conf"
 root_cmd systemd-tmpfiles --create "/etc/tmpfiles.d/$SERVICE.conf"
 root_cmd systemctl daemon-reload
 root_cmd systemctl enable --now "$SERVICE.socket" "$SERVICE-keep-check.timer"
@@ -103,8 +107,10 @@ if [[ "$SIMULATE" == 1 ]]; then
     info 'TEST: files installed in the temp root; no units started'
 else
     v "$SERVICE.socket active" systemctl is-active --quiet "$SERVICE.socket"
-    info "TEST: item17 vault status as $OPERATOR (a fresh group membership needs a new login for the session)"
-    v "the door answers $OPERATOR" runuser -u "$OPERATOR" -g "$USER-clients" -- "$PY" -ISB "$FW_LIB/adapt/vault_front.py" status
+    info "TEST: the door starts and loads its registry and keep list"
+    v "$SERVICE.service starts" systemctl start "$SERVICE.service"
+    v "$SERVICE.service running" systemctl is-active --quiet "$SERVICE.service"
+    info "Then, from the operator's session (a new login picks up the group): item17 vault status"
 fi
 '''
     b.undo = r'''

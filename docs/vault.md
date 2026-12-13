@@ -56,8 +56,9 @@ The other words need no Sas Mode and return no values:
 
    Add `<prefix>-vault` to `[approve] door_users`, so reads that need an approval can park.
 2. `sudo item17 install-vault --run` installs the units, the user and group (with the operator in the group), the
-   log, and an empty registry (`<etc>/vault/auth.json`) and keep list (`<etc>/vault/keep.json`). The operator's
-   session needs a new login to pick up the group.
+   log, and an empty registry (`<etc>/vault/auth.json`) and keep list (`<etc>/vault/keep.json`), both `0640
+   root:<prefix>-vault`. Its TEST starts the door. The operator's session needs a new login to pick up the group;
+   restart the approval service after adding `<prefix>-vault` to `[approve] door_users`.
 3. Seal the provider credentials for the door, each from stdin or a hidden prompt:
 
    ```sh
@@ -83,7 +84,8 @@ object by vault name and immutable item ID:
   every field of that one item. The door resolves a caller's label to the field ID, binds that ID into the grant and
   reads that ID at delivery, so a label moved to another field after parking cannot redeem.
 - `row`: `vault-read`, or a row of its own `vault-keep-<name>` that you add to the tier list.
-- `deliver`: `pipe`, or `door-only` (always a fresh touch, even in Sas Mode).
+- `deliver`: `pipe`, or `door-only` (always a fresh touch, even in Sas Mode). A `door-only` item needs a row whose
+  tier is Touch (a `vault-keep-<name>` row): with a Window row it is refused `not_eligible`.
 - An unlisted object or field is refused before the gate. A malformed file refuses every read.
 
 ## The registry
@@ -116,6 +118,14 @@ its own lines. Refusals and touched reads raise a count-only alert.
   as the session can. Other users and job classes are refused.
 - **The output filter is a tripwire.** It masks values that appear as they are. A command that writes a value to
   a file or hands it to a process outside its scope is not covered; the end-of-lease sweep looks for it in files.
+- **What the filter does not see.** A command that writes to the terminal device itself (`/dev/tty`) rather than to
+  its stdout or stderr bypasses the mask. A value is handed over without a final line feed.
+- **One grant per group.** A run with several `--exec` groups spends each group's grant as it reads it; if a later
+  group then parks, rerun the whole command with each group's `--request`.
+- **Protected titles.** A read of a protected item answers `not_exportable`, so a caller can tell a protected title
+  from a missing one. The value, the ID and the list entry stay hidden.
+- **Approval cards** show the facts the door sends (provider, vault, item, field, caller, reason); how many lines a
+  card shows is the approval page's choice.
 - **One account per provider.** The door uses one 1Password service account and one Proton Pass login. A vault
   the account cannot see answers `provider_error`.
 - In Sas Mode the session is root: the vault door's checks protect against mistakes, not against the session.

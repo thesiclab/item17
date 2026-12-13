@@ -189,7 +189,7 @@ class Service:
         self.config_file, self.config_digest = config_file, config_digest
         self.self_uid = os.getuid() if self_uid is None else self_uid
         self.operator_uid = pwd.getpwnam(config.site().operator).pw_uid if operator_uid is None else operator_uid
-        self.inflight, self.lock = set(), threading.Lock()
+        self.inflight, self.lock, self.stale = set(), threading.Lock(), False
         # Keep a create's value out of the gate hash, database and log. A keyed comparison prevents a
         # different same-length value being substituted at spend; restart invalidates parked creates.
         self.put_key = os.urandom(32)
@@ -207,7 +207,9 @@ class Service:
         # The protected set is a startup snapshot. Once the registry on disk differs (an enrolment in
         # progress), this process serves nothing until a restart loads it: an ID registered for a new
         # credential is never readable through a process that does not yet know it is protected.
-        if self.config_file is not None and policy.digest(self.config_file, self.owner) != self.config_digest:
+        if self.stale or (self.config_file is not None
+                          and policy.digest(self.config_file, self.owner) != self.config_digest):
+            self.stale = True  # latched: a registry changed back does not make this process current again
             raise VaultError('restart_required')
         if self.checker(p) or interactive:
             return
@@ -394,7 +396,7 @@ class Service:
                 args = {'vault': m['vault'], 'title': m['title'], 'bytes': len(body)}
                 event.update(item=m['title'], provider=known[m['vault']][0])
             elif op == 'list':
-                args = {'vault': m['vault']}
+                args = {'vault': m['vault'], 'provider': known[m['vault']][0], 'id': known[m['vault']][1]}
                 event['provider'] = known[m['vault']][0]
             else:
                 if m['provider'] not in policy.PROVIDERS:

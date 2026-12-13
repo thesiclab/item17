@@ -29,8 +29,9 @@ def scrub(raw):
 
 
 class Providers:
-    def __init__(self, cfg, state, credentials, *, pass_cli=None, op=None, run=subprocess.run):
+    def __init__(self, cfg, state, credentials, *, pass_cli=None, op=None, run=subprocess.run, exe_owner=0):
         site = config.site()
+        self.exe_owner = exe_owner
         self.cfg, self.state, self.credentials = cfg, Path(state), Path(credentials)
         self.pass_cli = pass_cli or site.v('vault', 'pass_cli')
         self.run = run
@@ -50,6 +51,13 @@ class Providers:
             raise VaultError('identity_missing') from None
 
     def command(self, argv, env, data=None):
+        # The provider gets a credential: only an executable no other user can replace.
+        try:
+            st = os.stat(argv[0])
+            if st.st_uid != self.exe_owner or st.st_mode & 0o022:
+                raise VaultError('provider_error', f'{os.path.basename(str(argv[0]))}: not root-owned or writable')
+        except OSError:
+            raise VaultError('provider_error', 'provider executable missing') from None
         child_env = {'PATH': '/usr/local/bin:/usr/bin:/bin', 'HOME': str(self.state), 'LANG': 'C.UTF-8', **env}
         for k in ('HTTPS_PROXY', 'HTTP_PROXY'):
             if k in os.environ:

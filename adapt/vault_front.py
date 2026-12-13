@@ -26,6 +26,7 @@ from adapt import sas_exec  # noqa: E402
 from adapt.door_wire import ProtocolError, exchange  # noqa: E402
 from adapt.vault_policy import DEFAULT_FIELD, vaults  # noqa: E402
 from common import config, paths  # noqa: E402
+from common.nodump import no_core_dumps  # noqa: E402
 from common.peer import peer_uid  # noqa: E402
 from sasmode import access  # noqa: E402
 
@@ -151,12 +152,15 @@ def _get(argv, call, sock, launch):
     if live is None:
         print(f'{TOOL}: --exec runs only in Sas Mode, from the session', file=sys.stderr)
         return 5
+    no_core_dumps()
     values = []
     for k, (one, brokered) in enumerate(reads):
         if brokered:
             reply, out = _sas_read(one, live)
         else:
             reply, out = call(sock, dict(v=1, **one))
+            if reply['ok'] and not same_lease(live, access.local_status()):
+                raise ProtocolError('Sas Mode ended')
         if not reply['ok']:
             return _refused(reply, run[k] if len(run) > 1 else None)
         if not brokered and _broker_configured():

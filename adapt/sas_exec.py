@@ -35,6 +35,7 @@ import uuid
 if __name__ == '__main__':  # the runner starts as a script under python3 -I: find the framework, not adapt/
     sys.path[0] = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
+from common.nodump import no_core_dumps  # noqa: E402
 from sasmode import runscope  # noqa: E402
 
 SYSTEMD_RUN = '/usr/bin/systemd-run'
@@ -194,6 +195,7 @@ def run(argv):
         os.close(fd)
         print('sas-exec: not inside its Sas run scope; nothing was run', file=sys.stderr)
         return 125
+    no_core_dumps()
     with os.fdopen(fd, 'rb') as pipe:
         payload = pipe.read(VALUE_LIMIT + 1)
     values = payload.split(b'\0')

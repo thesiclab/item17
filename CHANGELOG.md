@@ -13,7 +13,8 @@ change only with a migration note.
   `vault-list`, `vault-put`, `vault-login`, and `item17 install-vault`. Values are Sas Mode only and go only into
   a command: `item17 vault get --exec NAME ... -- <command>` masks them in its output. New site keys `[vault]`
   (`vaults`, `default`, `pass_cli`, `op`) and `[sas]` (`vault_provider`, `vaults`, `provider_sha256`, `tpm_pcrs`,
-  `prf_input`; empty `vault_provider` keeps Sas Mode root only).
+  `prf_input`; empty `vault_provider` keeps Sas Mode root only). Sas Mode's teardown now also kills every
+  `<prefix>-sas-run-*.scope`, so no command started with a value outlives the lease.
 - An optional [healer](docs/heal.md): every 5 minutes it clears stale failure reports, restarts listed always-on
   units and reloads changed unit files, and sends one alert for everything else. It never starts a one-shot unit
   and never touches Sas Mode units ([#133](https://github.com/thesiclab/item17/issues/133)).

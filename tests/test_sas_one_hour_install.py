@@ -40,7 +40,7 @@ class SasOneHourInstallTests(unittest.TestCase):
         sas = unit(sas_name)
         self.assertEqual(sas['Service']['Type'], 'notify')
         self.assertEqual(sas['Service']['RuntimeMaxSec'], '1h5min')
-        self.assertEqual(sas['Service']['ExecStopPost'], f'{site.python} -IB {site.fw_lib}/sasmode/service.py teardown')
+        self.assertEqual(sas['Service']['ExecStopPost'], f'+{site.python} -IB {site.fw_lib}/sasmode/service.py teardown')
         self.assertEqual(set(sas['Unit']['Wants'].split()), {elevate_name, timer_name})
 
         elevate = unit(elevate_name)

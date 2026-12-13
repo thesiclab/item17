@@ -15,7 +15,7 @@ if __name__ == "__main__":
 
 from adapt import approve_operator_wire as wire  # noqa: E402
 from common import paths  # noqa: E402
-from sasmode import status  # noqa: E402
+from sasmode import access, runscope, status  # noqa: E402
 
 MAX_LEASE_NS = status.MAX_LEASE_SECONDS * status.NS
 HEARTBEAT_S = 5
@@ -160,9 +160,13 @@ def teardown() -> None:
     try:
         _clear(status.boottime_ns(), status.boot_id(), secrets.randbits(64))
     finally:
-        # Don't wait inside ExecStopPost: systemd may already have queued the
-        # dependent unit's stop in this transaction.
-        _systemctl("--no-block", "stop", paths.SAS_ELEVATE_UNIT)
+        try:
+            # No command started with a vault value (`item17 vault get --exec`) outlives the lease.
+            runscope.kill_run_scopes(access.site_operator_uid())
+        finally:
+            # Don't wait inside ExecStopPost: systemd may already have queued the
+            # dependent unit's stop in this transaction.
+            _systemctl("--no-block", "stop", paths.SAS_ELEVATE_UNIT)
 
 
 def main():
