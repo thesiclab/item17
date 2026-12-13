@@ -1,0 +1,41 @@
+[Unit]
+Description=@PREFIX_TITLE@ approved remote changes
+Wants=network-online.target
+After=network-online.target @PREFIX@-approve.service
+
+[Service]
+Type=simple
+User=@PREFIX@-remote
+Group=@PREFIX@-remote
+ExecStart=@PY@ -I -B @FW_LIB@/adapt/remote_door.py
+StateDirectory=@PREFIX@-remote
+StateDirectoryMode=0700
+RuntimeDirectory=@PREFIX@-remote
+RuntimeDirectoryMode=0711
+# A site drop-in loads only the enabled identities and allows the configured host and API addresses.
+IPAddressDeny=any
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectHome=yes
+ProtectProc=invisible
+ProtectSystem=strict
+ProtectControlGroups=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectKernelLogs=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+LimitCORE=0
+UMask=0077
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

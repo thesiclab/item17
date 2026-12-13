@@ -77,6 +77,13 @@ def table(s: "config.Site | None" = None) -> dict:
         "VAULT_STATE": f"/var/lib/{p}-vault",
         "VAULT_LOG": f"/var/log/{p}-vault/reads.jsonl",
         "SAS_READ_SOCKET": f"/run/{p}-sas/read.sock",          # the Sas broker's vault reads (only while On)
+        "UPGRADE_CONFIG": f"{s.etc}/upgrade/config.json",
+        "UPGRADE_STATE": f"/var/lib/{p}-upgrade",
+        "REMOTE_CONFIG": f"{s.etc}/remote/config.json",
+        "REMOTE_STATE": f"/var/lib/{p}-remote",
+        "REMOTE_RUNTIME": f"/run/{p}-remote",
+        "REMOTE_SOCKET": f"/run/{p}-remote/remote.sock",
+        "APPROVE_GATE_STATE": f"/var/lib/{p}-approve/gate",
     }
 
 

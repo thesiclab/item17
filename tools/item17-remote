@@ -1,0 +1,43 @@
+#!/usr/bin/python3 -I
+"""Ask the remote door once. After a lost reply, look at status, never resend."""
+from pathlib import Path
+import socket
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from adapt.remote_door import LINE_MAX, VERBS
+from adapt.remote_transport import receive
+from common import approve_canon as canon, config, paths
+
+
+def main(words):
+    if words == ['check-all']:
+        request = {'op': 'check-all'}
+    elif words[:1] == ['status'] and len(words) <= 2:
+        request = {'op': 'status', 'id': words[1] if len(words) == 2 else None}
+    elif words and words[0] in VERBS:
+        request = {'op': 'ask', 'verb': words[0], 'args': words[1:]}
+    else:
+        sys.exit('usage: item17-remote <verb> [args...] | status [<id>|--week] | check-all')
+    try:
+        if not config.site().v('remote', 'enabled'):
+            sys.exit('The remote door is disabled at this site.')
+        data = canon.canonical({'v': 1, **request}) + b'\n'
+        if len(data) > LINE_MAX:
+            sys.exit('The request is too large.')
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+            conn.settimeout(10)
+            conn.connect(paths.REMOTE_SOCKET)
+            conn.sendall(data)
+            answer = receive(conn, LINE_MAX, 1200)
+        if not isinstance(answer, dict):
+            raise ValueError('reply')
+    except (OSError, ValueError):
+        sys.exit('Request refused, socket unavailable or reply lost. Check status; do not resend.')
+    print(canon.canonical(answer).decode())
+    return int(answer.get('ok') is False or answer.get('state') in ('error', 'target_changed', 'expired', 'refused'))
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))

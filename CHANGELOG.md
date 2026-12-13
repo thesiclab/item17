@@ -6,6 +6,8 @@ change only with a migration note.
 
 ## Unreleased
 
+- Add the optional [upgrade adapter](docs/upgrade.md): one Touch for a checked batch, with per-host keys and run records.
+- Add the optional [remote door](docs/remote-door.md) for approved systemd, Docker, Compose and Kubernetes changes.
 - The YubiKey connector ([docs/approve.md](docs/approve.md#the-yubikey-connector),
   [#164](https://github.com/thesiclab/item17/issues/164)): the desk key can stay plugged into the operator's own
   computer; a tap-only connector there (`connector/trailcam_connector.py`) signs through the approval page, and the
