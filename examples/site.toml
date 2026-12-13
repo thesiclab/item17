@@ -61,6 +61,9 @@ state_binds = {}                 # class -> state folders outside /var/lib it bi
 bin = "/usr/local/lib/i17-claude/current/claude"
 betas = []                       # anthropic-beta values the pinned Claude Code may send (`betas = ["@claude-code"]`)
 
+# [codex]                        # only for agent jobs with a site-provided openai gateway route
+# bin = "/usr/local/lib/i17-codex/current/codex"
+
 [alert]
 sender = "journal"               # or "telegram" (its own bot, not behind the gateway)
 telegram = {}                    # with telegram: { chat_id = "-1001234567890", topic = 0, credential = "alert-bot" }

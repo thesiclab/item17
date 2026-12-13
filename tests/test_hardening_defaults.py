@@ -117,9 +117,15 @@ class OptOuts(unittest.TestCase):
         for d in (os.path.join(REPO, "examples", "classes"), os.path.join(REPO, "tests", "fixtures", "manifests")):
             for n in sorted(os.listdir(d)):
                 p = os.path.join(d, n, "job.toml")
-                if os.path.exists(p) and "[routes.anthropic]" in open(p).read():
+                if not os.path.exists(p):
+                    continue
+                with open(p) as f:
+                    text = f.read()
+                if "[routes.anthropic]" in text:
                     with self.subTest(p=p):
-                        self.assertIn("MemoryDenyWriteExecute", parse(tomllib.loads(open(p).read())).hardening_opt_out)
+                        # The public example uses the example prefix; this test runs at the testbox site.
+                        data = tomllib.loads(text.replace("/usr/local/lib/i17-fw/", config.site().fw_lib + "/"))
+                        self.assertIn("MemoryDenyWriteExecute", parse(data).hardening_opt_out)
 
     def test_check_reports_opt_outs(self):
         with TmpDir() as dd:

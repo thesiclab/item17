@@ -77,6 +77,48 @@ requests_per_minute = 30
 max_connections = 4
 """
 
+AGENT_SKELETON = """# Agent job. Install the brief at the path below, then run `newjob {cls}` again.
+schema = 1
+class = "{cls}"
+uid = {uid}
+description = ""
+command = ["{py}", "-I", "{fw}/tools/agent_job.py"]
+
+[helpers]
+test = ["{py}", "-I", "{fw}/tools/agent_job.py", "--test"]
+
+[schedule]
+on_calendar = ["Mon *-*-* 08:00:00"]
+
+[agent]
+engine = "claude"
+brief = "/usr/local/lib/{prefix}-briefs/{cls}.md"
+time_limit_sec = 1800
+notify = false
+
+[sandbox]
+runtime_max_sec = 2400
+
+[sandbox.hardening_opt_out]
+MemoryDenyWriteExecute = "Claude Code needs writable and executable memory for its JavaScript JIT at startup"
+
+[io]
+publishes = true
+
+[routes.anthropic]
+betas = ["@claude-code"]
+
+# [routes.telegram]
+# chat_id = "-1001234567890"
+# topic = 101
+# verbs = ["sendMessage"]
+# max_bytes = 4000
+# content = "text"
+
+[credentials]
+raw = ["claude-token"]
+"""
+
 
 # ---------------------------------------------------------------- system views (injectable root)
 
@@ -1004,10 +1046,13 @@ def main(argv=None) -> int:
     ap.add_argument("--out", default=os.path.join(REPO, "build"))
     ap.add_argument("--root", default="/", help="installed-system root (tests)")
     ap.add_argument("--skeleton", action="store_true")
+    ap.add_argument("--kind", choices=("plain", "agent"), help="skeleton kind (default: plain)")
     ap.add_argument("--check", action="store_true")
     ap.add_argument("--manifests", default=paths.MANIFEST_DIR, help="for --check: installed manifests")
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
+    if a.kind is not None and not a.skeleton:
+        ap.error("--kind requires --skeleton")
     sysv = System(a.root)
     if a.check:
         res = check(a.manifests if a.root == "/" else sysv.p(a.manifests), sysv)
@@ -1032,8 +1077,10 @@ def main(argv=None) -> int:
             return 2
         os.makedirs(mdir, exist_ok=True)
         uid = next_free_uid(sysv, load_dir(a.jobs_dir) if os.path.isdir(a.jobs_dir) else {})
+        site = config.site()
+        skeleton = AGENT_SKELETON if a.kind == "agent" else SKELETON
         with open(mpath, "x") as f:
-            f.write(SKELETON.format(cls=a.cls, uid=uid))
+            f.write(skeleton.format(cls=a.cls, uid=uid, py=site.python, fw=site.fw_lib, prefix=site.prefix))
         print(f"wrote {mpath} (uid {uid}); fill it in and run `newjob {a.cls}` again")
         return 2
     try:

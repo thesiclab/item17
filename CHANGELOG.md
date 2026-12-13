@@ -6,6 +6,7 @@ change only with a migration note.
 
 ## Unreleased
 
+- Schedule headless Claude or Codex jobs from a Markdown brief, with published reports and optional Telegram summaries.
 - Native Trailcam installs stage [Sas Mode](docs/sas-mode.md): one dedicated touch grants an hour of foreground
   root commands in the operator's session. Commands are logged before running; Lock up and `/sas off` end the lease.
 - Native Trailcam installs show **Credentials locked** when there is no valid Sas lease and show the remaining

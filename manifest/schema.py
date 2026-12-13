@@ -49,6 +49,7 @@ def _site_values(s: "config.Site | None" = None) -> dict:
         "CLAUDE_BIN": s.v("claude", "bin"),
         "CLAUDE_SETTINGS": f"{fw}/install/claude/job-settings.json",
         "CLAUDE_SETTINGS_EDIT": f"{fw}/install/claude/job-settings-edit.json",
+        "CLAUDE_SETTINGS_AGENT": f"{fw}/install/claude/job-settings-agent.json",
         "PRIVATE_DIR": os.environ.get(f"{s.env_prefix}_PRIVATE_DIR", f"{s.etc}/private"),
         "EDIT_TOOL_CLASSES": tuple(s.v("classes", "edit_tool")),
         # a class whose own queue keeps another name: class -> queue name ([classes] queue_names)
@@ -322,6 +323,7 @@ class Manifest:
     after_run: str = ""
     # [sandbox.hardening_opt_out] name -> reason; names from HARDENING_OPT_OUTS (generate.EXTRA_HARDENING)
     hardening_opt_out: dict = field(default_factory=dict)
+    agent: dict | None = None   # [agent]: headless model runner for a one-shot job
     source: str = ""
     raw: dict = field(default_factory=dict, repr=False)
 
@@ -382,6 +384,8 @@ class Manifest:
     @property
     def claude_settings(self) -> str:
         """The job settings file this class's claude -p loads."""
+        if self.agent and self.agent["engine"] == "claude":
+            return _v('CLAUDE_SETTINGS_AGENT')
         if self.routes.get("anthropic", {}).get("edit_tool"):
             return _v('CLAUDE_SETTINGS_EDIT')
         return _v('CLAUDE_SETTINGS')
@@ -612,7 +616,7 @@ def _span_seconds(span: str) -> float:
 
 TOP_KEYS = {"schema", "class", "uid", "description", "command", "helpers", "enabled", "schedule", "token",
             "sandbox", "io", "routes", "adapters", "quota", "credentials", "environment", "stop_post", "service",
-            "after_run"}
+            "after_run", "agent"}
 SANDBOX_KEYS = {"private_network", "ip_address_allow", "bind_read_only", "bind_read_write", "runtime_max_sec",
                 "read_everything", "idle_priority", "forward", "hardening_opt_out"}
 # The default hardening a manifest may drop, each only with a reason ([sandbox.hardening_opt_out]); the generator's
@@ -767,6 +771,44 @@ def _check_framework_code(argv, where: str) -> None:
     elif not _under_code_prefix(argv[0]):
         raise ManifestError(f"{where}: a read_everything class runs {_v('PY')} or framework code under {prefix} only, "
                             f"not {argv[0]}")
+
+
+def _agent(d, w: str, *, command, binds_ro, rms, routes, publishes) -> dict:
+    where = f"{w}.agent"
+    if not isinstance(d, dict):
+        raise ManifestError(f"{where}: expected a table")
+    _check_keys(d, {"engine", "brief", "time_limit_sec", "model", "notify"}, where)
+    engine = _req(d, "engine", str, where)
+    if engine not in ("claude", "codex"):
+        raise ManifestError(f'{where}.engine: use "claude" or "codex"')
+    brief = _req(d, "brief", str, where)
+    if not ABS_PATH_RE.fullmatch(brief) or brief.startswith("//") or os.path.normpath(brief) != brief:
+        raise ManifestError(f"{where}.brief: use an absolute, normalized file path")
+    bound = any(brief == b.rstrip("/") or brief.startswith(b.rstrip("/") + "/") for b in binds_ro)
+    under_home = brief == _v('AGENT_HOME') or brief.startswith(_v('AGENT_HOME') + "/")
+    if not bound and (under_home or not (brief.startswith("/usr/local/") or _under_code_prefix(brief))):
+        raise ManifestError(f"{where}.brief: put the file under the framework tree, /usr/local, or a "
+                            "sandbox.bind_read_only path (operator home requires a read-only bind)")
+    limit = _req(d, "time_limit_sec", int, where)
+    if limit < 60 or limit + 120 > rms:
+        raise ManifestError(f"{where}.time_limit_sec: at least 60 and at least 120 below sandbox.runtime_max_sec")
+    model = _opt(d, "model", str, "", where)
+    if model and not re.fullmatch(r"[A-Za-z0-9._:-]{1,64}", model):
+        raise ManifestError(f"{where}.model: use 1–64 letters, digits, or . _ : - (or leave empty)")
+    notify = _opt(d, "notify", bool, False, where)
+    route = "anthropic" if engine == "claude" else "openai"
+    if route not in routes:
+        raise ManifestError(f"{where}.engine: {engine} needs [routes.{route}]")
+    if engine == "codex" and "anthropic" in routes:
+        raise ManifestError(f"{where}.engine: remove [routes.anthropic] for a codex agent")
+    if notify and "telegram" not in routes:
+        raise ManifestError(f"{where}.notify: add [routes.telegram] or set notify = false")
+    if not publishes:
+        raise ManifestError(f"{where}: set io.publishes = true for the report")
+    runner = [_v('PY'), "-I", _v('READ_EVERYTHING_CODE_PREFIX') + "tools/agent_job.py"]
+    if command != runner:
+        raise ManifestError(f"{w}.command: an agent job must use exactly {runner}")
+    return {"engine": engine, "brief": brief, "time_limit_sec": limit, "model": model, "notify": notify}
 
 
 # helper names that would collide with a unit the framework makes itself: <prefix>-job-<class>-shell.service is the
@@ -938,6 +980,17 @@ def parse(data: dict, source: str = "") -> Manifest:
         if name not in registry.routes():
             raise ManifestError(f"{w}.routes: unknown route {name!r} (known: {', '.join(registry.routes())})")
         routes[name] = _route(name, d, f"{w}.routes.{name}")
+    agent = None
+    if "agent" in data:
+        for key in ("service", "stop_post", "after_run"):
+            if key in data:
+                raise ManifestError(f"{w}.{key}: remove it for an [agent] one-shot job")
+        if "queue_trigger" in data.get("schedule", {}):
+            raise ManifestError(f"{w}.schedule.queue_trigger: remove it for an [agent] one-shot job")
+        if not private_network or forward:
+            raise ManifestError(f"{w}.sandbox: [agent] needs private_network = true and no forwarders (gateway only)")
+        agent = _agent(data["agent"], w, command=command, binds_ro=binds_ro, rms=rms, routes=routes,
+                       publishes=publishes)
     adapters = _strlist(data, "adapters", w)
     for a in adapters:
         if a in registry.route_adapters():
@@ -1008,6 +1061,8 @@ def parse(data: dict, source: str = "") -> Manifest:
         if v is not None:
             ext[e.name] = v
     exclusive = [e.name for e in exts if e.name in ext and getattr(e, "class_kind", False)]
+    if agent and (exclusive or any(getattr(e, "own_unit", False) for e in exts if e.name in ext)):
+        raise ManifestError(f"{w}.agent: use the standard one-shot unit, not a site class kind")
     if (forward or (service and service["ingress"])) and not private_network:
         raise ManifestError(f"{w}: forwarders and ingress are for PrivateNetwork classes")
     if service is not None:
@@ -1029,6 +1084,10 @@ def parse(data: dict, source: str = "") -> Manifest:
         if k in (f"{ep}_HEARTBEAT", f"{ep}_GW", f"{ep}_GATE_SOCKET", f"{ep}_INGRESS_DIR") or k.startswith(f"{ep}_FORWARD_") or k in ("HOME", "PATH", "LD_PRELOAD", "LD_LIBRARY_PATH", "PYTHONPATH", "CLAUDE_CONFIG_DIR",
                  "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "NODE_OPTIONS") or k.startswith("XDG_"):
             raise ManifestError(f"{w}.environment: {k} is set by the generator or forbidden")
+        if agent and (k.startswith(f"{ep}_AGENT_") or k in {
+            f"{ep}_{suffix}" for suffix in ("CLASS", "PUB_DIR", "CLAUDE_BIN", "CLAUDE_SETTINGS", "CODEX_BIN")
+        } or k == "STATE_DIRECTORY"):
+            raise ManifestError(f"{w}.environment: {k} is set by the agent job unit")
 
     for rname in test_without:
         if rname not in routes:
@@ -1068,6 +1127,7 @@ def parse(data: dict, source: str = "") -> Manifest:
         environment=dict(env), stop_post=list(stop_post), service=service, forward=forward, source=source, raw=data,
         ext=ext, path_changed=path_changed, test_without=list(test_without),
         queue_trigger=queue_trigger, after_run=after_run, hardening_opt_out=hardening_opt_out,
+        agent=agent,
     )
     if not own_unit(m):
         _check_entry_points(m, w)

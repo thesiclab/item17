@@ -166,6 +166,8 @@ Measured on Ubuntu 24.04, kernel 6.8, systemd 255 built without `BPF_FRAMEWORK`.
 - **Routes beyond `telegram`, `anthropic`, `fetch` and `mcp` come from a site package.** The release ships one sample
   adapter (Zabbix) and the optional AWS EBS adapter, and no other route. A route you write is only as narrow as its
   verbs.
+- **An agent job's brief is not a security boundary.** Its engine runs with the class user's file access and can use
+  the routes granted to that class. See [agent jobs](agent-jobs.md).
 
 ## 9. Where it runs
 

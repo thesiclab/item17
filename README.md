@@ -84,6 +84,8 @@ are clean-up and undo gaps, mostly on the existing-setup (migrate) path.
   [docs/existing-setup.md](docs/existing-setup.md).
 - **Empty Trailcam pipe**: [docs/trailcam-native.md](docs/trailcam-native.md). Install only the native pipe and status
   reader with `tools/item17-native`, then optionally enroll a Telegram notifier for one chat and topic.
+- **Scheduled agent jobs**: [docs/agent-jobs.md](docs/agent-jobs.md). Give Claude or Codex a brief and a timer;
+  the job publishes a report and can notify a Telegram topic.
 
 Every root subcommand writes a script, prints its plan, asks `Go ahead? [y/N]`, writes its undo first and verifies
 after. `--simulate --root DIR` runs the same script against a temp root.
@@ -134,7 +136,7 @@ or connect to an authorization service. An indicator is not proof that a particu
 | `common/approve_enroll.py`, `tools/approve-master-set` | enrolment of approval keys and the 24-word recovery phrase |
 | `common/tiers.py`, `common/tiers_decide.py`, `templates/approve/`, `tools/tiers-seed` | the tier list (Free, Window, Touch per action), the pure decision for one call, and the laptop policy the list is seeded from |
 | `common/approve_canon.py`, `common/approve_verify.py`, `common/approve_desk.py`, `docs/approve.md` | the approval core: canonical records and the verifier of a touch (WebAuthn assertion, recovery phrase, one touch for a batch) the root executor runs before it acts |
-| `examples/` | a commented `site.toml` and five example classes |
+| `examples/` | a commented `site.toml` and example classes |
 | `tests/` | component tests with fakes; no test reads the host it runs on |
 | `tools/scrub-check --allow tools/scrub-allow.txt .` | the privacy check this repository runs on itself (the command CI runs; the tool needs a tree or `--text FILE`) |
 

@@ -251,13 +251,15 @@ def site_files_b64(s: "config.Site") -> dict[str, str]:
 
     return {"SITE_GW_B64": b64(client_stamp.site_gw(s)),
             "JOB_SETTINGS_B64": b64(claude_settings.render(s)),
-            "JOB_SETTINGS_EDIT_B64": b64(claude_settings.render(s, edit=True))}
+            "JOB_SETTINGS_EDIT_B64": b64(claude_settings.render(s, edit=True)),
+            "JOB_SETTINGS_AGENT_B64": b64(claude_settings.render(s, agent=True))}
 
 
 # the shell lines that write them, after the stamp (install-core and upgrade)
 SITE_FILES_SH = r"""	printf '%s' "$SITE_GW_B64" | base64 -d >"$ROOT$FW_DIR.new/client/item17_client/site_gw.py"
 	printf '%s' "$JOB_SETTINGS_B64" | base64 -d >"$ROOT$FW_DIR.new/install/claude/job-settings.json"
 	printf '%s' "$JOB_SETTINGS_EDIT_B64" | base64 -d >"$ROOT$FW_DIR.new/install/claude/job-settings-edit.json"
+	printf '%s' "$JOB_SETTINGS_AGENT_B64" | base64 -d >"$ROOT$FW_DIR.new/install/claude/job-settings-agent.json"
 """
 
 
