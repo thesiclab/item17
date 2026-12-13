@@ -1,0 +1,186 @@
+#!/usr/bin/python3 -I
+# SPDX-License-Identifier: Apache-2.0
+"""approve-cert: renew the approval page's TLS certificate (docs/approve.md; run by <prefix>-approve-cert.service, root).
+
+1. rp_id from the site config ([approve] rp_id); the tool from [approve] cert_tool (default /usr/bin/tailscale: the
+   page lives on a tailnet name and `tailscale cert` issues its certificate). Empty cert_tool: install the pair by hand.
+2. `<cert_tool> cert --cert-file <tls>/cert.pem.new --key-file <tls>/key.pem.new <rp_id>`.
+3. Check the new pair: both regular files of root, the certificate parses, names rp_id in its subjectAltName, is valid
+   now, and the key belongs to it (an ssl server context loads the pair).
+4. Move both into place (root 0600; key first, then the certificate), fsync the folder.
+5. `systemctl try-restart <prefix>-approve-web.service` (a stopped service stays stopped).
+6. An alert (kind check, counts cert_days_left) when fewer than 14 days remain on the certificate in place.
+
+Any failure exits 1 and leaves the certificate in place unchanged; the days-left alert is still sent. Nothing is
+retried.
+"""
+
+import os
+import re
+import ssl
+import stat
+import subprocess
+import sys
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from common import config, paths  # noqa: E402
+
+SYSTEMCTL = "/usr/bin/systemctl"
+WARN_DAYS = 14
+PEM_MAX = 65536
+RP_ID_RE = re.compile(r"[a-z0-9]([a-z0-9-]{0,62}\.)+[a-z0-9-]{1,63}")
+ENV = {"PATH": "/usr/bin:/bin", "LANG": "C"}
+
+
+class Failed(Exception):
+    pass
+
+
+def say(msg: str) -> None:
+    print(f"approve-cert: {msg}", flush=True)
+
+
+def read_rp_id() -> str:
+    rp = config.site().v("approve", "rp_id")
+    if not isinstance(rp, str) or not RP_ID_RE.fullmatch(rp):
+        raise Failed("[approve] rp_id is missing or not a host name")
+    return rp
+
+
+def _own_file(path: str, owner: int) -> None:
+    st = os.lstat(path)
+    if not stat.S_ISREG(st.st_mode) or st.st_uid != owner or st.st_nlink != 1:
+        raise Failed(f"{os.path.basename(path)} is not a regular file of the expected owner")
+
+
+def cert_info(cert: str, owner: int) -> tuple[list[str], float]:
+    """(DNS names, notAfter) of a PEM certificate file."""
+    _own_file(cert, owner)
+    if os.path.getsize(cert) > PEM_MAX:
+        raise Failed("certificate file too big")
+    try:
+        d = ssl._ssl._test_decode_cert(cert)   # noqa: SLF001 - the stdlib's own PEM decoder, no third party
+        names = [v for k, v in d.get("subjectAltName", ()) if k == "DNS"]
+        not_after = ssl.cert_time_to_seconds(d["notAfter"])
+        not_before = ssl.cert_time_to_seconds(d["notBefore"])
+    except (ssl.SSLError, KeyError, ValueError, TypeError, OSError) as e:
+        raise Failed(f"certificate does not parse ({type(e).__name__})") from None
+    return names, not_after if not_before <= time.time() + 300 else -1.0
+
+
+def days_left(not_after: float, now: float) -> int:
+    return max(0, int((not_after - now) // 86400))
+
+
+def check_pair(cert: str, key: str, rp_id: str, owner: int, now: float) -> int:
+    names, not_after = cert_info(cert, owner)
+    _own_file(key, owner)
+    if rp_id not in names:
+        raise Failed("certificate does not name rp_id")
+    if not_after <= now:
+        raise Failed("certificate is not valid now")
+    try:
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(cert, key)
+    except (ssl.SSLError, OSError) as e:
+        raise Failed(f"key does not belong to the certificate ({type(e).__name__})") from None
+    return days_left(not_after, now)
+
+
+def _unlink(path: str) -> None:
+    try:
+        os.unlink(path)
+    except FileNotFoundError:
+        pass
+
+
+def renew(rp_id: str, tls_dir: str, tailscale: str, owner: int, now: float) -> int:
+    cert, key = os.path.join(tls_dir, "cert.pem"), os.path.join(tls_dir, "key.pem")
+    ncert, nkey = cert + ".new", key + ".new"
+    _unlink(ncert)
+    _unlink(nkey)
+    try:
+        r = subprocess.run([tailscale, "cert", "--cert-file", ncert, "--key-file", nkey, rp_id],
+                           stdin=subprocess.DEVNULL, capture_output=True, env=ENV, timeout=240, check=False)
+    except (OSError, subprocess.SubprocessError) as e:
+        raise Failed(f"tailscale cert did not run ({type(e).__name__})") from None
+    if r.returncode != 0:
+        raise Failed(f"tailscale cert exited {r.returncode}")
+    try:
+        for p in (ncert, nkey):
+            os.chmod(p, 0o600, follow_symlinks=False)
+        n = check_pair(ncert, nkey, rp_id, owner, now)
+        os.rename(nkey, key)
+        os.rename(ncert, cert)
+        fd = os.open(tls_dir, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    except OSError as e:
+        raise Failed(f"installing the new pair: {e.strerror}") from None
+    finally:
+        _unlink(ncert)
+        _unlink(nkey)
+    return n
+
+
+def try_restart(systemctl: str, unit: str) -> None:
+    try:
+        r = subprocess.run([systemctl, "try-restart", unit], stdin=subprocess.DEVNULL, capture_output=True,
+                           env=ENV, timeout=60, check=False)
+    except (OSError, subprocess.SubprocessError) as e:
+        raise Failed(f"systemctl did not run ({type(e).__name__})") from None
+    if r.returncode != 0:
+        raise Failed(f"systemctl try-restart {unit} exited {r.returncode}")
+
+
+def _send_alert(counts: dict) -> None:
+    from alert.sender import send_alert
+    send_alert({"kind": "check", "unit": f"{paths.PREFIX}-approve-cert.service", "counts": counts})
+
+
+def run(rp_id: str | None = None, tls_dir: str | None = None, tailscale: str | None = None,
+        systemctl: str = SYSTEMCTL, alert=_send_alert, owner: int = 0, now: float | None = None,
+        web_unit: str | None = None) -> int:
+    now = time.time() if now is None else now
+    tls_dir = tls_dir or paths.APPROVE_ETC + "/tls"
+    code = 0
+    try:
+        rp_id = rp_id or read_rp_id()
+        tailscale = tailscale or config.site().v("approve", "cert_tool")
+        if not tailscale:
+            raise Failed("[approve] cert_tool is empty: install the pair by hand")
+        n = renew(rp_id, tls_dir, tailscale, owner, now)
+        say(f"certificate for {rp_id} installed, {n} days left")
+        try_restart(systemctl, web_unit or f"{paths.PREFIX}-approve-web.service")
+    except Failed as e:
+        say(f"failed: {e}; the certificate in place is unchanged")
+        code = 1
+    # the certificate in place, whatever happened above
+    try:
+        _names, not_after = cert_info(os.path.join(tls_dir, "cert.pem"), owner)
+        left = days_left(not_after, now)
+    except (Failed, OSError):
+        left = 0
+    if left < WARN_DAYS:
+        say(f"{left} days left on the certificate in place")
+        try:
+            alert({"cert_days_left": left})
+        except Exception as e:  # noqa: BLE001 - a failed alert is reported, never retried
+            say(f"alert not sent ({type(e).__name__})")
+            code = 1
+    return code
+
+
+def main() -> int:
+    if os.geteuid() != 0:
+        say("refused: runs as root only (<prefix>-approve-cert.service)")
+        return 1
+    return run()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -111,7 +111,7 @@ each caller (SO_PEERCRED). The caller's user decides what it may ask:
 | a door user (`[approve] door_users`) | `{"v":1,"op":...}` (`common/door.py`) | `park`, `status`, `use`, `cancel` (its own requests only) |
 | the operator (`[operator] user`) and root | `{"v":1,"op":...,"body":{...}}` | `reviews`, `pending`, `state`, `status`, `approvers`, `tiers`, `window/begin`, `tier/begin`, `lock_up`, `cancel`, `cancel/all` |
 | root and `[approve] signer_users` | the same | also `begin`, `finish`, `finish_batch`, `desk_queue` |
-| the approval page's service (`[approve] web_user`) | the same | `reviews`, `pending`, `state`, `status`, `approvers`, `tiers`, `window/begin`, `tier/begin`, `lock_up`, `cancel`, `cancel/all`, `begin`, `finish`, `finish_batch`, `deny`; never a desk proof |
+| the approval page's service (`[approve] web_user`) | the same | `reviews`, `pending`, `state`, `status`, `approvers`, `tiers`, `window/begin`, `tier/begin`, `tier/status`, `lock_up`, `cancel`, `cancel/all`, `begin`, `finish`, `finish_batch`, `deny`, `key/add/start`, `key/add/attest`, `key/remove/begin`; never a desk proof |
 
 A door parks a call with its rows and the SHA-256 of its exact arguments; the service decides the tier itself
 (`common/tiers_decide.py`) and answers `run`, or `park` with a request id. After a touch the executor writes a grant
@@ -194,6 +194,38 @@ systemctl enable --now PREFIX-approve-touch.service
 Generate the pair only once. The unit receives the private key via systemd credentials; the root approval service
 reads `desk.pub`. Before native uninstall, disable and stop both approval services so their state can be saved.
 Unplug and replug the key after setup or removal so the new device permissions apply.
+
+## The approval page
+
+A phone passkey or security key approves on the approval page: `adapt/approve_web.py`, its own user
+(`[approve] web_user`), HTTPS on the site's private address (`[approve] listen`, port 443, with `rp_id` as its host
+name), installable as an app (manifest, service worker, icons). It relays each `/api/*` call as one line to the approval
+socket's `web` role and verifies nothing itself: the service and the root executor check every assertion, and the page
+script checks that what it shows hashes to the signed record before it offers the button. Every POST needs the page's
+own Origin and `application/json`; the Host must be `rp_id` exactly (else 421). The page adds the approvers list to a
+begun record from the root-owned approvers file, never from the service's answer.
+
+- **Home page** (`/`): what waits (Approve, Deny, cancel), the window, Lock up, the tier list (loosen with a touch,
+  tighten free), the keys (add a passkey, remove one; another key approves), phone alerts.
+- **A request** (`/r/<id>`): the signed record, then the fingerprint. A `#deny` link opens it as a Deny, without the
+  approve controls. If the service does not answer after a signature, the page says nothing was approved or denied
+  yet and asks for a reload; it never stays on "Verifying".
+- **Batch** (`/b#<ids>`): one fingerprint for several waiting items (the batch challenge), as the desk does.
+- **Cancel** from the page only from an operator device: an address listed in `[approve] operator_devices` (name ->
+  private IPv4: RFC 1918 or 100.64.0.0/10), never the page's own `listen` address, which every local process shares.
+  A malformed list refuses every page cancel. The operator's terminal cancels through the socket instead.
+- **The certificate**: `tools/approve-cert` (`<prefix>-approve-cert.timer`, weekly) runs `[approve] cert_tool cert`
+  (default `/usr/bin/tailscale`: a tailnet name gets its certificate from `tailscale cert`) for `rp_id`, checks the new
+  pair (names `rp_id`, valid now, the key matches), moves it into `/etc/<prefix>/approve/tls/` and restarts the page.
+  It alerts when fewer than 14 days remain. With `cert_tool = ""` install `cert.pem` and `key.pem` there by hand.
+
+Setup, as root, after the approval service runs (substitute `PREFIX`; the templates render once `[approve] listen` is
+set): install `sysusers-PREFIX-approve-web.conf` to `/etc/sysusers.d/` and run `systemd-sysusers`; set
+`[approve] web_user = "PREFIX-approve-web"`, `listen`, `operator_devices` and restart the approval service; install the
+web and cert units, run `tools/approve-cert` once, then `systemctl enable --now PREFIX-approve-web.socket
+PREFIX-approve-cert.timer`. Enrol the first phone key with `tools/approve-enroll LABEL`: it opens a one-time link
+`https://<rp_id>/e/<token>`, the phone creates the passkey there, and you type the 8-hex fingerprint the page shows.
+On Android, open the page in Chrome and choose Install app.
 
 ## The session hook
 

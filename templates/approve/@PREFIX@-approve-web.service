@@ -1,0 +1,51 @@
+# SPDX-License-Identifier: Apache-2.0
+# @PREFIX@-approve-web: the approval page (adapt/approve_web.py). Its own user, the approval socket's web role; no
+# network of its own beyond the socket systemd passes it. The TLS pair comes by credential (tools/approve-cert).
+[Unit]
+Description=@PREFIX_TITLE@ approval page (HTTPS)
+Requires=@PREFIX@-approve-web.socket
+After=@PREFIX@-approve-web.socket @PREFIX@-approve.service
+
+[Service]
+Type=simple
+User=@PREFIX@-approve-web
+Group=@PREFIX@-approve-web
+ExecStart=@PY@ -I @FW_LIB@/adapt/approve_web.py
+Restart=always
+RestartSec=5
+PrivateNetwork=yes
+IPAddressDeny=any
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ReadWritePaths=-/run/@PREFIX@-approve-enroll
+LoadCredential=tls_cert:@ETC@/approve/tls/cert.pem
+LoadCredential=tls_key:@ETC@/approve/tls/key.pem
+SystemCallFilter=@system-service
+SystemCallArchitectures=native
+UMask=0077
+LimitCORE=0
+ProtectProc=invisible
+ProcSubset=pid
+DevicePolicy=closed
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RemoveIPC=yes
+Environment=PYTHONDONTWRITEBYTECODE=1 PYTHONNOUSERSITE=1
+
+[Install]
+WantedBy=multi-user.target
