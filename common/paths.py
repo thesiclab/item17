@@ -48,6 +48,7 @@ def table(s: "config.Site | None" = None) -> dict:
         "AGW_CONFIG": f"{s.etc}/agentgateway/config.yaml",     # the generated agentgateway config
         "APPROVE_STATE": f"/var/lib/{p}-approve",              # exec/ (0700) and gate/ (0755, read by the doors)
         "APPROVE_SOCKET": f"/run/{p}-approve/approve.sock",    # the approval service's one Unix socket
+        "APPROVE_INDICATOR": f"/srv/pub/{p}-approve/indicator.json",  # the touch circle's state (desk touch service)
         "SAS_APPROVAL_SOCKET": f"/run/{p}-sas-approval/approval.sock",
         "SAS_STATUS": f"/srv/pub/{p}-mode/status.json",       # the root-published Sas lease
         "SAS_BOOT_ID": f"/run/{p}-mode/boot-id",              # for readers with ProcSubset=pid

@@ -36,7 +36,10 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from common import paths  # noqa: E402
 from common.log import Log  # noqa: E402
 
-KINDS = ("job-failed", "probe-failed", "check", "gateway")
+KINDS = ("job-failed", "probe-failed", "check", "gateway", "approve-away")
+ROOT_KINDS = ("approve-away",)     # only the root approval service may send these
+REQUEST_RE = re.compile(r"^q[0-9]{14}-[0-9a-f]{8}$")
+EPOCH_MIN, EPOCH_MAX = 1_600_000_000, 4_000_000_000
 HOPS = ("mint", "bridge", "gate", "agentgateway", "upstream", "telegram", "nft", "unknown")
 UNIT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9:_.\\@-]{0,200}\.(service|timer)$")
 COUNT_RE = re.compile(r"^[a-z][a-z0-9_]{0,30}$")
@@ -56,6 +59,16 @@ def sanitize(msg) -> dict:
     if kind not in KINDS:
         raise Rejected("bad kind")
     out: dict = {"kind": kind}
+    if kind == "approve-away":
+        # the approval service's away reminder: a request id, when it started waiting, how many more wait; no text
+        if set(msg) != {"kind", "request", "since", "more"}:
+            raise Rejected("bad approve-away")
+        rid, since, more = msg["request"], msg["since"], msg["more"]
+        if not (rid is None or (isinstance(rid, str) and REQUEST_RE.fullmatch(rid))) or \
+                not isinstance(since, int) or isinstance(since, bool) or not EPOCH_MIN <= since <= EPOCH_MAX or \
+                not isinstance(more, int) or isinstance(more, bool) or not 0 <= more <= 1000:
+            raise Rejected("bad approve-away")
+        return {"kind": kind, "request": rid, "since": since, "more": more}
     unit = msg.get("unit")
     if unit is not None:
         if not isinstance(unit, str) or not UNIT_RE.fullmatch(unit):
@@ -97,11 +110,24 @@ def _host_label() -> str:
     return config.site().v("operator", "host_label")
 
 
-def render(alert: dict, host: str | None = None, peer_uid: int | None = None) -> str:
+def _page() -> str:
+    from common import config
+    return config.site().v("approve", "rp_id")
+
+
+def render(alert: dict, host: str | None = None, peer_uid: int | None = None, page: str | None = None) -> str:
     """Fixed template; every piece is already sanitized. The sender's kernel uid (SO_PEERCRED) is always
     shown, because the socket is 0666 and any local process can submit (review): a job forging an
-    alert about another unit is visible as such."""
+    alert about another unit is visible as such. page: the approval page's host name ([approve] rp_id)."""
     host = _host_label() if host is None else host
+    if alert["kind"] == "approve-away":
+        page = _page() if page is None else page
+        line = f"[{host}] approval: a touch has waited since {time.strftime('%H:%M', time.localtime(alert['since']))}"
+        if alert["more"]:
+            line += f" (+{alert['more']} more)"
+        if page:
+            line += f". Open: https://{page}/" + (f"r/{alert['request']}" if alert["request"] else "")
+        return line
     parts = [f"[{host}] {alert['kind']}"]
     if "unit" in alert:
         parts.append(alert["unit"])
@@ -225,6 +251,9 @@ class AlertService:
             reason = str(e) if isinstance(e, Rejected) else "bad json"
             self.log.event("reject", peer_uid=peer_uid, reason=reason)
             return {"ok": False, "error": reason}
+        if alert["kind"] in ROOT_KINDS and peer_uid != 0:
+            self.log.event("reject", peer_uid=peer_uid, reason=f"{alert['kind']} only from root")
+            return {"ok": False, "error": f"{alert['kind']} only from root"}
         key = alert.get("unit") or alert["kind"]
         fp = json.dumps(alert, sort_keys=True)
         if not self.limiter.allow(key, fp, peer_uid):

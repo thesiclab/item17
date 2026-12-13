@@ -46,6 +46,7 @@ if __name__ == "__main__":  # the installed entry point runs with python3 -I
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from adapt import approve_exec as ax  # noqa: E402
+from alert import sender as alert_sender  # noqa: E402
 from adapt.approve_gate_exec import parse_gate_state, read_gate_file  # noqa: E402
 from common import approve_canon as canon  # noqa: E402
 from common import approve_verify as av  # noqa: E402
@@ -74,7 +75,10 @@ SAS_FULL_AT = (1, 5, 20)
 
 OPERATOR_OPS = ("reviews", "pending", "state", "status", "approvers", "tiers", "window/begin", "tier/begin",
                 "sas/begin", "sas/off", "sas/status", "lock_up", "cancel", "cancel/all")
-SIGNER_OPS = ("begin", "finish", "finish_batch")
+SIGNER_OPS = ("begin", "finish", "finish_batch", "desk_queue")
+TEXT_MAX = 120                     # one circle entry's text
+WAITING_MAX = 50                   # request ids in the circle's file
+WINDOW_ENTRY = "window"            # the folded entry of the closed window's waiting items in desk_queue
 # the approval page's service ([approve] web_user): what a phone or browser may ask; the page service itself admits a
 # cancel only from a listed operator device. It never carries a desk proof or the recovery phrase.
 WEB_OPS = ("reviews", "pending", "state", "status", "approvers", "tiers", "window/begin", "tier/begin", "lock_up",
@@ -160,10 +164,11 @@ class Bad(Exception):
 class Gate:
     def __init__(self, executor: ax.Executor, acfg: dict, *, state_path: str, door_uids=frozenset(),
                  operator_uid: int, signer_uids=frozenset(), web_uid: int | None = None, log: Log | None = None,
-                 clock=time.time, spawn=None):
-        """acfg: rp_id, window_s, request_life_s, max_pending (the site's [approve]). spawn(fn, *args) runs a
-        delivery off the socket thread (a thread by default; tests run it inline). web_uid: the approval page's
-        service user, or None when the site has no page."""
+                 clock=time.time, spawn=None, notify=None):
+        """acfg: rp_id, window_s, request_life_s, max_pending, optional away_reminder_s (the site's [approve]).
+        spawn(fn, *args) runs a delivery off the socket thread (a thread by default; tests run it inline). web_uid:
+        the approval page's service user, or None when the site has no page. notify(alert) sends one alert line
+        (alert.sender.send_alert); None: no away reminder."""
         self.ex = executor
         self.acfg = dict(acfg, origin="https://" + acfg["rp_id"])
         self.state_path = state_path
@@ -179,6 +184,7 @@ class Gate:
         self.log = log or Log("approve")
         self.clock = clock
         self.spawn = spawn or (lambda fn, *a: threading.Thread(target=fn, args=a, daemon=True).start())
+        self.notify, self.nudged = notify, False
         self.lock = threading.RLock()
         self.data = self._load()
         p = executor.p
@@ -958,8 +964,84 @@ class Gate:
             self.ev("approve_error", err=type(e).__name__)
             return {"v": 1, "ok": False, "reason": "bad_shape"}
 
+    # -------------------------------------------------------------- the touch circle (docs/approve.md, Desk touch)
+
+    def _entry_text(self, r: dict, room: int = TEXT_MAX) -> str:
+        """From the request's recorded facts only (the door's first summary line, already redacted, and its row)."""
+        if r["kind"] == "touch":
+            return printable(f"{r['title']} ({r['subject'].get('action', '?')})", room)
+        return printable(r["title"], room)
+
+    def op_desk_queue(self, body: dict) -> dict:
+        """Every live request, oldest first, as the circle shows them. The closed window's waiting Window items fold
+        into ONE entry "Open the N-hour window[: <first>][ (+k more)]" whose request is the live window-open request
+        (or null: the touch service asks for one); with the window open they run by themselves and are left out.
+        batch: whether one touch may approve the entry with the other batchable ones."""
+        self._keys(body, set())
+        now = self.now()
+        window = self._window()
+        window_open = window is not None
+        try:
+            tiers = self._tiers()
+        except Bad:
+            tiers = None
+        entries, waiting_window, window_req = [], [], None
+        with self.lock:
+            for rid, r in self.requests.items():
+                if r["state"] not in LIVE or r["not_after"] <= now:
+                    continue
+                if r["kind"] == "window-open":
+                    if window_req is None or (r["sent_at"], rid) < (window_req[1]["sent_at"], window_req[0]):
+                        window_req = (rid, r)
+                    continue
+                if r["kind"] == "touch" and r["tier"] == "window":
+                    waiting_window.append((rid, r))
+                    continue
+                entries.append({"request": rid, "kind": r["kind"], "text": self._entry_text(r), "since": r["sent_at"],
+                                "batch": self.batchable(r, tiers, window_open)})
+        if not window_open and (waiting_window or window_req is not None):
+            waiting_window.sort(key=lambda x: (x[1]["sent_at"], x[0]))
+            text = f"Open the {self.acfg['window_s'] // 3600}-hour window"
+            if waiting_window:
+                suffix = f" (+{len(waiting_window) - 1} more)" if len(waiting_window) > 1 else ""
+                text += ": " + self._entry_text(waiting_window[0][1], max(20, TEXT_MAX - len(text) - 2 - len(suffix))) \
+                    + suffix
+            since = min([r["sent_at"] for _k, r in waiting_window] + ([window_req[1]["sent_at"]] if window_req else []))
+            entries.append({"request": window_req[0] if window_req else None, "kind": WINDOW_ENTRY,
+                            "text": printable(text, TEXT_MAX), "since": since, "batch": True})
+        entries.sort(key=lambda e: (e["since"], e["request"] or ""))
+        waiting = sorted([e["request"] for e in entries if e["request"]] + [k for k, _r in waiting_window])
+        return {"v": 1, "ok": True, "now": now, "entries": entries[:200], "waiting": waiting[:WAITING_MAX],
+                "window_open": window_open, "window_until": window["not_after"] if window_open else None}
+
+    def away_check(self) -> None:
+        """One alert when the oldest entry has waited `away_reminder_s` with no touch (the operator is probably away
+        from the desk): once per red spell, a link to the page, never the request's words. A failed send is tried
+        again at the next tick."""
+        after = self.acfg.get("away_reminder_s", 0)
+        if not after or self.notify is None:
+            return
+        try:
+            q = self.op_desk_queue({})
+        except Exception as e:  # noqa: BLE001 - the reminder must never stop the loop
+            self.ev("away_check_failed", err=type(e).__name__)
+            return
+        if not q["entries"]:
+            self.nudged = False
+            return
+        oldest = q["entries"][0]
+        if self.nudged or q["now"] - oldest["since"] < after:
+            return
+        try:
+            a = self.notify({"kind": "approve-away", "request": oldest["request"], "since": oldest["since"],
+                             "more": min(len(q["entries"]) - 1, 1000)})
+            self.nudged = a.get("ok") is True
+        except (OSError, ValueError):
+            self.nudged = False
+        self.ev("away_nudge" if self.nudged else "away_nudge_failed", request=oldest["request"] or "-")
+
     def tick(self) -> None:
-        """Expire waiting requests past their life; forget ended ones a week later."""
+        """Expire waiting requests past their life; forget ended ones a week later; the away reminder."""
         now = self.now()
         with self.lock:
             changed = False
@@ -971,6 +1053,7 @@ class Gate:
                 changed = True
             if changed:
                 self.save()
+        self.away_check()
 
 
 def _peer_uid(conn) -> int | None:
@@ -1073,11 +1156,13 @@ def main(argv=None) -> int:
     log = Log("approve")
     ex = ax.Executor(ax.Paths.site(), ax.site_config(), log=log,
                      alert=lambda counts: log.event("approve_alert", **{"counts": json.dumps(counts)}))
-    gate = Gate(ex, {k: s.v("approve", k) for k in ("rp_id", "window_s", "request_life_s", "max_pending")},
+    gate = Gate(ex, {k: s.v("approve", k) for k in ("rp_id", "window_s", "request_life_s", "max_pending",
+                                                     "away_reminder_s")},
                 state_path=paths.APPROVE_STATE + "/state.json",
                 door_uids={_uid(n) for n in s.v("approve", "door_users")}, operator_uid=_uid(s.operator),
                 signer_uids={_uid(n) for n in s.v("approve", "signer_users")},
-                web_uid=_uid(s.v("approve", "web_user")) if s.v("approve", "web_user") else None, log=log)
+                web_uid=_uid(s.v("approve", "web_user")) if s.v("approve", "web_user") else None, log=log,
+                notify=alert_sender.send_alert)
     srv = serve(gate, a.socket or paths.APPROVE_SOCKET)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     log.event("approve_ready", socket=a.socket or paths.APPROVE_SOCKET, operator=s.operator, doors=len(gate.door_uids))

@@ -110,7 +110,7 @@ each caller (SO_PEERCRED). The caller's user decides what it may ask:
 | --- | --- | --- |
 | a door user (`[approve] door_users`) | `{"v":1,"op":...}` (`common/door.py`) | `park`, `status`, `use`, `cancel` (its own requests only) |
 | the operator (`[operator] user`) and root | `{"v":1,"op":...,"body":{...}}` | `reviews`, `pending`, `state`, `status`, `approvers`, `tiers`, `window/begin`, `tier/begin`, `lock_up`, `cancel`, `cancel/all` |
-| root and `[approve] signer_users` | the same | also `begin`, `finish`, `finish_batch` |
+| root and `[approve] signer_users` | the same | also `begin`, `finish`, `finish_batch`, `desk_queue` |
 | the approval page's service (`[approve] web_user`) | the same | `reviews`, `pending`, `state`, `status`, `approvers`, `tiers`, `window/begin`, `tier/begin`, `lock_up`, `cancel`, `cancel/all`, `begin`, `finish`, `finish_batch`, `deny`; never a desk proof |
 
 A door parks a call with its rows and the SHA-256 of its exact arguments; the service decides the tier itself
@@ -150,11 +150,32 @@ key goes only with the recovery phrase) complete it.
 
 ## Desk touch
 
-Read the approval card in Trailcam before touching the plugged-in YubiKey. One touch signs only the oldest waiting
-record that needs a signature; a call waiting for a window does not get its own signature. An empty queue never arms
-the key. There is no PIN prompt: `fido2-assert` checks presence only.
+Read the approval card in Trailcam (or the circle) before touching the plugged-in YubiKey. There is no PIN prompt:
+`fido2-assert` checks presence only. Not what you asked for? Cancel (Ctrl+Alt+X), don't touch.
 
-Not what you asked for? Cancel (Ctrl+Alt+X), don't touch.
+The touch service (`adapt/approve_touch.py`, user `<prefix>-approve-touch`) asks the approval service once a second
+for the circle's queue (`desk_queue`, signer role): every live request, oldest first, each with a text the service
+composes from the request's recorded facts. The closed window's waiting Window items fold into ONE entry "Open the
+8-hour window: <first item> (+k more)"; with the window open they run by themselves and are left out.
+
+- **The circle file.** The service writes `/srv/pub/<prefix>-approve/indicator.json` (0644, by rename):
+  `{"v":1,"state":"red"|"green"|"grey","text","more","request","since","window_until","touch":"desk"|"page","at",
+  "waiting":[request ids]}`. Red: something waits for a touch (the oldest is shown; "One touch approves N: ..." when
+  a batch waits). Green: nothing waits. Grey: the approval service does not answer. `at` is rewritten at least every
+  10 s: a status light or kiosk shows grey when it is older than 60 s, and never green on a missing file.
+  `touch` says whether a desk key is plugged in (`desk`) or the page has to approve (`page`).
+- **One touch for a batch.** When the oldest entry is batchable (a window-open, or a parked Touch action whose matched
+  rows all exist and none is fixed), one touch approves every batchable entry shown, at most 20: each record is
+  begun, the key signs the batch challenge once, and `finish_batch` relays the one desk proof. An item that arrives
+  later waits for the next touch. Anything else (a fixed or unknown row, a tier change, a key change, Sas On) gets a
+  touch of its own first. If one member was cancelled while the key waited, the whole batch is refused and asked again.
+- An empty queue never arms the key. A key timeout asks again for the same record; a record is begun again only near
+  its end, so a phone ceremony on the page is not cut short. When the page took the record (`record_replaced`) the
+  desk leaves that request to the page for 120 s.
+- **Away reminder.** When the oldest entry has waited `[approve] away_reminder_s` (default 900; 0 = off) with no
+  touch, the approval service sends ONE alert per red spell (kind `approve-away`, accepted from root only): when it
+  started waiting, how many more wait, and a link `https://<rp_id>/r/<id>`. The request's own words never leave the
+  machine. A failed send is tried again at the next tick.
 
 The native installer stages the service and udev rule but does not activate them. To set up desk touch, run the
 following as root after setting `[approve] rp_id` and starting the approval service. Use the site's prefix (`trailcam`
