@@ -5,6 +5,7 @@ deliveries run inline. The socket itself is tests/test_approve_socket.py.
 
 from __future__ import annotations
 
+import hashlib
 import os
 import unittest
 from unittest import mock
@@ -524,6 +525,71 @@ class StateFile(Base):
             self.assertLessEqual(os.path.getsize(self.state_path), 6000)
             self.assertEqual(len(self.gate().requests), len(self.g.requests))
             self.assertEqual(sum(r["state"] in ag.LIVE for r in self.g.requests.values()), live)
+
+
+WEB = 20004
+
+
+class Deny(Base):
+    """A signed Deny from the approval page (the web role): the exact live record, a passkey, and it holds."""
+
+    def gate(self):
+        g = super().gate()
+        g.web_uid = WEB
+        return g
+
+    def begun(self, rid):
+        return canon.parse(canon.b64u_decode(self.ok(self.op("begin", {"request": rid}, WEB))["record_b64u"]))
+
+    def deny(self, rid, rec, key=None):
+        chal = hashlib.sha256(ag.DENY_PREFIX + canon.canonical(rec)).digest()
+        return self.op("deny", {"request": rid, "assertion": (key or self.w.key).assert_record(rec, challenge=chal)},
+                       WEB)
+
+    def test_a_denied_call_stays_refused_even_after_its_row_moves_to_free(self):
+        msg = park_msg(["route-write"])
+        rid = self.door(msg)["request"]
+        self.assertEqual(self.ok(self.deny(rid, self.begun(rid)))["state"], "refused")
+        self.assertEqual((self.state(rid), self.g.requests[rid]["result"]), ("refused", ag.DENIED))
+        self.assertEqual(self.door({"v": 1, "op": "status", "request": rid}), {"v": 1, "state": "refused"})
+        self.refused("not_eligible", self.door({"v": 1, "op": "use", "request": rid, "args_sha256": "ab" * 32}))
+        loosen = self.ok(self.op("tier/begin", {"v": 2, "row": "route-write", "from": "touch", "to": "free"}))
+        self.ok(self.approve(loosen["request"]))
+        self.assertEqual(self.door(msg), {"v": 1, "verdict": "refused", "reason": "operator_denied"})
+        self.assertEqual(self.door(park_msg(["route-write"], h="cd" * 32)), {"v": 1, "verdict": "run", "tier": "free"})
+        self.assertEqual(self.door(msg, uid=OTHER_DOOR), {"v": 1, "verdict": "run", "tier": "free"})
+        self.w.now = NOW + 7200                      # only the denied request's life ends the veto
+        self.assertEqual(self.door(msg), {"v": 1, "verdict": "run", "tier": "free"})
+
+    def test_an_approval_assertion_is_not_a_deny_and_a_deny_needs_a_begun_record(self):
+        rid = self.door(park_msg(["route-write"]))["request"]
+        self.refused("not_eligible", self.deny(rid, {"v": 2}))
+        rec = self.begun(rid)
+        self.refused("record_replaced", self.op("deny", {"request": rid, "assertion": self.w.key.assert_record(rec)},
+                                                WEB))
+        self.assertEqual(self.state(rid), "begun")
+        self.refused("not_eligible", self.op("deny", {"request": rid, "assertion": {}}))        # not the operator's op
+        self.ok(self.deny(rid, rec))
+        self.refused("not_eligible", self.deny(rid, rec))
+
+    def test_the_page_role_has_its_own_ops_and_never_a_desk_proof(self):
+        rid = self.door(park_msg(["route-write"]))["request"]
+        self.ok(self.op("reviews", uid=WEB))
+        self.refused("not_eligible", self.op("sas/begin", uid=WEB))
+        self.refused("desk_only", self.op("finish", {"request": rid, "desk": {}}, WEB))
+        with self.assertRaises(ValueError):
+            ag.Gate(self.w.ex, {"rp_id": "x.example", "window_s": 1, "request_life_s": 1, "max_pending": 1},
+                    state_path=self.state_path, door_uids={DOOR}, operator_uid=OPERATOR, web_uid=DOOR)
+
+    def test_cards_never_name_a_repository(self):
+        for path, want in (("POST /repos/some-owner/some-repo/pulls/12/merge?x=1#y", "POST /repos/*/*/pulls/*/merge"),
+                           ("GET /orgs/an-org/users/a-user/commits/ABCDef0/checks/123",
+                            "GET /orgs/*/users/*/commits/*/checks/*"),
+                           ("open an issue", "open an issue")):
+            self.assertEqual(ag.mask_path(path), want)
+        self.door(park_msg(["route-write"], summary=("POST /repos/some-owner/some-repo/issues",)))
+        card, = self.ok(self.op("reviews"))["reviews"]
+        self.assertEqual(card["operation"], "route-write: POST /repos/*/*/issues")
 
 
 if __name__ == "__main__":
