@@ -169,11 +169,8 @@ def framework_files(repo):
         yield from sorted((repo / dirname).glob("*.py"))
     yield repo / "adapt/telegram_shim.py"
     for name in ("approve_gate", "approve_exec", "approve_gate_exec", "approve_operator_wire", "approve_touch",
-<<<<<<< HEAD
-                 "door_wire", "sas_exec", "vault_door", "vault_front", "vault_policy", "vault_providers", "vault_types"):
-=======
-                 "approve_web"):
->>>>>>> 1d815ec (Native install: stage the approval page and its setup command (#161))
+                 "approve_web", "door_wire", "sas_exec", "vault_door", "vault_front", "vault_policy", "vault_providers",
+                 "vault_types"):
         yield repo / f"adapt/{name}.py"
     yield from sorted((repo / "adapt/static").iterdir())
     for name in ("tiers-seed", "approve-enroll", "approve-master-set", "approve-cert", "item17-operator-shell"):
