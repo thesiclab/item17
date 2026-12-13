@@ -156,6 +156,10 @@ SCHEMA: dict[str, dict[str, tuple[str, Any]]] = {
         "path": ("path", ""),
         "entry_points": ("table", {}),
     },
+    "slack_socket": {                           # the Slack Socket Mode door (docs/slack-socket.md); on with [ports] slack_socket
+        "class": ("str", ""),                   # the one job class whose queue gets the events; empty = off
+        "events": ("wordlist", ["app_mention"]),   # Events API event types written to the queue; the rest are acked and dropped
+    },
 }
 FREE_SECTIONS = ("adapters", "mcp")   # adapters.<name>: the adapter validates; mcp.servers.<name>: checked below
 MCP_KEYS = {"url", "host", "tls", "path", "credential", "read_tools", "create_tools"}
@@ -301,6 +305,11 @@ def parse(doc: dict, source: str = "site.toml") -> "Site":
         op["host_label"] = s["name"]
     for p in REQUIRED_PORTS:
         out["ports"].setdefault(p, SCHEMA["ports"][p][1])
+    ss = out["slack_socket"]
+    if ss["class"] and not NAME_RE.fullmatch(ss["class"]):
+        raise SiteError(f"{source}: slack_socket.class must be a class name (or empty: the door is off)")
+    if bool(ss["class"]) != ("slack_socket" in out["ports"]):
+        raise SiteError(f"{source}: the Slack Socket Mode door needs both [slack_socket] class and [ports] slack_socket")
     mcp = doc.get("mcp", {})
     if not isinstance(mcp, dict) or set(mcp) - {"servers"}:
         raise SiteError(f"{source}: [mcp] holds only [mcp.servers.<name>]")

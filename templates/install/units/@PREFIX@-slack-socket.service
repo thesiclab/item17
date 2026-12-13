@@ -1,0 +1,55 @@
+# The Slack Socket Mode receiver (adapt/slack_socket.py, docs/slack-socket.md). Holds the Slack app's app-level token
+# (sealed by `item17 seal app-token --for adapter:slack-socket`, loaded by its drop-in), keeps the WebSocket to Slack, acknowledges every
+# envelope and writes the listed events to /srv/queue/@SLACK_SOCKET_QUEUE@ (port @PORT_SLACK_SOCKET@). Runs no model
+# and interprets nothing.
+[Unit]
+Description=@PREFIX_TITLE@ Slack Socket Mode receiver
+BindsTo=@PREFIX@-nft.service @PREFIX@-slack-socket.socket
+PartOf=@PREFIX@-nft.service
+After=network-online.target @PREFIX@-nft.service @PREFIX@-slack-socket.socket
+Wants=network-online.target
+StartLimitIntervalSec=900
+StartLimitBurst=5
+OnFailure=@PREFIX@-notify-fail@%n.service
+
+[Service]
+# exec, not simple: systemd unseals the credential in systemd-executor before exec.
+Type=exec
+User=@PREFIX@-slack-socket
+Group=@PREFIX@-slack-socket
+SupplementaryGroups=q-@SLACK_SOCKET_QUEUE@
+UMask=0007
+ExecStart=@PY@ -I @FW_LIB@/adapt/slack_socket.py
+Restart=always
+RestartSec=30
+RestartMode=direct
+LimitCORE=0
+ReadWritePaths=/srv/queue/@SLACK_SOCKET_QUEUE@
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+IPAddressAllow=127.0.0.53
+IPAddressDeny=localhost link-local multicast 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 fc00::/7
+ProtectProc=invisible
+ProcSubset=pid
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallFilter=@system-service
+SystemCallArchitectures=native
+Environment=PYTHONDONTWRITEBYTECODE=1 PYTHONNOUSERSITE=1
+
+[Install]
+WantedBy=multi-user.target
