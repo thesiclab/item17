@@ -50,6 +50,12 @@ def table(s: "config.Site | None" = None) -> dict:
         "APPROVE_SOCKET": f"/run/{p}-approve/approve.sock",    # the approval service's one Unix socket
         "SAS_APPROVAL_SOCKET": f"/run/{p}-sas-approval/approval.sock",
         "SAS_STATUS": f"/srv/pub/{p}-mode/status.json",       # the root-published Sas lease
+        "SAS_BOOT_ID": f"/run/{p}-mode/boot-id",              # for readers with ProcSubset=pid
+        "SAS_COMMAND_SOCKET": f"/run/{p}-sas-elevate/command.sock",
+        "SAS_COMMAND_LOG": f"/var/log/{p}-elevate/root-commands.jsonl",
+        "SAS_ROOT_COMMAND": f"/usr/local/bin/{p}-sas-root",
+        "SAS_UNIT": f"{p}-sas.service",
+        "SAS_ELEVATE_UNIT": f"{p}-sas-elevate.service",
         "SITE_LIB": s.site_lib,
         "CREDSTORE": "/etc/credstore.encrypted",
         "TOKEN_HEADER": f"x-{p}-token",

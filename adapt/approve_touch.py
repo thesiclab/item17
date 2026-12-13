@@ -66,6 +66,8 @@ def touch_once(client: Client, rp_id: str, key_path: str, log: Log, *, run=subpr
     begun = client.call("begin", request=rid)
     if begun.get("ok") is not True:
         return
+    if oldest["kind"] == "sas-on":
+        log.event("asking", request=rid, reason="sas_on")
     for device in devices:
         try:
             proof = desk.desk_proof(begun["record_b64u"], rp_id, "https://" + rp_id, creds, key_path,

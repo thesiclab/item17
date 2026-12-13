@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import subprocess
 import threading
+from unittest import mock
 
 from adapt import approve_gate as gate, approve_touch as touch
 from common import approve_canon as canon, approve_desk as desk, approve_verify as av
@@ -68,6 +69,18 @@ class DeskTouch(Base):
         self.assertEqual(self.status(older)["state"], "ok")
         self.assertEqual(self.status(newer)["state"], "posted")
         self.assertEqual(self.calls.count(desk.FIDO_ASSERT), 1)
+
+    def test_sas_asks_with_its_own_signal_and_accepts_a_desk_proof(self):
+        def asking():
+            self.assertTrue(any(e["ev"] == "asking" and e.get("request") == rid and e.get("reason") == "sas_on"
+                                for e in self.log.events))
+
+        with mock.patch("sasmode.status.operator_status", return_value={"on": False, "until": None}), \
+                mock.patch("sasmode.service.start") as start:
+            rid = self.op("sas/begin")["request"]
+            self.step(asking)
+            start.assert_called_once_with()
+        self.assertEqual(self.status(rid)["state"], "ok")
 
     def test_empty_queue_never_arms_the_key(self):
         self.step()

@@ -1,0 +1,36 @@
+#!@PY@ -IB
+# SPDX-License-Identifier: Apache-2.0
+"""Run a logged foreground root command during Sas Mode."""
+import argparse
+import sys
+
+sys.path.insert(0, "@FW_LIB@")
+
+from sasmode import elevate
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, usage="%(prog)s [--timeout S] [--stdin] -- COMMAND")
+    parser.add_argument("--timeout", type=int, default=elevate.MAX_TIMEOUT)
+    parser.add_argument("--stdin", action="store_true", help="read piped input (not logged)")
+    parser.add_argument("command")
+    args = parser.parse_args()
+    if not 1 <= args.timeout <= elevate.MAX_TIMEOUT:
+        parser.error(f"timeout must be 1–{elevate.MAX_TIMEOUT} seconds")
+    if not 0 < len(args.command.encode()) <= elevate.COMMAND_LIMIT:
+        parser.error("empty or oversized command")
+    if args.stdin and sys.stdin.isatty():
+        parser.error("--stdin requires a pipe or input file")
+    data = sys.stdin.buffer.read(elevate.INPUT_LIMIT + 1) if args.stdin else b""
+    if len(data) > elevate.INPUT_LIMIT:
+        parser.error("input too large")
+    try:
+        return elevate.call(args.command, args.timeout, data, sys.stdout.buffer)
+    except (OSError, ValueError):
+        print("@PREFIX@-sas-root: unavailable or refused; requires Sas Mode On in the interactive session",
+              file=sys.stderr)
+        return 3
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

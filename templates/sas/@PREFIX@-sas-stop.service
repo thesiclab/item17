@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: Apache-2.0
+[Unit]
+Description=@PREFIX_TITLE@ Sas Mode revocation
+# Let the manager stop the lease and its bound units before running this job.
+Conflicts=@PREFIX@-sas.service
+After=@PREFIX@-sas.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/true
