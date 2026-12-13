@@ -226,12 +226,15 @@ web and cert units, run `tools/approve-cert` once, then `systemctl enable --now 
 PREFIX-approve-cert.timer`. Enrol the first phone key with `tools/approve-enroll LABEL`: it opens a one-time link
 `https://<rp_id>/e/<token>`, the phone creates the passkey there, and you type the 8-hex fingerprint the page shows.
 On Android, open the page in Chrome and choose Install app.
+In a native install, `tools/item17-native approve-page setup` runs the setup steps above
+([trailcam-native.md](trailcam-native.md#approval-page)); enrol the phone key the same way.
 
 ## Phone alerts
 
 A phone that opted in rings when something new waits for a touch. The push carries nothing: no request, no text, no
 approval power. The phone's service worker asks the approval page what waits and shows one alert ("Approval
 needed" with up to four titles); tapping it opens the batch view, where one fingerprint approves what is shown.
+Phone alerts need the full install: native grants hold no raw credentials, so a native install has no push class.
 
 - **Opt in** on the page (home page, Phone alerts, once per phone): the browser subscribes with the page's VAPID
   public key (`GET /api/push/key`), the approval service gives a one-time token (`push/begin`), the phone's own

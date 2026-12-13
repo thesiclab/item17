@@ -9,6 +9,10 @@ change only with a migration note.
 - The OAuth MCP relay rebuilds every answer from known fields, offers only tools a session listed, can let the
   server's read-only hints decide when `read_tools` is empty, and refreshes after a 401
   ([#138](https://github.com/thesiclab/item17/issues/138)).
+- Native install: ships the approval page, its account and its certificate units (not started) and the alert
+  sender the approval service needs to start; `tools/item17-native approve-page setup --listen IP
+  [--device NAME=IP]` turns the page on ([trailcam-native.md](docs/trailcam-native.md#approval-page),
+  [#161](https://github.com/thesiclab/item17/issues/161)). Phone alerts stay with the full install.
 - MCP routes can use an [operator-enrolled OAuth grant](docs/mcp-oauth.md) through a read-only loopback relay.
 - The vault front, `item17 vault` ([docs/vault.md](docs/vault.md),
   [#143](https://github.com/thesiclab/item17/issues/143)): a vault door with Proton Pass and 1Password as optional
