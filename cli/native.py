@@ -65,11 +65,23 @@ def site_text(repo, operator):
 def layout(s):
     p = s.prefix
     return (
-        [f"{p}-{suffix}" for suffix in ("mint", "gate", "agw", "adapt")],
+        [f"{p}-{suffix}" for suffix in ("mint", "gate", "agw", "adapt", "approve-touch")],
         [f"{p}-{suffix}" for suffix in ("nft.service", "mint.service", "agw.service", "gate.service")],
         [f"{p}-adapt.socket", f"{p}-adapt.service"],
-        [s.etc, s.fw_lib, f"/var/lib/{p}-mint", f"/etc/credstore.encrypted/{p}-agw"],
+        [s.etc, s.fw_lib, f"/var/lib/{p}-mint", f"/var/lib/{p}-approve", f"/etc/credstore.encrypted/{p}-agw"],
     )
+
+
+def _approval_paths(b, s):
+    """Approval assets are staged on the empty profile, but not enabled before setup."""
+    units = [f"@PREFIX@-{suffix}.service" for suffix in ("approve", "approve-touch")]
+    paths_by_template = {u: f"{UNIT_DIR}/{render.fill(u, s)}" for u in units}
+    rule = "72-@PREFIX@-approve-touch.rules"
+    paths_by_template[rule] = f"/etc/udev/rules.d/{render.fill(rule, s)}"
+    b.array("APPROVAL_FILES", paths_by_template.values())
+    units = [render.fill(u, s) for u in units]
+    b.array("APPROVAL_UNITS", units)
+    return paths_by_template, units
 
 
 def native_state(s):
@@ -82,6 +94,9 @@ def profile_bundle(action, title, s):
     b.state_path = native_state(s)
     b.var("PREFIX", s.prefix)
     b.var("ETC", s.etc)
+    b.var("SITE_CONFIG", f"{s.etc}/site.toml")
+    b.var("APPROVE_ETC", paths.table(s)["APPROVE_ETC"])
+    b.var("APPROVE_STATE", paths.table(s)["APPROVE_STATE"])
     b.var("LIB_NATIVE", s.fw_lib)
     b.var("NATIVE_PY", PY)
     b.var("AGW_CONFIG", f"{s.etc}/agentgateway/config.yaml")
@@ -125,6 +140,12 @@ def framework_files(repo):
     for dirname in ("common", "manifest", "mint", "gate", "bridge", "agentgateway", "client/item17_client"):
         yield from sorted((repo / dirname).glob("*.py"))
     yield repo / "adapt/telegram_shim.py"
+    for name in ("approve_gate", "approve_exec", "approve_gate_exec", "approve_operator_wire", "approve_touch"):
+        yield repo / f"adapt/{name}.py"
+    for name in ("tiers-seed", "approve-enroll", "approve-master-set"):
+        yield repo / f"tools/{name}"
+    yield repo / "common/wordlist_eff_large.txt"
+    yield from sorted((repo / "templates/approve").glob("*.json"))
     yield repo / "install/native_runtime.py"
     yield repo / "install/negtest_rules.py"
     for name in ("tools/item17-native", "tools/item17-door", "tools/door.py", "cli/door.py", "cli/native.py", "cli/script.py", "cli/preflight.py", "cli/credential_status.py",
@@ -236,13 +257,14 @@ def build_install(s, repo, gid, gateway, ids=()):
     b.vars.extend(status.vars)
     b.arrays.extend(status.arrays)
     users, core_units, adapter, trees = layout(s)
+    approvals, approval_units = _approval_paths(b, s)
     b.array("USERS", users)
     b.array("IDS", ids)
     b.array("CORE_UNITS", core_units)
-    b.array("ALL_UNITS", core_units + adapter)
+    b.array("ALL_UNITS", core_units + adapter + approval_units)
     b.array("TREES", trees)
     b.array("CORE_PATHS", [f"{UNIT_DIR}/{u}" for u in core_units])
-    b.array("RUNTIME_DIRS", [f"/run/{u}" for u in users])
+    b.array("RUNTIME_DIRS", [f"/run/{u}" for u in [*users, f"{s.prefix}-approve"]])
     b.var("AGW_PORT", s.port("agw"))
     b.var("ADAPT_PORT", s.port("telegram_shim"))
     b.var("TABLE", f"{s.prefix}_agw")
@@ -252,10 +274,18 @@ def build_install(s, repo, gid, gateway, ids=()):
         if rel == "client/item17_client/_stamp.py":
             b.add(f"{s.fw_lib}/{rel}", client_stamp.render(s))
         else:
-            b.add(f"{s.fw_lib}/{rel}", source.read_bytes(), 0o755 if rel in ("tools/item17-native", "tools/item17-door") else 0o644)
+            mode = 0o755 if rel.startswith("tools/") and os.access(source, os.X_OK) else 0o644
+            b.add(f"{s.fw_lib}/{rel}", source.read_bytes(), mode)
     b.add(f"{s.fw_lib}/SITE", f"{s.etc}/site.toml\n")
     b.add(f"{s.etc}/site.toml", site_text(repo, s.operator))
     b.add(f"{s.etc}/native-owner", s.operator + "\n")
+    for name, path in approvals.items():
+        b.add(path, render.fill((repo / "templates/approve" / name).read_text(), s, name))
+    approve_paths = paths.table(s)
+    tiers_path = Path(approve_paths["TIERS"])
+    if not tiers_path.is_relative_to(approve_paths["APPROVE_ETC"]) or ".." in tiers_path.parts:
+        raise ValueError("native tier list must be under the approval configuration directory")
+    b.var("TIERS", tiers_path)
     cfg, record = native_runtime.gateway_config({})
     b.add(f"{s.etc}/agentgateway/config.yaml", cfg)
     b.add(f"{s.etc}/agentgateway/config.yaml.sha256", record)
@@ -280,14 +310,16 @@ def build_install(s, repo, gid, gateway, ids=()):
                                 f"BindsTo={p}-nft.service\nPartOf={p}-nft.service\n"
                                 "Conflicts=shutdown.target\nBefore=shutdown.target\n\n[Socket]")
         b.add(f"{s.fw_lib}/install/{unit}", text)
-    b.array("NFILES", [p for p in b.files if p not in status.files])
-    b.array("NMODES", [f"{b.modes[p]:04o}" for p in b.files if p not in status.files])
+    files = [p for p in b.files if p not in status.files]
+    b.array("NFILES", files)
+    b.array("NMODES", [f"{b.modes[p]:04o}" for p in files])
+    b.array("NIMMUTABLE", [p for p in files if p != f"{s.etc}/site.toml"])
     b.checks += status.checks + r'''
 check 'no active install record' absent "$STATE/current"
 for p in "$LIB_NATIVE.d" "/usr/local/lib/$PREFIX-fw-install" "/usr/local/lib/$PREFIX-agw"; do
     check "no full-core footprint $p" absent "$ROOT$p"
 done
-for p in "${TREES[@]}" "${CORE_PATHS[@]}" "${RUNTIME_DIRS[@]}" "$CREDS_DROPIN"; do
+for p in "${TREES[@]}" "${CORE_PATHS[@]}" "${APPROVAL_FILES[@]}" "${RUNTIME_DIRS[@]}" "$CREDS_DROPIN"; do
     check "fresh native destination $p" absent "$ROOT$p"
     check "trusted parent of $p" safe_parent "$(dirname "$ROOT$p")"
 done
@@ -308,6 +340,7 @@ fi
     b.plan = ["Install an empty Trailcam mint, gate and pinned standalone agentgateway; install the job client/bridge.",
               "Install framework and config under $LIB_NATIVE and $ETC; add units under $UNIT_DIR.",
               "Generate a local mint signing key and enable ${CORE_UNITS[*]}.",
+              "Stage local approvals (not enabled): ${APPROVAL_FILES[*]}; seed the approval tier list.",
               "Create dedicated accounts and restrict local gateway access to the gate; no job, route, or seal is installed.",
               *status.plan]
     b.apply = r'''
@@ -326,6 +359,11 @@ done
 install -d -m 0755 "$ROOT$JOBS" "$ROOT$DOORS" "$ROOT/var/lib/$PREFIX-mint" "$ROOT/var/lib/$PREFIX-mint/pub"
 install -d -m 0700 "$ROOT/var/lib/$PREFIX-mint/keys" "$(dirname "$ROOT$SEAL")"
 if [[ "$SIMULATE" != 1 ]]; then chown -R "$PREFIX-mint:$PREFIX-mint" "/var/lib/$PREFIX-mint"; fi
+install -d -m 0755 "$ROOT$APPROVE_ETC" "$ROOT$APPROVE_STATE" "$(dirname "$ROOT$TIERS")"
+install -d -m 0700 "$ROOT$APPROVE_STATE/exec"
+"${NATIVE_SIM_PY:-$NATIVE_PY}" -IB "$ROOT$LIB_NATIVE/tools/tiers-seed" \
+    --catalog "$ROOT$LIB_NATIVE/templates/approve/tiers-catalog.json" \
+    --answers "$ROOT$LIB_NATIVE/templates/approve/tiers-answers.json" --out "$ROOT$TIERS"
 if [[ "$SIMULATE" == 1 ]]; then
     ITEM17_SITE="$ROOT$ETC/site.toml" "${NATIVE_SIM_PY:-$NATIVE_PY}" -IB "$ROOT$LIB_NATIVE/mint/server.py" keygen \
         --key-dir "$ROOT/var/lib/$PREFIX-mint/keys" --jwks "$ROOT/var/lib/$PREFIX-mint/pub/jwks.json"
@@ -333,10 +371,13 @@ else
     runuser -u "$PREFIX-mint" -- "$NATIVE_PY" -IB "$LIB_NATIVE/mint/server.py" keygen
 fi
 root_cmd systemctl daemon-reload
+if [[ "$SIMULATE" == 1 ]] || systemctl is-active --quiet systemd-udevd.service; then
+    root_cmd udevadm control --reload-rules
+fi
 root_cmd systemctl enable --now "${CORE_UNITS[@]}"
-''' + status.apply + r'''
-find "${TREES[@]/#/$ROOT}" -printf '%y:%m:%p\0' | LC_ALL=C sort -z >"$STATE/paths-$TS"
-sha256sum -- "${NFILES[@]/#/$ROOT}" >"$STATE/payload-$TS.sha256"
+''' + status.apply + PROFILE_PATHS + r'''
+profile_paths >"$STATE/paths-$TS"
+sha256sum -- "${NIMMUTABLE[@]/#/$ROOT}" >"$STATE/payload-$TS.sha256"
 '''
     b.verify = status.verify + r'''
 info 'TEST: empty policy, verified binary payload and no enrollment material'
@@ -379,8 +420,17 @@ port_unused() {
 '''
 
 
-REMOVAL_PATHS = r'''
-for p in "${TREES[@]}" "${CORE_PATHS[@]}" "$CREDS_DROPIN"; do
+PROFILE_PATHS = r'''
+profile_paths() {
+    # Approval enrolment, tiers and runtime records are intentionally mutable.
+    find "${TREES[@]/#/$ROOT}" \( -path "$ROOT$APPROVE_ETC/*" -o -path "$ROOT$APPROVE_STATE/*" \) -prune \
+        -o -printf '%y:%m:%p\0' | LC_ALL=C sort -z
+}
+'''
+
+
+REMOVAL_PATHS = PROFILE_PATHS + r'''
+for p in "${TREES[@]}" "${CORE_PATHS[@]}" "${APPROVAL_FILES[@]}" "$CREDS_DROPIN"; do
     safe_parent "$(dirname "$ROOT$p")" || die "unsafe parent of $p"
     [[ ! -L "$ROOT$p" ]] || die "replaced path: $p"
 done
@@ -394,9 +444,13 @@ if [[ ${ITEM17_ROLLBACK:-} != 1 ]]; then
     absent "$ROOT$CREDS_DROPIN" || die 'gateway credential override still present'
     installation=$(sed -n '2p' "$STATE/current")
     installation=${installation#undo-native-install-}
-    find "${TREES[@]/#/$ROOT}" -printf '%y:%m:%p\0' | LC_ALL=C sort -z | \
-        cmp -s -- "$STATE/paths-${installation%.sh}" - || die 'installed paths changed; preserve local changes before removal'
+    profile_paths | cmp -s -- "$STATE/paths-${installation%.sh}" - || die 'installed paths changed; preserve local changes before removal'
     sha256sum --check --quiet -- "$STATE/payload-${installation%.sh}.sha256" || die 'preserve changed native files before removal'
+    safe_parent "$ROOT$APPROVE_ETC" && safe_parent "$ROOT$APPROVE_STATE" || die 'unsafe approval directory'
+    [[ -f "$ROOT$SITE_CONFIG" && ! -L "$ROOT$SITE_CONFIG" && -O "$ROOT$SITE_CONFIG" ]] || die 'unsafe site config'
+    (( (8#$(stat -c %a "$ROOT$SITE_CONFIG") & 022) == 0 )) || die 'unsafe site config mode'
+    "${NATIVE_SIM_PY:-$NATIVE_PY}" -IB "$ROOT$RUNTIME" check-site "$ROOT$SITE_CONFIG" "$OPERATOR" \
+        || die 'preserve changed native site settings outside [approve] before removal'
     if [[ "$SIMULATE" != 1 ]]; then
         while read -r u uid gid; do
             [[ $(id -u "$u") == "$uid" && $(id -g "$u") == "$gid" ]] || die "service identity changed: $u"
@@ -408,13 +462,20 @@ fi
 
 
 REMOVE_CORE = r'''
+for ((i=${#APPROVAL_UNITS[@]}-1; i>=0; --i)); do
+    u=${APPROVAL_UNITS[i]}
+    if [[ -f "$ROOT$UNIT_DIR/$u" ]]; then root_cmd systemctl disable --now "$u"; fi
+done
 for ((i=${#CORE_UNITS[@]}-1; i>=0; --i)); do
     u=${CORE_UNITS[i]}
     if [[ -f "$ROOT$UNIT_DIR/$u" ]]; then root_cmd systemctl disable --now "$u"; fi
 done
-rm -f -- "${CORE_PATHS[@]/#/$ROOT}"
+rm -f -- "${CORE_PATHS[@]/#/$ROOT}" "${APPROVAL_FILES[@]/#/$ROOT}"
 for p in "${TREES[@]}"; do rm -rf -- "$ROOT$p"; done
 root_cmd systemctl daemon-reload
+if [[ "$SIMULATE" == 1 ]] || systemctl is-active --quiet systemd-udevd.service; then
+    root_cmd udevadm control --reload-rules
+fi
 if [[ -f "$STATE/accounts-$TS" ]]; then
     while read -r u uid gid; do
         if [[ "$SIMULATE" == 1 ]]; then
@@ -432,7 +493,7 @@ if [[ -f "$STATE/accounts-$TS" ]]; then
     done <"$STATE/accounts-$TS"
 fi
 rm -f -- "$STATE/current"
-for p in "${CORE_PATHS[@]}" "${TREES[@]}" "$STATE/current"; do
+for p in "${CORE_PATHS[@]}" "${APPROVAL_FILES[@]}" "${TREES[@]}" "$STATE/current"; do
     absent "$ROOT${p#"$ROOT"}" || die "native path still present: $p"
 done
 info 'TEST: native pipe removed.'
@@ -446,7 +507,8 @@ def profile_paths(b, s):
     b.array("ALL_UNITS", core + adapter)
     b.array("TREES", trees)
     b.array("CORE_PATHS", [f"{UNIT_DIR}/{u}" for u in core])
-    return core, adapter, trees
+    approvals, _ = _approval_paths(b, s)
+    return core, adapter, trees, approvals
 
 
 def owned_profile(root, s):
@@ -478,10 +540,10 @@ def build_uninstall(s, root):
     b = profile_bundle("uninstall", "uninstall empty Trailcam pipe", s)
     status_unit = credential_status.UNIT
     units = [f"{status_unit}.socket", f"{status_unit}.service"]
-    core, _, trees = profile_paths(b, s)
+    core, _, trees, approvals = profile_paths(b, s)
     b.var("INSTALL_UNDO", installed.name)
     b.var("STATUS_DIR", f"/run/{status_unit}")
-    b.array("COPY", trees + [credential_status.LIB] + [f"{UNIT_DIR}/{u}" for u in core + units])
+    b.array("COPY", trees + [credential_status.LIB] + [f"{UNIT_DIR}/{u}" for u in core + units] + list(approvals.values()))
     b.array("ENABLE", core + units[:1])
     b.var("STATUS_SERVICE", units[1])
     b.var("STATUS_LIB", credential_status.LIB)
@@ -491,9 +553,17 @@ for p in "${COPY[@]}" "$STATUS_DIR"; do
     check "trusted parent of $p" safe_parent "$(dirname "$ROOT$p")"
     [[ ! -L "$ROOT$p" ]] || die "replaced path: $p"
 done
+if [[ "$SIMULATE" != 1 ]]; then
+    for u in "${APPROVAL_UNITS[@]}"; do
+        if systemctl is-active --quiet "$u" || systemctl is-enabled --quiet "$u"; then
+            die "disable and stop $u before taking the approval-state snapshot"
+        fi
+    done
+fi
 check 'no site-managed status provider' absent "$ROOT$STATUS_LIB/provider.py"
 '''
     b.plan = ["Remove only this profile using its install undo; no job classes or seals may remain.",
+              "Remove local approval assets: ${APPROVAL_FILES[*]}.",
               "Save the empty profile and service account IDs privately so a failed removal can be reversed."]
     b.apply = SNAPSHOT + r'''
 SAVE="$STATE/uninstall-$TS.before"
@@ -509,12 +579,13 @@ info 'TEST: native payload and active services removed'
 v 'removed active profile record' absent "$STATE/current"
 for p in "${COPY[@]}"; do v "removed $p" absent "$ROOT$p"; done
 v 'removed status runtime directory' absent "$ROOT$STATUS_DIR"
+v 'removed approval runtime directory' absent "$ROOT/run/$PREFIX-approve"
 for u in "${USERS[@]}"; do v "removed runtime directory $u" absent "$ROOT/run/$u"; done
 if [[ "$SIMULATE" != 1 ]]; then
     v 'native firewall table removed' absent_table
     for u in "${USERS[@]}"; do v "removed account $u" no_account "$u"; done
     inactive() { ! systemctl is-active --quiet "$1"; }
-    for u in "${ENABLE[@]}" "$STATUS_SERVICE"; do v "inactive $u" inactive "$u"; done
+    for u in "${ENABLE[@]}" "${APPROVAL_UNITS[@]}" "$STATUS_SERVICE"; do v "inactive $u" inactive "$u"; done
 fi
 '''
     b.undo = SNAPSHOT + r'''
@@ -539,6 +610,9 @@ fi
 restore
 cp -- "$SAVE/current" "$STATE/current"
 root_cmd systemctl daemon-reload
+if [[ "$SIMULATE" == 1 ]] || systemctl is-active --quiet systemd-udevd.service; then
+    root_cmd udevadm control --reload-rules
+fi
 root_cmd systemctl enable --now "${ENABLE[@]}"
 root_cmd systemctl start "$STATUS_SERVICE"
 if [[ "$SIMULATE" != 1 ]]; then "$NATIVE_PY" -IB "$RUNTIME" test; fi

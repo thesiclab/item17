@@ -1,0 +1,44 @@
+# SPDX-License-Identifier: Apache-2.0
+[Unit]
+Description=@PREFIX_TITLE@ desk touch (local YubiKey approvals)
+Requires=@PREFIX@-approve.service
+After=@PREFIX@-approve.service
+PartOf=@PREFIX@-approve.service
+
+[Service]
+Type=simple
+User=@PREFIX@-approve-touch
+Group=@PREFIX@-approve-touch
+ExecStart=@PY@ -IB @FW_LIB@/adapt/approve_touch.py
+LoadCredential=desk_key:@ETC@/approve/desk/key.pem
+Restart=on-failure
+RestartSec=5
+DevicePolicy=closed
+DeviceAllow=char-hidraw rw
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+IPAddressDeny=any
+PrivateNetwork=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RemoveIPC=yes
+UMask=0077
+LimitCORE=0
+SystemCallFilter=@system-service
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

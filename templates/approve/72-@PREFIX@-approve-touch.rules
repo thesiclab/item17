@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: Apache-2.0
+# Remove seat access before the late seat rules apply it. Leave the key alone
+# until desk touch is set up. The device cgroup admits only hidraw to the unit.
+ACTION=="remove", GOTO="@PREFIX@_approve_touch_end"
+TEST!="@ETC@/approve/desk.pub", GOTO="@PREFIX@_approve_touch_end"
+SUBSYSTEM=="hidraw", ENV{ID_SECURITY_TOKEN}=="1", ATTRS{idVendor}=="1050", TAG-="uaccess", GROUP="@PREFIX@-approve-touch", MODE="0660"
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="1050", TAG-="uaccess", GROUP="@PREFIX@-approve-touch", MODE="0660"
+LABEL="@PREFIX@_approve_touch_end"

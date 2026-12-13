@@ -12,3 +12,7 @@ agw = 16100
 telegram_shim = 16110
 adapt = 16120
 fetch_shim = 16130
+
+[approve]
+rp_id = ""                       # set during approval setup
+signer_users = ["trailcam-approve-touch"]

@@ -58,10 +58,8 @@ never approves its own removal). `commit()` runs inside the one state lock: expi
 the signature counter (a counter that does not move forward is a clone signal), then the nonce and counter are
 written and fsynced before anything acts. Any doubt refuses.
 
-A desk proof (`common/approve_desk.py`) is a YubiKey plugged into the machine: `fido2-assert` asks it for presence
-only, and the touch service signs the assertion with its own Ed25519 key, so the executor accepts a desk key only with
-both signatures. The touch is presence only, so the card shown before the touch is the only description: if it is not
-what you asked for, cancel instead of touching.
+A desk proof (`common/approve_desk.py`) contains both a presence-only YubiKey signature and the desk touch service's
+Ed25519 co-signature. The executor requires both.
 
 ## Keys and the recovery phrase
 
@@ -127,12 +125,38 @@ served at once, and each request line must arrive within 10 seconds.
 
 Every answer is one canonical JSON line; a refusal is `{"v":1,"ok":false,"reason":...}`.
 
-Run it with `[approve] rp_id` set; the installer creates `/etc/<prefix>/approve/` (root 0755, `tiers.json` from
-`tools/tiers-seed`), `/var/lib/<prefix>-approve/exec` (root 0700) and enables the unit.
+The native installer stages the approval service and tier list. Set `[approve] rp_id` in `site.toml` and enable
+`<prefix>-approve.service` to run it.
 
 `tools/approve-enroll --desk LABEL` enrols a YubiKey plugged into the machine: one touch creates the key, a second
 proves it before it is written to the enrolled list, and the TEST asks the service which keys it sees. `--list`, `--remove LABEL` and `--remove-all` (the last
 key goes only with the recovery phrase) complete it.
+
+## Desk touch
+
+Read the approval card in Trailcam before touching the plugged-in YubiKey. One touch signs only the oldest waiting
+record that needs a signature; a call waiting for a window does not get its own signature. An empty queue never arms
+the key. There is no PIN prompt: `fido2-assert` checks presence only.
+
+Not what you asked for? Cancel (Ctrl+Alt+X), don't touch.
+
+The native installer stages the service and udev rule but does not activate them. To set up desk touch, run the
+following as root after setting `[approve] rp_id` and starting the approval service. Use the site's prefix (`trailcam`
+in a native install) and keep `<prefix>-approve-touch` in `[approve] signer_users`. Restart the approval service
+after changing `site.toml`. With `fido2-tools` installed, run `python3 -IB tools/approve-enroll --desk LABEL` from
+the installed framework tree. Then, substituting `PREFIX`:
+
+```sh
+install -d -m 0700 /etc/PREFIX/approve/desk
+(umask 077; openssl genpkey -algorithm ED25519 -out /etc/PREFIX/approve/desk/key.pem)
+openssl pkey -in /etc/PREFIX/approve/desk/key.pem -pubout -out /etc/PREFIX/approve/desk.pub
+udevadm control --reload-rules
+systemctl enable --now PREFIX-approve-touch.service
+```
+
+Generate the pair only once. The unit receives the private key via systemd credentials; the root approval service
+reads `desk.pub`. Before native uninstall, disable and stop both approval services so their state can be saved.
+Unplug and replug the key after setup or removal so the new device permissions apply.
 
 ## The session hook
 
