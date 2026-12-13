@@ -149,6 +149,7 @@ SCHEMA: dict[str, dict[str, tuple[str, Any]]] = {
         "max_pending": ("int", 50),             # waiting requests at most
         "door_users": ("wordlist", []),         # system users whose processes may park actions (the doors)
         "signer_users": ("wordlist", []),       # system users that may deliver a proof (a touch service); root always
+        "away_reminder_s": ("int", 900),        # one alert when a touch has waited this long (0 = off)
         "web_user": ("str", ""),                # the approval page's service user (docs/approve.md); empty: no page
     },
     "site_package": {

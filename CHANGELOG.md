@@ -6,6 +6,9 @@ change only with a migration note.
 
 ## Unreleased
 
+- Desk touch: the touch service writes the circle's state (`/srv/pub/<prefix>-approve/indicator.json`: red, green,
+  grey) for a status light or kiosk, and one touch approves every batchable waiting item. A touch that has waited
+  `[approve] away_reminder_s` (default 15 minutes) sends one alert with a link to the page, never the request's words.
 - Schedule headless Claude or Codex jobs from a Markdown brief, with published reports and optional Telegram summaries.
 - Approvals: a signed Deny (phone passkey or security key) ends a waiting request, and the same call stays refused
   for the rest of that request's life even if its row moves to Free. The approval socket has a role for the
