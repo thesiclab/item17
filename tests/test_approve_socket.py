@@ -73,7 +73,8 @@ class Socket(Base):
         self.g.operator_uid = ME
         self.assertEqual(self.ask("reviews")["reviews"], [])
         self.refused("not_eligible", self.ask("begin", {"request": "q20300102120000-00000000"}))   # signer only
-        self.refused("bad_shape", self.line(canon.canonical(park_msg(["github-issue"])) + b"\n"))   # not a door
+        with mock.patch.object(ag.sas_access, "skip_touch", return_value=False):
+            self.refused("not_eligible", self.line(canon.canonical(park_msg(["github-issue"])) + b"\n"))
         self.g.signer_uids = frozenset({ME})
         self.refused("not_eligible", self.ask("begin", {"request": "q20300102120000-00000000"}))    # no such
         self.g.signer_uids, self.g.door_uids = frozenset({0}), frozenset({ME})
@@ -81,6 +82,40 @@ class Socket(Base):
         self.assertEqual(self.line(canon.canonical(park_msg(["github-read"])) + b"\n"),
                          {"v": 1, "verdict": "run", "tier": "free"})
         self.refused("bad_shape", self.ask("reviews"))                     # a door speaks the door protocol only
+
+    def test_only_the_verified_operator_can_get_sas_touch_run_from_the_door_socket(self):
+        self.g.operator_uid = ME
+        allowed = True
+
+        def skip(conn, *, operator_uid):
+            self.assertEqual((ag._peer_uid(conn), operator_uid), (ME, ME))
+            return allowed
+
+        with self.role("operator"), mock.patch.object(ag.sas_access, "skip_touch", side_effect=skip), \
+                mock.patch.object(paths, "APPROVE_SOCKET", self.path, create=True):
+            def ask(actions):
+                return door.park("github", actions, "ab" * 32, ["open an issue"])
+
+            self.assertEqual(ask(["github-issue"])["verdict"], "run")
+            for actions in (["github-issue", "github-pr-merge"], ["github-pr-merge"], ["github-issue", "missing"],
+                            ["missing"], ["github-read"], ["headless-claude"], ["github-issue", "headless-claude"]):
+                with self.subTest(actions=actions), self.assertRaises(door.ParkRefused) as refusal:
+                    ask(actions)
+                self.assertEqual(refusal.exception.reason, "not_eligible")
+            msg = park_msg(["github-issue"]) | {"uid": ME, "pid": os.getpid()}
+            self.refused("bad_shape", self.line(canon.canonical(msg) + b"\n"))
+            self.refused("not_eligible", self.g.handle_line(canon.canonical(park_msg(["github-issue"])) + b"\n", ME))
+            allowed = False
+            with self.assertRaises(door.ParkRefused):
+                ask(["github-issue"])
+        self.assertEqual(self.g.requests, {})
+
+        self.g.operator_uid = ME + 1
+        msg = canon.canonical(park_msg(["github-issue"])) + b"\n"
+        with self.role("signer"), mock.patch.object(ag.sas_access, "skip_touch", return_value=True):
+            self.refused("bad_shape", self.line(msg))
+        with self.role("door"), mock.patch.object(ag.sas_access, "skip_touch", return_value=True):
+            self.assertEqual(self.line(msg)["verdict"], "park")
 
     def test_oversized_and_broken_lines(self):
         with self.role("operator"):

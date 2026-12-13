@@ -17,7 +17,7 @@ from common import approve_verify as av
 from common import tiers
 from tests.helpers import quiet_log
 from tests.test_approve_gate_exec import PHRASE, FakeEnroll, World
-from tests.test_approve_verify import NOW, b64u
+from tests.test_approve_verify import NOW, b64u, envelope, master_envelope
 
 DOOR, OTHER_DOOR, OPERATOR = 20001, 20002, 20003
 
@@ -115,6 +115,107 @@ class WindowAndLockUp(Base):
         self.w.now = NOW + 7200 + 7 * 86400 + 1
         self.g.tick()
         self.assertNotIn(rid, self.g.requests)
+
+
+class SasMode(Base):
+    def setUp(self):
+        super().setUp()
+        self.published = {"on": False, "until": None}
+        self.enterContext(mock.patch.object(ag.sas_status, "operator_status", side_effect=lambda: self.published))
+
+    def start(self):
+        self.published = {"on": True, "until": self.w.now + 3600}
+
+    def test_phone_approval_starts_sas_and_status_reports_the_lease(self):
+        self.assertEqual(self.op("sas/status"), {"v": 1, "ok": True, "on": False, "until": None})
+        begin = self.ok(self.op("sas/begin"))
+        rid = begin["request"]
+        self.assertEqual(self.ok(self.op("pending"))["pending"][0]["kind"], "sas-on")
+        rec = canon.parse_canonical(canon.b64u_decode(self.ok(self.op("begin", {"request": rid}, 0))["record_b64u"]))
+        self.assertEqual(rec["kind"], "sas-on")
+        self.assertEqual(rec["subject"], {"action": "sas-on", "card": begin["card"], "text": begin["text"]})
+        with mock.patch("sasmode.service.start", side_effect=self.start) as start:
+            self.ok(self.op("finish", {"request": rid, "assertion": self.w.key.assert_record(rec)}, 0))
+            start.assert_called_once_with()
+        self.assertEqual(self.state(rid), "done")
+        self.assertEqual(self.op("sas/status"), {"v": 1, "ok": True, "on": True, "until": NOW + 3600})
+        self.w.now += 1
+        self.refused("sas_on", self.op("sas/begin"))
+        self.assertEqual(set(self.g.requests), {rid})
+
+    def test_sas_off_is_free_and_does_not_close_the_window(self):
+        self.ok(self.approve(self.ok(self.op("window/begin"))["request"]))
+        self.start()
+
+        def off():
+            self.published = {"on": False, "until": None}
+
+        with mock.patch.object(gx.operator_wire, "off", side_effect=off) as call_off:
+            self.assertEqual(self.op("sas/off"), {"v": 1, "ok": True})
+            call_off.assert_called_once_with()
+        self.assertFalse(self.op("sas/status")["on"])
+        self.assertEqual(self.op("state")["window"]["not_after"], NOW + 28800)
+        with mock.patch.object(gx.operator_wire, "off", side_effect=FileNotFoundError):
+            self.assertEqual(self.op("sas/off"), {"v": 1, "ok": True})
+        with mock.patch.object(gx.operator_wire, "off", side_effect=ConnectionRefusedError):
+            self.refused("busy", self.op("sas/off"))
+
+    def test_missing_sas_tier_refuses_without_creating_a_request(self):
+        doc = tiers.read(self.w.paths.tiers, os.geteuid())
+        with open(self.w.paths.tiers, "wb") as f:
+            f.write(tiers.dumps(dict(doc, rows=[r for r in doc["rows"] if r["id"] != "sas-on"])))
+        self.refused("not_eligible", self.op("sas/begin"))
+        self.assertEqual(self.g.requests, {})
+
+    def test_batch_and_recovery_phrase_refused_at_socket_and_executor(self):
+        sas = self.ok(self.op("sas/begin"))["request"]
+        action = self.door(park_msg(["github-issue"]))["request"]
+        self.assertEqual(self.op("pending")["batch"], [action])
+        rids = [action, sas]
+        recs = [canon.parse_canonical(canon.b64u_decode(self.op("begin", {"request": r}, 0)["record_b64u"]))
+                for r in rids]
+        chals = [av.challenge_of(r) for r in recs]
+        assertion = self.w.key.assert_record(None, challenge=av.batch_challenge(chals))
+        with mock.patch("sasmode.service.start") as start:
+            self.refused("not_eligible", self.op("finish_batch", {"requests": rids, "batch": [b64u(c) for c in chals],
+                                                                  "assertion": assertion}, 0))
+            self.refused("bad_shape", self.op("finish", {"request": sas, "master": PHRASE}, 0))
+            for env in (envelope(recs[1], assertion, batch=chals), master_envelope(recs[1], PHRASE)):
+                a = self.w.call({"v": 1, "verb": "gate", "envelope_bytes": len(env)}, env)
+                self.assertEqual((a.outcome, a.reason), ("refused", "not_eligible"), a.lines)
+            start.assert_not_called()
+        self.assertEqual([self.state(r) for r in rids], ["begun", "begun"])
+        self.assertFalse(self.fe.calls)
+
+    def test_cards_are_exact_count_new_requests_and_migrate_old_state(self):
+        rid = self.door(park_msg(["github-issue"]))["request"]
+        self.ok(self.approve(rid))
+        self.ok(self.door({"v": 1, "op": "use", "request": rid, "args_sha256": "ab" * 32}))
+        with open(self.state_path, "wb") as f:
+            f.write(canon.canonical({"v": 1, "requests": self.g.requests}))  # schema before Sas
+        self.g = self.gate()
+        self.assertEqual(self.door({"v": 1, "op": "status", "request": rid})["state"], "used")
+
+        full = ("For one hour your agent is root on this laptop. It can read sealed keys and change anything, and "
+                "changes can last after the hour ends. Everything is logged.")
+        short = "Sas Mode on: touch YubiKey"
+        for i in range(1, 22):
+            with self.subTest(request_number=i):
+                self.w.now += 1
+                a = self.ok(self.op("sas/begin"))
+                self.assertEqual((a["card"], a["text"]), ("full", full) if i in (1, 5, 20) else ("short", short))
+                if i == 2:
+                    self.assertEqual(self.op("sas/begin"), a)  # same subject, same second, one request
+                if i in (3, 19):
+                    self.g = self.gate()
+        with open(self.state_path, "rb") as f:
+            self.assertEqual(canon.parse_canonical(f.read())["sas_cards"], {"asked": 21, "full": 3})
+
+    def test_unsaved_request_does_not_consume_the_first_full_card(self):
+        with mock.patch.object(self.g, "save", side_effect=OSError):
+            self.refused("bad_shape", self.op("sas/begin"))
+        self.assertEqual(self.g.requests, {})
+        self.assertEqual(self.op("sas/begin")["card"], "full")
 
 
 class TierChanges(Base):

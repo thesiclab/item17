@@ -6,6 +6,8 @@ change only with a migration note.
 
 ## Unreleased
 
+- Native Trailcam installs stage [Sas Mode](docs/sas-mode.md): one dedicated touch grants an hour of foreground
+  root commands in the operator's session. Commands are logged before running; Lock up and `/sas off` end the lease.
 - Native Trailcam installs show **Credentials locked** when there is no valid Sas lease and show the remaining
   time when Sas Mode is on.
 - The session hook allows agents in Sas Mode: Sas Mode only adds, so it refuses just scheduled tasks and background

@@ -1,7 +1,7 @@
 """The local wire to the Sas Mode approval actor: one JSON line each way over a root-owned Unix socket.
 
-Lock up uses it to turn Sas Mode off. The socket path follows the site prefix (common/paths.py SAS_APPROVAL_SOCKET);
-the actor must be root (SO_PEERCRED), or nothing is sent.
+Lock up and sas/off use it to turn Sas Mode off. The socket path follows the site prefix (common/paths.py
+SAS_APPROVAL_SOCKET); the actor must be root (SO_PEERCRED), or nothing is sent.
 """
 from __future__ import annotations
 
@@ -75,6 +75,11 @@ def exchange(path: str, request: dict, *, expected_uid: int = 0, timeout: int = 
 
 def lock_up(path: str | None = None, *, expected_uid: int = 0) -> None:
     """Turn Sas Mode off. FileNotFoundError: no Sas Mode actor is installed (nothing to turn off)."""
+    off(path, expected_uid=expected_uid)
+
+
+def off(path: str | None = None, *, expected_uid: int = 0) -> None:
+    """Ask a live actor to turn off; propagate FileNotFoundError when there is no actor socket."""
     answer = exchange(path or paths.SAS_APPROVAL_SOCKET, {"v": 1, "op": "off", "body": {}},
                       expected_uid=expected_uid, timeout=45)
     if answer != {"v": 1, "ok": True}:

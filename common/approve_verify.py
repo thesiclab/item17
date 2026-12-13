@@ -55,9 +55,14 @@ BATCH_MAX = 20
 BATCH_KINDS = ("touch", "window-open")
 BATCH_KEEP_S = 300             # how long the batch's counter is remembered (every member record lives at most 300 s)
 
-KINDS = ("touch", "window-open", "tier-change", "key-add", "key-remove")
+KINDS = ("touch", "window-open", "tier-change", "key-add", "key-remove", "sas-on")
 GATE_KINDS = KINDS
-SUBJECT_KINDS = ("touch", "window-open", "tier-change", "key-add")
+SUBJECT_KINDS = ("touch", "window-open", "tier-change", "key-add", "sas-on")
+SAS_CARD_TEXT = {
+    "full": ("For one hour your agent is root on this laptop. It can read sealed keys and change anything, and changes "
+             "can last after the hour ends. Everything is logged."),
+    "short": "Sas Mode on: touch YubiKey",
+}
 TIERS = ("free", "window", "touch")          # loosest first
 HOST_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")   # the site's host label ([operator] host_label)
 ALG_ES256 = -7
@@ -99,7 +104,7 @@ REASONS = frozenset((
     "rate busy too_big not_eligible last_credential record_replaced "
     "master_wrong master_locked master_unset master_spent fixed_row not_loosening tier_moved already_enrolled "
     "row_refused grant_used grant_expired grant_mismatch window_closed key_mismatch "
-    "desk_only desk_sig").split())
+    "desk_only desk_sig sas_on").split())
 
 RECORD_KEYS = frozenset(("v", "kind", "request", "host", "target_credential", "subject", "issued", "not_after",
                          "nonce", "rp_id", "origin"))
@@ -365,6 +370,11 @@ def check_subject(kind: str, subj, cfg: Config) -> None:
                 not TOKEN_RE.fullmatch(subj["enroll_token"]):
             raise bad
         _b64u(subj["credential_id"], 16, 1023)
+    elif kind == "sas-on":
+        if set(subj) != {"action", "card", "text"} or subj["action"] != "sas-on" or \
+                not isinstance(subj["card"], str) or subj["card"] not in SAS_CARD_TEXT or \
+                subj["text"] != SAS_CARD_TEXT[subj["card"]]:
+            raise bad
 
 
 def check_record(rec: dict, cfg: Config, now: int) -> None:
@@ -910,6 +920,8 @@ def verify(envelope: bytes, cfg: Config, approvers: dict[str, Credential], state
         signed_chal = batch_challenge(env.batch)
         batch_hex = signed_chal.hex()
     if env.proof == "master":
+        if rec["kind"] == "sas-on":
+            raise Refused("not_eligible", "Sas Mode needs a key of its own")
         _check_kind_pure(rec, MASTER, approvers, expect)                          # step 7
         return Verified(record=rec, record_bytes=env.record_bytes, challenge=chal, credential=MASTER,
                         sign_count=0, uv=False, be=False, bs=False,

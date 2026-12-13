@@ -25,6 +25,8 @@ Touch; a preset may mark an AI completion call as a read), lending a key (Touch)
 the session hook's rows. `tools/tiers-seed --catalog ... --answers ... --out tiers.json` builds the list once; it never
 overwrites one.
 
+See [Sas Mode on the laptop](sas-mode.md) for the separate one-hour root approval.
+
 ## The record and the envelope
 
 A request becomes a record (canonical JSON, `common/approve_canon.py`):

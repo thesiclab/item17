@@ -14,7 +14,9 @@ kernel names the caller (SO_PEERCRED); its user decides what it may ask:
       use     {"request","args_sha256"} -> {"ok":true} once
       cancel  {"request"} -> {"ok":true} before the grant is spent, only for the door that parked it
   the operator ([operator] user) and root: {"v":1,"op":...,"body":{...}} with op
-      reviews, pending, state, status, approvers, tiers, window/begin, tier/begin, lock_up, cancel, cancel/all
+      reviews, pending, state, status, approvers, tiers, window/begin, tier/begin, lock_up, cancel, cancel/all,
+      sas/begin, sas/off, sas/status. Only the operator can also use the door's park shape, and only for an
+      ordinary Touch call that can run without a grant during Sas Mode in their verified session scope.
   root and the signer users ([approve] signer_users, a touch service): also begin, finish, finish_batch (a key's
       proof; never the recovery phrase)
 A peer with no role is closed at accept; at most WORKERS_MAX connections are served at once.
@@ -53,6 +55,7 @@ from common import tiers_decide  # noqa: E402
 from common.door import LINE_MAX  # noqa: E402
 from common.log import Log  # noqa: E402
 from gate.verbs import secret_shaped  # noqa: E402
+from sasmode import access as sas_access, status as sas_status  # noqa: E402
 
 REQUEST_RE = re.compile(r"^q[0-9]{14}-[0-9a-f]{8}$")
 B64U_RE = re.compile(r"^[A-Za-z0-9_-]+$")
@@ -65,9 +68,10 @@ CANCEL_ALL_MAX = 200
 KEEP_S = 7 * 86400                 # an ended request is forgotten a week after its life
 STATE_MAX = 4 * 1024 * 1024
 REQUEST_LINE_MAX = 64 * 1024       # an operator or signer line (a finish carries an assertion)
+SAS_FULL_AT = (1, 5, 20)
 
 OPERATOR_OPS = ("reviews", "pending", "state", "status", "approvers", "tiers", "window/begin", "tier/begin",
-                "lock_up", "cancel", "cancel/all")
+                "sas/begin", "sas/off", "sas/status", "lock_up", "cancel", "cancel/all")
 SIGNER_OPS = ("begin", "finish", "finish_batch")
 
 
@@ -106,8 +110,15 @@ def printable(s, cap: int) -> str:
 
 def check_state(d) -> dict:
     """state.json, strictly (a lost "used" mark must never allow a second use)."""
-    if not isinstance(d, dict) or set(d) != {"v", "requests"} or d["v"] != 1 or not isinstance(d["requests"], dict):
+    if not isinstance(d, dict) or set(d) not in ({"v", "requests"}, {"v", "requests", "sas_cards"}) or \
+            type(d["v"]) is not int or d["v"] != 1 or not isinstance(d["requests"], dict):
         raise ValueError("state: keys")
+    # The pre-Sas state file has no card counter. Retain all of its requests, including spent grants.
+    cards = d.setdefault("sas_cards", {"asked": 0, "full": 0})
+    if not isinstance(cards, dict) or set(cards) != {"asked", "full"} or \
+            type(cards["asked"]) is not int or not 0 <= cards["asked"] < canon.INT_MAX or \
+            type(cards["full"]) is not int or cards["full"] != sum(n <= cards["asked"] for n in SAS_FULL_AT):
+        raise ValueError("state.sas_cards: counts")
     for rid, r in d["requests"].items():
         if not REQUEST_RE.fullmatch(rid) or not isinstance(r, dict) or set(r) != ENTRY_KEYS:
             raise ValueError("state.requests: entry keys")
@@ -156,7 +167,7 @@ class Gate:
         try:
             fd = os.open(self.state_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
         except FileNotFoundError:
-            return {"v": 1, "requests": {}}
+            return {"v": 1, "requests": {}, "sas_cards": {"asked": 0, "full": 0}}
         try:
             st = os.fstat(fd)
             if not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid() or st.st_mode & 0o077 or \
@@ -210,7 +221,7 @@ class Gate:
 
     # -------------------------------------------------------------- requests
 
-    def _new(self, kind: str, subject, title: str, **extra) -> tuple[str, dict]:
+    def _new(self, kind: str, subject, title: str, *, sas_cards: dict | None = None, **extra) -> tuple[str, dict]:
         now = self.now()
         rid = f"q{ts14(now)}-{av.subject_id8(subject)}"
         with self.lock:
@@ -227,10 +238,14 @@ class Gate:
                  "door": None, "tier": None, "args_sha256": None, "result": None, "actions": None, "peer": None}
             r.update(extra)
             self.requests[rid] = r
+            old_cards = self.data["sas_cards"]
+            if sas_cards is not None:
+                self.data["sas_cards"] = sas_cards
             try:
                 self.save()
-            except Bad:
+            except (Bad, OSError, canon.CanonError):
                 del self.requests[rid]
+                self.data["sas_cards"] = old_cards
                 raise
         self.ev("gate_request", request=rid, gate_kind=kind)
         return rid, r
@@ -328,6 +343,33 @@ class Gate:
                             f"Open the {self.acfg['window_s'] // 3600}-hour window")
         self.ev("window_request", request=rid, by=by)
         return {"v": 1, "ok": True, "request": rid, "link": self.link(rid)}
+
+    def op_sas_begin(self, body: dict) -> dict:
+        self._keys(body, set())
+        with self.lock:
+            if sas_status.operator_status()["on"]:
+                raise Bad("sas_on", "Sas Mode is already on")
+            if tiersmod.row(self._tiers(), "sas-on") is None:
+                raise Bad("not_eligible", "Sas On is missing from the tier list")
+            old = self.data["sas_cards"]
+            asked = old["asked"] + 1
+            full = asked in SAS_FULL_AT
+            card = "full" if full else "short"
+            text = av.SAS_CARD_TEXT[card]
+            rid, _r = self._new("sas-on", {"action": "sas-on", "card": card, "text": text}, text,
+                                sas_cards={"asked": asked, "full": old["full"] + full}, tier="touch")
+        return {"v": 1, "ok": True, "request": rid, "card": card, "text": text}
+
+    def op_sas_off(self, body: dict) -> dict:
+        self._keys(body, set())
+        a = self.call({"v": 1, "verb": "sas_off"})
+        if a.outcome != "ok":
+            raise Bad(a.reason or "bad_shape", a.lines[0])
+        return {"v": 1, "ok": True}
+
+    def op_sas_status(self, body: dict) -> dict:
+        self._keys(body, set())
+        return {"v": 1, "ok": True, **sas_status.operator_status()}
 
     def _tiers(self) -> dict:
         try:
@@ -656,7 +698,9 @@ class Gate:
     def _window(self) -> dict | None:
         return read_window(self.window_path, self.lockup_path, self.owner, self.now())
 
-    def park(self, msg: dict, peer: int) -> dict:
+    def park(self, msg: dict, peer: int, *, conn=None) -> dict:
+        # Other callers are never passed a socket here; the operator's park is Sas-only, not a door role.
+        sas_only = peer == self.operator_uid
         if set(msg) != {"v", "op", "actions", "args_sha256", "door", "summary"}:
             raise Bad("bad_shape", "park keys")
         acts, h, door, summary = msg["actions"], msg["args_sha256"], msg["door"], msg["summary"]
@@ -665,10 +709,22 @@ class Gate:
                 not isinstance(door, str) or not av.DOOR_RE.fullmatch(door) or \
                 not isinstance(summary, list) or not 1 <= len(summary) <= av.SUMMARY_LINES:
             raise Bad("bad_shape", "park fields")
+        doc = self._tiers()
+        window = self._window()
+        now = self.now()
+        dec = tiers_decide.decide(acts, doc, window, now)
+        if sas_only:
+            rows = (tiersmod.row(doc, act) for act in dec.rows)
+            if conn is not None and dec.reason == "touch" and \
+                    all(r is not None and not r["fixed"] and
+                        (r["tier"] != "window" or tiers_decide.window_is_open(window, now))
+                        for r in rows) and sas_access.skip_touch(conn, operator_uid=self.operator_uid):
+                self.ev("park_run", door=door, action=acts[0], tier="touch", reason="sas_on")
+                return {"v": 1, "verdict": "run", "tier": "free"}  # effective decision on the door wire
+            raise Bad("not_eligible", "this user may not park an action")
+
         # redacted before it is stored, listed or signed: the exact arguments stay bound by args_sha256
         summary = ["[redacted]" if secret_shaped(x) else printable(x, av.SUMMARY_CHARS) or "-" for x in summary]
-        doc, now = self._tiers(), self.now()
-        dec = tiers_decide.decide(acts, doc, self._window(), now)
 
         def tier_of(a: str) -> str:
             r = tiersmod.row(doc, a)
@@ -786,8 +842,8 @@ class Gate:
             return "operator"
         return None
 
-    def handle_line(self, line: bytes, uid: int | None) -> dict:
-        """One request line from the peer `uid` (SO_PEERCRED). Never raises."""
+    def handle_line(self, line: bytes, uid: int | None, *, conn=None) -> dict:
+        """One request from the peer `uid` (SO_PEERCRED); Sas also needs its connected socket. Never raises."""
         role = self.role(uid)
         try:
             if role is None:
@@ -803,6 +859,10 @@ class Gate:
                 if fn is None:
                     raise Bad("bad_shape", "op")
                 return fn(msg, uid)
+            if role == "operator" and msg.get("op") == "park":
+                if len(line) > LINE_MAX:
+                    raise Bad("too_big", "line")
+                return self.park(msg, uid, conn=conn)
             if set(msg) != {"v", "op", "body"} or not isinstance(msg["body"], dict):
                 raise Bad("bad_shape", "line keys")
             op = msg["op"]
@@ -875,7 +935,7 @@ class Server(ThreadingMixIn, UnixStreamServer):
             def handle(self):
                 uid = _peer_uid(self.connection)
                 line = _read_line(self.connection, REQUEST_LINE_MAX, time.monotonic() + REQUEST_TIME_S)
-                ans = gate.handle_line(line, uid)
+                ans = gate.handle_line(line, uid, conn=self.connection)
                 try:
                     self.connection.settimeout(REQUEST_TIME_S)
                     self.wfile.write(canon.canonical(ans) + b"\n")

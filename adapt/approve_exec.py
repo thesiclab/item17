@@ -1,8 +1,8 @@
 """The laptop executor: the only code that writes tiers, the window and grants, and it writes them only after a
-verified proof (docs/approve.md).
+verified proof (docs/approve.md). It starts Sas Mode only after a verified Sas On proof.
 
-It runs inside the root approval service (adapt/approve_service.py) and is called in-process: call(header, payload)
-takes one verb of adapt/approve_gate_exec.py (gate, lock_up, tier_tighten, tier_status, grant_use, gate_state) and
+It runs inside the root approval service (adapt/approve_gate.py) and is called in-process: call(header, payload)
+takes a verb of adapt/approve_gate_exec.py (including gate, lock_up and sas_off) and
 answers an Answer. Every approval goes through common/approve_verify.py: pure checks first, then one locked section
 that refuses a record signed before the last lock up, checks the recovery phrase when that is the proof (enrolment
 only), writes the nonce and the counter, and spends the phrase before anything acts. Any doubt refuses; nothing
@@ -11,14 +11,19 @@ here retries a step that changes state.
 
 from __future__ import annotations
 
+import subprocess
+import threading
 import time
 from dataclasses import dataclass
 from typing import Callable
 
+from adapt import approve_operator_wire as operator_wire
 from adapt.approve_gate_exec import GATE_HEADERS, GateExec, check_gate_header
 from common import approve_verify as av
 from common import config, paths
+from common import tiers as tiersmod
 from common.log import Log
+from sasmode import service as sas_service, status as sas_status
 
 GRANT_LIFE_RANGE = (300, 7200)     # tiers_decide.grant_matches refuses a grant that lives longer
 OPTIONAL_HEADERS = {"tier_tighten": {"from"}}   # the tier the operator saw; a row that moved since is refused
@@ -74,6 +79,8 @@ class Executor(GateExec):
         self.log = log or Log("approve-exec")
         self.alert_fn = alert or (lambda counts: None)
         self.state = av.State(p.state)
+        # Keep Sas transitions ordered without holding the approval state flock during a systemd or wire call.
+        self.sas_lifecycle = threading.Lock()
 
     # -------------------------------------------------------------- what the gate mixin needs
 
@@ -133,6 +140,31 @@ class Executor(GateExec):
             self.ev("exec_master", ok=True, reason="-", record_kind=v.record["kind"])
             self.alert({"master_used": 1})
         return done
+
+    def _start_sas(self, v: av.Verified) -> list[str]:
+        with self.sas_lifecycle:
+            with self.state.locked() as lock:
+                if sas_status.operator_status()["on"]:
+                    raise Refuse("sas_on", "Sas Mode is already on")
+                if tiersmod.row(self._tiers(), "sas-on") is None:
+                    raise Refuse("not_eligible", "Sas On is missing from the tier list")
+                self._commit(v, lock, self.now())
+            try:
+                sas_service.start()  # returns only when ready; stops the units on failure
+            except (OSError, RuntimeError, subprocess.SubprocessError) as e:
+                self.ev("exec_sas_start_failed", why=type(e).__name__)
+                raise Refuse("busy", "Sas Mode could not be turned on") from None
+        return ["SAS on"]
+
+    def v_sas_off(self, _h: dict, _p: bytes) -> tuple[list[str], int]:
+        with self.sas_lifecycle:
+            try:
+                operator_wire.off()
+            except FileNotFoundError:
+                pass
+            except (OSError, ValueError, RecursionError):
+                raise Refuse("busy", "Sas Mode could not be turned off") from None
+        return ["SAS off", "RESULT - ok test=skip undo=none"], 0
 
     # -------------------------------------------------------------- the one entry point
 

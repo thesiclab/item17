@@ -16,6 +16,7 @@ import socket
 import tempfile
 import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from unittest import mock
 
 from adapt import approve_exec as ax
@@ -122,6 +123,7 @@ class Base(unittest.TestCase):
                   "summary": ["push example/repo main", "2 commits"]},
         "window-open": {"window_s": 28800},
         "tier-change": {"row": "headless-claude", "from": "window", "to": "free"},
+        "sas-on": {"action": "sas-on", "card": "short", "text": "Sas Mode on: touch YubiKey"},
     }
 
     def rec(self, kind, **over):
@@ -226,6 +228,79 @@ class Window(Base):
         os.chmod(self.w.paths.gate_dir, 0o777)
         self.addCleanup(os.chmod, self.w.paths.gate_dir, 0o755)
         self.refused("bad_shape", self.gate(self.rec("window-open")))
+
+
+class SasLifecycle(Base):
+    def setUp(self):
+        super().setUp()
+        self.live = False
+        self.enterContext(mock.patch.object(ax.sas_status, "operator_status", side_effect=lambda: {
+            "on": self.live, "until": NOW + 3600 if self.live else None,
+        }))
+
+    def signed(self, rec, key=None):
+        env = envelope(rec, (key or self.w.key).assert_record(rec))
+        return {"v": 1, "verb": "gate", "envelope_bytes": len(env)}, env
+
+    def test_failed_start_reports_refusal_and_cannot_replay_the_same_proof(self):
+        args = self.signed(self.rec("sas-on"))
+        with mock.patch.object(ax.sas_service, "start", side_effect=OSError) as start:
+            self.refused("busy", self.w.call(*args))
+            self.refused("nonce_used", self.w.call(*args))
+            start.assert_called_once_with()
+
+    def test_sas_start_releases_approval_state_and_second_signed_request_cannot_renew(self):
+        rec, rec2 = self.rec("sas-on"), self.rec("sas-on", issued=NOW - 9)
+        first, second = self.signed(rec), self.signed(rec2, self.w.key2)
+        starting, checked = threading.Event(), threading.Event()
+        verify = self.w.ex._verify
+
+        def verifying(env, *args):
+            v = verify(env, *args)
+            if v.record["nonce"] == rec2["nonce"]:
+                checked.set()
+            return v
+
+        def start():
+            # State writers other than the Sas transitions still run while systemd starts Sas.
+            self.ok(self.call("gate_state"))
+            starting.set()
+            if not checked.wait(2):
+                raise AssertionError("the second signer never reached verification")
+            self.live = True
+
+        with mock.patch.object(av, "LOCK_WAIT_S", 0), mock.patch.object(self.w.ex, "_verify", verifying), \
+                mock.patch.object(ax.sas_service, "start", side_effect=start) as service, ThreadPoolExecutor(2) as pool:
+            a = pool.submit(self.w.call, *first)
+            self.assertTrue(starting.wait(2))
+            b = pool.submit(self.w.call, *second)
+            self.ok(a.result(timeout=3))
+            self.refused("sas_on", b.result(timeout=3))
+            service.assert_called_once_with()
+        self.assertEqual(set(self.nonces()), {rec["nonce"]})
+
+    def test_lock_up_revokes_an_in_flight_sas_approval_before_it_starts(self):
+        args = self.signed(self.rec("sas-on"))
+        verified, continue_to_commit = threading.Event(), threading.Event()
+        verify = self.w.ex._verify
+
+        def delayed(*args):
+            v = verify(*args)
+            verified.set()
+            if not continue_to_commit.wait(2):
+                raise AssertionError("Lock up did not finish")
+            return v
+
+        with mock.patch.object(self.w.ex, "_verify", delayed), mock.patch.object(ax.sas_service, "start") as start, \
+                ThreadPoolExecutor(1) as pool:
+            pending = pool.submit(self.w.call, *args)
+            try:
+                self.assertTrue(verified.wait(2))
+                self.ok(self.call("lock_up", by="terminal"))
+            finally:
+                continue_to_commit.set()
+            self.refused("expired", pending.result(timeout=2))
+            start.assert_not_called()
 
 
 class Grants(Base):

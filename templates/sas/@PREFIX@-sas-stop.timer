@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: Apache-2.0
+[Unit]
+Description=@PREFIX_TITLE@ Sas Mode one-hour stop timer
+After=@PREFIX@-sas.service
+BindsTo=@PREFIX@-sas.service
+PartOf=@PREFIX@-sas.service
+OnFailure=@PREFIX@-sas-stop.service
+
+[Timer]
+OnActiveSec=1h
+AccuracySec=1s
+Unit=@PREFIX@-sas-stop.service

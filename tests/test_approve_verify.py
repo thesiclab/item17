@@ -127,6 +127,7 @@ SUBJECTS = {
               "summary": ["open an issue on example/repo", "title: a test"]},
     "window-open": {"window_s": 28800},
     "tier-change": {"row": "route-write", "from": "window", "to": "free"},
+    "sas-on": {"action": "sas-on", "card": "short", "text": "Sas Mode on: touch YubiKey"},
 }
 
 
@@ -326,7 +327,7 @@ class TestAccepted(KeysMixin, unittest.TestCase):
             self.fx.run(envelope(rec, self.phone.assert_record(rec, count=0)))
 
     def test_each_kind(self):
-        for kind in ("touch", "window-open", "tier-change", "key-add"):
+        for kind in ("touch", "window-open", "tier-change", "key-add", "sas-on"):
             rec = self.fx.record(kind)
             self.fx.run(envelope(rec, self.es256.assert_record(rec)), kind)
 
@@ -744,7 +745,7 @@ class TestKeyRemove(KeysMixin, unittest.TestCase):
 
 class TestGateKinds(KeysMixin, unittest.TestCase):
     def test_request_id_names_the_subject(self):
-        for kind in ("touch", "window-open", "tier-change", "key-add"):
+        for kind in av.SUBJECT_KINDS:
             rec = self.fx.record(kind, request="q20300102120000-00000000")
             self.fx.refused("bad_shape", envelope(rec, self.es256.assert_record(rec)), kind)
 
@@ -760,6 +761,10 @@ class TestGateKinds(KeysMixin, unittest.TestCase):
             ("touch", dict(S["touch"], door="Gh")),
             ("window-open", {"window_s": 9 * 3600}), ("window-open", {"window_s": "8h"}),
             ("tier-change", dict(S["tier-change"], to="bogus")),
+            ("sas-on", dict(S["sas-on"], action="window-open")),
+            ("sas-on", dict(S["sas-on"], card="full")),  # short text cannot sign a full card
+            ("sas-on", dict(S["sas-on"], text="Sas Mode on: touch YubiKey.")),
+            ("sas-on", dict(S["sas-on"], card=["short"])),
             ("key-add", {"credential_id": "short", "spki_sha256": "cd" * 32, "label": "x", "enroll_token": "A" * 22}),
             ("key-add", {"credential_id": b64u(b"n" * 32), "spki_sha256": "cd" * 32, "label": "Bad",
                          "enroll_token": "A" * 22}),
@@ -806,7 +811,7 @@ class TestGateKinds(KeysMixin, unittest.TestCase):
 class TestMasterProof(KeysMixin, unittest.TestCase):
     """The recovery phrase as a proof (proof kind "master"): the executor checks the phrase, not this module."""
 
-    def test_the_phrase_does_anything_a_touch_does(self):
+    def test_recovery_proof_for_the_kinds_other_than_sas_on(self):
         for kind in ("touch", "window-open", "tier-change", "key-add"):
             rec = self.fx.record(kind)
             v = self.fx.verify(master_envelope(rec), kind)

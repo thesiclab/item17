@@ -84,6 +84,27 @@ def _approval_paths(b, s):
     return paths_by_template, units
 
 
+def _sas_paths(b, s):
+    names = paths.table(s)
+    units = {
+        "sas.service": names["SAS_UNIT"],
+        "sas-elevate.service": names["SAS_ELEVATE_UNIT"],
+        "sas-stop.timer": f"{s.prefix}-sas-stop.timer",
+        "sas-stop.service": f"{s.prefix}-sas-stop.service",
+    }
+    assets = {f"templates/sas/@PREFIX@-{name}": f"{UNIT_DIR}/{unit}" for name, unit in units.items()}
+    assets["tools/@PREFIX@-sas-root"] = names["SAS_ROOT_COMMAND"]
+    public = Path(names["SAS_STATUS"]).parent
+    logs = str(Path(names["SAS_COMMAND_LOG"]).parent)
+    b.array("SAS_UNITS", units.values())
+    b.array("SAS_FILES", assets.values())
+    b.array("SAS_LEASE_DIRS", [public, *(Path(names[key]).parent for key in
+                                        ("SAS_APPROVAL_SOCKET", "SAS_COMMAND_SOCKET", "SAS_BOOT_ID"))])
+    b.var("SAS_PUBLIC", public)
+    b.var("SAS_LOGS", logs)
+    return assets, logs
+
+
 def native_state(s):
     return f"/usr/local/lib/{s.prefix}-native-install"
 
@@ -137,13 +158,14 @@ fi
 
 
 def framework_files(repo):
-    for dirname in ("common", "manifest", "mint", "gate", "bridge", "agentgateway", "client/item17_client"):
+    for dirname in ("common", "manifest", "mint", "gate", "bridge", "agentgateway", "client/item17_client", "sasmode"):
         yield from sorted((repo / dirname).glob("*.py"))
     yield repo / "adapt/telegram_shim.py"
     for name in ("approve_gate", "approve_exec", "approve_gate_exec", "approve_operator_wire", "approve_touch"):
         yield repo / f"adapt/{name}.py"
-    for name in ("tiers-seed", "approve-enroll", "approve-master-set"):
+    for name in ("tiers-seed", "approve-enroll", "approve-master-set", "item17-operator-shell"):
         yield repo / f"tools/{name}"
+    yield repo / "hooks/session_gate.py"
     yield repo / "common/wordlist_eff_large.txt"
     yield from sorted((repo / "templates/approve").glob("*.json"))
     yield repo / "install/native_runtime.py"
@@ -252,7 +274,8 @@ def service_ids(count, etc=Path("/etc")):
 def build_install(s, repo, gid, gateway, ids=()):
     b = profile_bundle("install", "install empty Trailcam pipe", s)
     source = repo / "install/credential-status/provider.py"
-    provider = source.read_bytes().replace(b"@SAS_STATUS@", os.fsencode(paths.table(s)["SAS_STATUS"]))
+    site_paths = paths.table(s)
+    provider = source.read_bytes().replace(b"@SAS_STATUS@", os.fsencode(site_paths["SAS_STATUS"]))
     status = credential_status.build(s, repo, provider=provider, gid=gid)
     for p, data in status.files.items():
         b.add(p, data, status.modes[p])
@@ -260,6 +283,7 @@ def build_install(s, repo, gid, gateway, ids=()):
     b.arrays.extend(status.arrays)
     users, core_units, adapter, trees = layout(s)
     approvals, approval_units = _approval_paths(b, s)
+    sas, _ = _sas_paths(b, s)
     b.array("USERS", users)
     b.array("IDS", ids)
     b.array("CORE_UNITS", core_units)
@@ -276,16 +300,23 @@ def build_install(s, repo, gid, gateway, ids=()):
         if rel == "client/item17_client/_stamp.py":
             b.add(f"{s.fw_lib}/{rel}", client_stamp.render(s))
         else:
-            mode = 0o755 if rel.startswith("tools/") and os.access(source, os.X_OK) else 0o644
+            executable = rel.startswith(("tools/", "hooks/")) and os.access(source, os.X_OK)
+            mode = 0o755 if executable else 0o644
             b.add(f"{s.fw_lib}/{rel}", source.read_bytes(), mode)
     b.add(f"{s.fw_lib}/SITE", f"{s.etc}/site.toml\n")
     b.add(f"{s.etc}/site.toml", site_text(repo, s.operator))
     b.add(f"{s.etc}/native-owner", s.operator + "\n")
     for name, path in approvals.items():
         b.add(path, render.fill((repo / "templates/approve" / name).read_text(), s, name))
-    approve_paths = paths.table(s)
-    tiers_path = Path(approve_paths["TIERS"])
-    if not tiers_path.is_relative_to(approve_paths["APPROVE_ETC"]) or ".." in tiers_path.parts:
+    for name, path in sas.items():
+        text = render.fill((repo / name).read_text(), s, name)
+        if path == site_paths["SAS_ROOT_COMMAND"]:
+            b.add(f"{s.fw_lib}/tools/{Path(path).name}", text, 0o755)
+            b.add(path, text, 0o755)
+        else:
+            b.add(path, text)
+    tiers_path = Path(site_paths["TIERS"])
+    if not tiers_path.is_relative_to(site_paths["APPROVE_ETC"]) or ".." in tiers_path.parts:
         raise ValueError("native tier list must be under the approval configuration directory")
     b.var("TIERS", tiers_path)
     cfg, record = native_runtime.gateway_config({})
@@ -321,7 +352,8 @@ check 'no active install record' absent "$STATE/current"
 for p in "$LIB_NATIVE.d" "/usr/local/lib/$PREFIX-fw-install" "/usr/local/lib/$PREFIX-agw"; do
     check "no full-core footprint $p" absent "$ROOT$p"
 done
-for p in "${TREES[@]}" "${CORE_PATHS[@]}" "${APPROVAL_FILES[@]}" "${RUNTIME_DIRS[@]}" "$CREDS_DROPIN"; do
+for p in "${TREES[@]}" "${CORE_PATHS[@]}" "${APPROVAL_FILES[@]}" "${RUNTIME_DIRS[@]}" "$CREDS_DROPIN" \
+         "${SAS_FILES[@]}" "${SAS_LEASE_DIRS[@]}" "$SAS_LOGS"; do
     check "fresh native destination $p" absent "$ROOT$p"
     check "trusted parent of $p" safe_parent "$(dirname "$ROOT$p")"
 done
@@ -330,7 +362,7 @@ if [[ "$SIMULATE" != 1 ]]; then
     check 'dedicated IDs reserved for all service accounts' test "${#IDS[@]}" = "${#USERS[@]}"
     for uid in "${IDS[@]}"; do check "unused account ID $uid" no_account "$uid"; done
     check 'no competing notifier account' no_account "job-$PREFIX-notifier"
-    for u in "${ALL_UNITS[@]}"; do check "fresh unit $u" no_unit "$u"; done
+    for u in "${ALL_UNITS[@]}" "${SAS_UNITS[@]}"; do check "fresh unit $u" no_unit "$u"; done
     check 'no competing notifier unit' no_unit "$PREFIX-job-$PREFIX-notifier.service"
     check 'no competing firewall table' absent_table
     for port in "$AGW_PORT" "$ADAPT_PORT"; do
@@ -343,6 +375,7 @@ fi
               "Install framework and config under $LIB_NATIVE and $ETC; add units under $UNIT_DIR.",
               "Generate a local mint signing key and enable ${CORE_UNITS[*]}.",
               "Stage local approvals (not enabled): ${APPROVAL_FILES[*]}; seed the approval tier list.",
+              "Stage Sas Mode units and install its root command; leave Sas Mode Off.",
               "Create dedicated accounts and restrict local gateway access to the gate; no job, route, or seal is installed.",
               *status.plan]
     b.apply = r'''
@@ -363,6 +396,7 @@ install -d -m 0700 "$ROOT/var/lib/$PREFIX-mint/keys" "$(dirname "$ROOT$SEAL")"
 if [[ "$SIMULATE" != 1 ]]; then chown -R "$PREFIX-mint:$PREFIX-mint" "/var/lib/$PREFIX-mint"; fi
 install -d -m 0755 "$ROOT$APPROVE_ETC" "$ROOT$APPROVE_STATE" "$(dirname "$ROOT$TIERS")"
 install -d -m 0700 "$ROOT$APPROVE_STATE/exec"
+install -d -m 0755 -- "$ROOT$SAS_PUBLIC"
 "${NATIVE_SIM_PY:-$NATIVE_PY}" -IB "$ROOT$LIB_NATIVE/tools/tiers-seed" \
     --catalog "$ROOT$LIB_NATIVE/templates/approve/tiers-catalog.json" \
     --answers "$ROOT$LIB_NATIVE/templates/approve/tiers-answers.json" --out "$ROOT$TIERS"
@@ -432,7 +466,8 @@ profile_paths() {
 
 
 REMOVAL_PATHS = PROFILE_PATHS + r'''
-for p in "${TREES[@]}" "${CORE_PATHS[@]}" "${APPROVAL_FILES[@]}" "$CREDS_DROPIN"; do
+for p in "${TREES[@]}" "${CORE_PATHS[@]}" "${APPROVAL_FILES[@]}" "$CREDS_DROPIN" \
+         "${SAS_FILES[@]}" "${SAS_LEASE_DIRS[@]}" "$SAS_LOGS"; do
     safe_parent "$(dirname "$ROOT$p")" || die "unsafe parent of $p"
     [[ ! -L "$ROOT$p" ]] || die "replaced path: $p"
 done
@@ -463,7 +498,27 @@ fi
 '''
 
 
-REMOVE_CORE = r'''
+STOP_SAS = r'''
+stop_sas() {
+    local u
+    local -a installed_units=()
+    for u in "${SAS_UNITS[@]}"; do
+        if [[ -f "$ROOT$UNIT_DIR/$u" ]]; then installed_units+=("$u"); fi
+    done
+    if ((${#installed_units[@]})); then root_cmd systemctl stop -- "${installed_units[@]}"; fi
+}
+'''
+
+
+SAS_STATE = r'''
+clear_sas_state() {
+    rm -rf -- "${SAS_LEASE_DIRS[@]/#/$ROOT}"
+}
+'''
+
+
+REMOVE_CORE = STOP_SAS + SAS_STATE + r'''
+stop_sas
 for ((i=${#APPROVAL_UNITS[@]}-1; i>=0; --i)); do
     u=${APPROVAL_UNITS[i]}
     if [[ -f "$ROOT$UNIT_DIR/$u" ]]; then root_cmd systemctl disable --now "$u"; fi
@@ -472,7 +527,9 @@ for ((i=${#CORE_UNITS[@]}-1; i>=0; --i)); do
     u=${CORE_UNITS[i]}
     if [[ -f "$ROOT$UNIT_DIR/$u" ]]; then root_cmd systemctl disable --now "$u"; fi
 done
-rm -f -- "${CORE_PATHS[@]/#/$ROOT}" "${APPROVAL_FILES[@]/#/$ROOT}"
+rm -f -- "${CORE_PATHS[@]/#/$ROOT}" "${APPROVAL_FILES[@]/#/$ROOT}" "${SAS_FILES[@]/#/$ROOT}"
+clear_sas_state
+rm -rf -- "$ROOT$SAS_LOGS"
 for p in "${TREES[@]}"; do rm -rf -- "$ROOT$p"; done
 root_cmd systemctl daemon-reload
 if [[ "$SIMULATE" == 1 ]] || systemctl is-active --quiet systemd-udevd.service; then
@@ -495,7 +552,8 @@ if [[ -f "$STATE/accounts-$TS" ]]; then
     done <"$STATE/accounts-$TS"
 fi
 rm -f -- "$STATE/current"
-for p in "${CORE_PATHS[@]}" "${APPROVAL_FILES[@]}" "${TREES[@]}" "$STATE/current"; do
+for p in "${CORE_PATHS[@]}" "${APPROVAL_FILES[@]}" "${TREES[@]}" "${SAS_FILES[@]}" \
+         "${SAS_LEASE_DIRS[@]}" "$SAS_LOGS" "$STATE/current"; do
     absent "$ROOT${p#"$ROOT"}" || die "native path still present: $p"
 done
 info 'TEST: native pipe removed.'
@@ -510,7 +568,8 @@ def profile_paths(b, s):
     b.array("TREES", trees)
     b.array("CORE_PATHS", [f"{UNIT_DIR}/{u}" for u in core])
     approvals, _ = _approval_paths(b, s)
-    return core, adapter, trees, approvals
+    sas, sas_logs = _sas_paths(b, s)
+    return core, trees, approvals, sas, sas_logs
 
 
 def owned_profile(root, s):
@@ -542,10 +601,11 @@ def build_uninstall(s, root):
     b = profile_bundle("uninstall", "uninstall empty Trailcam pipe", s)
     status_unit = credential_status.UNIT
     units = [f"{status_unit}.socket", f"{status_unit}.service"]
-    core, _, trees, approvals = profile_paths(b, s)
+    core, trees, approvals, sas, sas_logs = profile_paths(b, s)
     b.var("INSTALL_UNDO", installed.name)
     b.var("STATUS_DIR", f"/run/{status_unit}")
-    b.array("COPY", trees + [credential_status.LIB] + [f"{UNIT_DIR}/{u}" for u in core + units] + list(approvals.values()))
+    b.array("COPY", [*trees, credential_status.LIB, *(f"{UNIT_DIR}/{u}" for u in core + units),
+                     *approvals.values(), *sas.values(), sas_logs])
     b.array("ENABLE", core + units[:1])
     b.var("STATUS_SERVICE", units[1])
     b.checks += REMOVAL_PATHS
@@ -564,8 +624,10 @@ fi
 '''
     b.plan = ["Remove only this profile using its install undo; no job classes or seals may remain.",
               "Remove local approval assets: ${APPROVAL_FILES[*]}.",
+              "Stop Sas Mode and remove its units, command and lease state; do not save the lease.",
               "Save the empty profile and service account IDs privately so a failed removal can be reversed."]
-    b.apply = SNAPSHOT + r'''
+    b.apply = SNAPSHOT + STOP_SAS + r'''
+stop_sas
 SAVE="$STATE/uninstall-$TS.before"
 save
 cp -- "$STATE/current" "$SAVE/current"
@@ -578,6 +640,7 @@ ITEM17_CONFIRMED=1 bash "$STATE/$INSTALL_UNDO" --yes
 info 'TEST: native payload and active services removed'
 v 'removed active profile record' absent "$STATE/current"
 for p in "${COPY[@]}"; do v "removed $p" absent "$ROOT$p"; done
+for p in "${SAS_LEASE_DIRS[@]}"; do v "removed $p" absent "$ROOT$p"; done
 v 'removed status runtime directory' absent "$ROOT$STATUS_DIR"
 v 'removed approval runtime directory' absent "$ROOT/run/$PREFIX-approve"
 for u in "${USERS[@]}"; do v "removed runtime directory $u" absent "$ROOT/run/$u"; done
@@ -585,19 +648,21 @@ if [[ "$SIMULATE" != 1 ]]; then
     v 'native firewall table removed' absent_table
     for u in "${USERS[@]}"; do v "removed account $u" no_account "$u"; done
     inactive() { ! systemctl is-active --quiet "$1"; }
-    for u in "${ENABLE[@]}" "${APPROVAL_UNITS[@]}" "$STATUS_SERVICE"; do v "inactive $u" inactive "$u"; done
+    for u in "${ENABLE[@]}" "${APPROVAL_UNITS[@]}" "${SAS_UNITS[@]}" "$STATUS_SERVICE"; do v "inactive $u" inactive "$u"; done
 fi
 '''
-    b.undo = SNAPSHOT + r'''
+    b.undo = SNAPSHOT + SAS_STATE + r'''
 SAVE="$STATE/uninstall-$TS.before"
 [[ -f "$SAVE/removing" ]] || exit 0
 say 'Restore the saved empty native pipe (including its original mint keys)'
 if [[ ${ITEM17_ROLLBACK:-} != 1 ]]; then
     absent "$STATE/current" || die 'another native install is active'
-    for p in "${COPY[@]}"; do absent "$ROOT$p" || die "refusing to replace $p"; done
+    for p in "${COPY[@]}" "${SAS_LEASE_DIRS[@]}"; do absent "$ROOT$p" || die "refusing to replace $p"; done
     confirm
 fi
-for p in "${COPY[@]}"; do safe_parent "$(dirname "$ROOT$p")" || die "unsafe restore parent: $p"; done
+for p in "${COPY[@]}" "${SAS_LEASE_DIRS[@]}"; do
+    safe_parent "$(dirname "$ROOT$p")" || die "unsafe restore parent: $p"
+done
 if [[ "$SIMULATE" != 1 ]]; then
     while read -r name uid gid; do
         if ! getent group "$name" >/dev/null; then groupadd --system --gid "$gid" "$name"; fi
@@ -608,6 +673,8 @@ if [[ "$SIMULATE" != 1 ]]; then
     done <"$SAVE/accounts"
 fi
 restore
+clear_sas_state
+install -d -m 0755 -- "$ROOT$SAS_PUBLIC"
 cp -- "$SAVE/current" "$STATE/current"
 root_cmd systemctl daemon-reload
 if [[ "$SIMULATE" == 1 ]] || systemctl is-active --quiet systemd-udevd.service; then

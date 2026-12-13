@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: Apache-2.0
+[Unit]
+Description=@PREFIX_TITLE@ Sas Mode root command service
+After=@PREFIX@-sas.service
+BindsTo=@PREFIX@-sas.service
+PartOf=@PREFIX@-sas.service
+OnFailure=@PREFIX@-sas-stop.service
+
+[Service]
+Type=notify
+NotifyAccess=main
+ExecStart=@PY@ -IB @FW_LIB@/sasmode/elevate.py
+TimeoutStartSec=15s
+TimeoutStopSec=5s
+KillMode=control-group
+OOMPolicy=kill
+RuntimeDirectory=@PREFIX@-sas-elevate
+RuntimeDirectoryMode=0755
+LogsDirectory=@PREFIX@-elevate
+LogsDirectoryMode=0700
+UMask=0077
+LimitCORE=0

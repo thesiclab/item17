@@ -86,10 +86,22 @@ class NativeTests(unittest.TestCase):
                                               'etc/systemd/system/trailcam-approve-touch.service',
                                               'etc/udev/rules.d/72-trailcam-approve-touch.rules',
                                               'usr/local/lib/trailcam-fw/adapt/approve_touch.py')]
+            sas_units = [root / f'etc/systemd/system/trailcam-sas{suffix}' for suffix in
+                         ('.service', '-elevate.service', '-stop.timer', '-stop.service')]
+            fw = root / 'usr/local/lib/trailcam-fw'
+            sas_tools = [root / 'usr/local/bin/trailcam-sas-root', fw / 'tools/trailcam-sas-root',
+                         fw / 'tools/item17-operator-shell']
+            sas_assets = [*sas_units, *sas_tools, fw / 'sasmode/service.py', fw / 'sasmode/elevate.py',
+                          fw / 'common/session_scope.py', fw / 'hooks/session_gate.py']
+            status = root / 'srv/pub/trailcam-mode/status.json'
+            sas_runtime = [root / 'run' / d for d in ('trailcam-sas-approval', 'trailcam-sas-elevate', 'trailcam-mode')]
+            log = root / 'var/log/trailcam-elevate/root-commands.jsonl'
             result = self.run_bundle(bundle, root, answer='n')
             self.assertEqual(result.returncode, 0, result.stdout)
             self.assertFalse(cfg.exists())
             self.assertFalse(any(p.exists() for p in desk_assets))
+            self.assertFalse(any(p.exists() for p in sas_assets))
+            self.assertFalse(status.parent.exists())
             result = self.run_bundle(bundle, root)
             self.assertEqual(result.returncode, 0, result.stdout)
             self.assertIn('TEST: empty policy', result.stdout)
@@ -100,6 +112,14 @@ class NativeTests(unittest.TestCase):
             self.assertTrue(all(p.is_file() for p in desk_assets))
             self.assertIn('72-trailcam-approve-touch.rules', result.stdout)
             self.assertFalse(any('trailcam-approve' in line for line in result.stdout.splitlines()
+                                 if 'SIM (not run): systemctl enable --now' in line))
+            self.assertTrue(all(p.is_file() for p in sas_assets))
+            for tool in sas_tools:
+                self.assertEqual(tool.stat().st_mode & 0o777, 0o755)
+            self.assertEqual(status.parent.stat().st_mode & 0o777, 0o755)
+            self.assertFalse(status.exists())
+            self.assertNotIn('systemctl start trailcam-sas', result.stdout)
+            self.assertFalse(any('trailcam-sas' in line for line in result.stdout.splitlines()
                                  if 'SIM (not run): systemctl enable --now' in line))
             site_file = root / 'etc/trailcam/site.toml'
             site_text = site_file.read_text().replace('rp_id = ""', 'rp_id = "approve.example.org"')
@@ -157,6 +177,14 @@ class NativeTests(unittest.TestCase):
             self.assertTrue(key.exists())
             status_dir.unlink()
             moved.rename(status_dir)
+            # Volatile Sas state may exist when uninstall runs, but is never part of the snapshot.
+            status.write_text('{"mode":"sas"}')
+            for directory in sas_runtime:
+                directory.mkdir(parents=True, exist_ok=True)
+                (directory / 'live').touch()
+            log.parent.mkdir(parents=True, mode=0o700)
+            log.write_text('{"command":"id -u"}\n')
+            log.chmod(0o600)
             result = self.run_bundle(native.build_uninstall(self.site, root), root, suffix='02')
             self.assertEqual(result.returncode, 0, result.stdout)
             self.assertFalse(cfg.exists())
@@ -165,6 +193,12 @@ class NativeTests(unittest.TestCase):
             self.assertFalse(pub.exists())
             self.assertIn('72-trailcam-approve-touch.rules', result.stdout)
             self.assertFalse(status_provider.exists())
+            self.assertFalse(any(p.exists() for p in sas_assets))
+            self.assertFalse(any(p.exists() for p in [status.parent, log.parent, *sas_runtime]))
+            self.assertIn('systemctl stop -- trailcam-sas.service trailcam-sas-elevate.service', result.stdout)
+            saved = state / 'uninstall-20261211T000002.before'
+            self.assertFalse((saved / status.relative_to(root)).exists())
+            self.assertFalse(any((saved / p.relative_to(root)).exists() for p in sas_runtime))
             restore = state / 'undo-native-uninstall-20261211T000002.sh'
             result = subprocess.run(['bash', str(restore), '--yes'], text=True, capture_output=True, timeout=10,
                                     env=dict(native.ENV, SIMULATE='1', ROOT=str(root)))
@@ -176,6 +210,15 @@ class NativeTests(unittest.TestCase):
             self.assertTrue(all(p.is_file() for p in desk_assets))
             self.assertEqual(site_file.read_text(), site_text)
             self.assertEqual(pub.read_text(), 'site approval key')
+            self.assertTrue(all(p.is_file() for p in sas_assets))
+            self.assertEqual(status.parent.stat().st_mode & 0o777, 0o755)
+            self.assertFalse(status.exists())
+            self.assertFalse(any(p.exists() for p in sas_runtime))
+            self.assertEqual(log.read_text(), '{"command":"id -u"}\n')
+            self.assertEqual(log.stat().st_mode & 0o777, 0o600)
+            self.assertNotIn('systemctl start trailcam-sas', result.stdout)
+            self.assertFalse(any('trailcam-sas' in line for line in result.stdout.splitlines()
+                                 if 'SIM (not run): systemctl enable --now' in line))
 
     def test_failed_install_and_failed_uninstall_restore(self):
         with tempfile.TemporaryDirectory(dir=REPO) as scratch:
@@ -188,8 +231,14 @@ class NativeTests(unittest.TestCase):
             self.assertFalse((root / 'etc/trailcam').exists())
             self.assertFalse((root / credential_status.LIB.lstrip('/')).exists())
             self.assertFalse(list((root / 'etc/systemd/system').iterdir()))
+            command = root / 'usr/local/bin/trailcam-sas-root'
+            public = root / 'srv/pub/trailcam-mode'
+            self.assertFalse(command.exists())
+            self.assertFalse(public.exists())
             result = self.run_bundle(self.install_bundle(root), root, suffix='02')
             self.assertEqual(result.returncode, 0, result.stdout)
+            status = public / 'status.json'
+            status.write_text('{"mode":"sas"}')
             remove = native.build_uninstall(self.site, root)
             remove.verify += '\nv "forced removal TEST failure" false\n'
             result = self.run_bundle(remove, root, suffix='03')
@@ -197,6 +246,9 @@ class NativeTests(unittest.TestCase):
             self.assertIn('empty native pipe restored', result.stdout)
             self.assertTrue((root / 'etc/trailcam/native-owner').exists())
             self.assertTrue((root / credential_status.LIB.lstrip('/')).is_dir())
+            self.assertTrue(command.is_file())
+            self.assertTrue(public.is_dir())
+            self.assertFalse(status.exists())
 
     def test_service_ids_exclude_delegated_user_and_group_ranges(self):
         with tempfile.TemporaryDirectory() as tmp:

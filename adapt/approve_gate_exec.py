@@ -5,10 +5,12 @@ the config. Verbs (one call each, from the approval service in the same root pro
 
   gate          envelope (record v2 of a gate kind + proof): touch -> grants/<request>.json; window-open ->
                 window.json (now + window_s); tier-change -> tiers.json (loosen, never a fixed row); key-add ->
-                approvers.json (through the enrolment module); key-remove -> revoked.json and approvers.json
+                approvers.json (through the enrolment module); key-remove -> revoked.json and approvers.json;
+                sas-on -> start the local Sas service
   lock_up       no proof (it only removes power): under the state lock, lockup.json is written before closing the
                 window; every approval made before `at` is refused from then on (a record at commit, a grant at
                 spend, the window as the doors read it). Only then, with the lock released, is Sas Mode turned off
+  sas_off       no proof: turn Sas Mode off without touching the window or grants
   tier_tighten  no proof (it only removes power): one row gets stricter
   grant_use     a door spends a grant once (tiers_decide.grant_matches decides whether it matches)
   gate_state    read for the operator, plus housekeeping: an expired window is closed here
@@ -39,6 +41,7 @@ GRANT_KEEP_S = 7 * 86400
 GATE_HEADERS = {
     "gate": {"v", "verb", "envelope_bytes"},
     "lock_up": {"v", "verb", "by"},
+    "sas_off": {"v", "verb"},
     "tier_tighten": {"v", "verb", "row", "to", "by"},
     "tier_status": {"v", "verb"},
     "grant_use": {"v", "verb", "request", "args_sha256"},
@@ -102,7 +105,7 @@ def _grant_before_lockup(g: dict, lk: int | None) -> bool:
 class GateExec:
     """Mixin: needs self.p (Paths with gate_dir, tiers, master, master_attempts, approvers), self.owner (the uid
     that owns the tier list: root), self.state, self.now(), self.ev(), self.alert(), self._config(), self._verify(),
-    self._commit(), and the module's Refuse (self.R)."""
+    self._commit(), self._start_sas(), self.sas_lifecycle, and the module's Refuse (self.R)."""
 
     # -------------------------------------------------------------- files
 
@@ -266,13 +269,16 @@ class GateExec:
         if v.record["kind"] != kind:
             raise self.R("bad_shape", "record kind changed")
         new = self._parse_new_key(v, c) if kind == "key-add" else None     # before commit: no nonce spent on it
-        with self.state.locked() as lock:
-            if kind == "tier-change":    # again inside the lock, before the nonce is spent
-                r = tiersmod.row(self._tiers(), v.record["subject"]["row"])
-                if r is None or r["tier"] != v.record["subject"]["from"]:
-                    raise self.R("tier_moved", "the row changed since the request was made")
-            self._commit(v, lock, self.now())
-            lines = self._gate_act(v, lock, c, new)
+        if kind == "sas-on":
+            lines = self._start_sas(v)
+        else:
+            with self.state.locked() as lock:
+                if kind == "tier-change":    # again inside the lock, before the nonce is spent
+                    r = tiersmod.row(self._tiers(), v.record["subject"]["row"])
+                    if r is None or r["tier"] != v.record["subject"]["from"]:
+                        raise self.R("tier_moved", "the row changed since the request was made")
+                self._commit(v, lock, self.now())
+                lines = self._gate_act(v, lock, c, new)
         self.ev("exec_gate", record_kind=kind, request=v.record["request"], by=self._by(v),
                 batch=v.batch[:8] if v.batch else "-")
         return lines + ["RESULT - ok test=skip undo=none"], 0
@@ -335,6 +341,28 @@ class GateExec:
     # -------------------------------------------------------------- free verbs: they only remove power
 
     def v_lock_up(self, h: dict, _p: bytes) -> tuple[list[str], int]:
+        sas_failed = False
+        with self.sas_lifecycle:
+            try:
+                marker_written, had, left = self._revoke_gate(h["by"])
+            finally:
+                # The approval state flock is released before contacting the Sas actor.
+                try:
+                    operator_wire.lock_up()
+                except FileNotFoundError:
+                    pass
+                except (OSError, ValueError, RecursionError):
+                    sas_failed = True
+        if not marker_written:
+            raise self.R("bad_shape", "lock up could not write its marker")
+        if sas_failed:
+            raise self.R("busy", "locked up, but Sas Mode could not be turned off", code=1)
+        self.ev("exec_lock_up", by=h["by"], window_left_s=left if had else None)
+        return [f"LOCKED window={'closed-now' if had else 'was-closed'} left_s={left if had else 0}",
+                "RESULT - ok test=skip undo=none"], 0
+
+    def _revoke_gate(self, by: str) -> tuple[bool, bool, int]:
+        """Write the Lock up marker and close the window; do not contact the Sas actor under the state flock."""
         self._gate_dirs()
         with self.state.locked() as lock:
             # the clock is read only now, under the lock, so `at` cannot predate a grant already committed; and the
@@ -348,7 +376,7 @@ class GateExec:
             at = max(now, previous) if previous is not None else now
             marker_written = False
             try:
-                self._gate_write(lock, self._gate_path("lockup.json"), {"v": 1, "at": at, "by": h["by"]})
+                self._gate_write(lock, self._gate_path("lockup.json"), {"v": 1, "at": at, "by": by})
                 marker_written = True
             except OSError:
                 pass               # still close the window and turn Sas Mode off before answering the failure
@@ -359,22 +387,7 @@ class GateExec:
             left = max(0, w["not_after"] - now) if isinstance(w, dict) and isinstance(w.get("not_after"), int) \
                 else 0
             had = self._gate_remove(lock, self._gate_path("window.json"))
-        # local approvals are revoked and the lock released: the Sas exchange (which may wait for its timeout)
-        # holds up no grant spend and no door, and its result is reported on its own
-        sas_failed = False
-        try:
-            operator_wire.lock_up()
-        except FileNotFoundError:
-            pass                   # no Sas Mode actor is installed: nothing to turn off
-        except (OSError, ValueError, RecursionError):
-            sas_failed = True      # locked up locally; say Sas Mode may still be on
-        if not marker_written:
-            raise self.R("bad_shape", "lock up could not write its marker")
-        if sas_failed:
-            raise self.R("busy", "locked up, but Sas Mode could not be turned off", code=1)
-        self.ev("exec_lock_up", by=h["by"], window_left_s=left if had else None)
-        return [f"LOCKED window={'closed-now' if had else 'was-closed'} left_s={left if had else 0}",
-                "RESULT - ok test=skip undo=none"], 0
+        return marker_written, had, left
 
     def v_tier_status(self, _h: dict, _p: bytes) -> tuple[list[str], int]:
         self._tiers()  # Verify the executor can read its policy, without touching state or the approval queue.
