@@ -48,8 +48,7 @@ The tests carry the Open WebUI and GitHub doors: `tests/fixtures/doors/`.
 
 ## Add, remove, check
 
-As root, from the installed framework (`/usr/local/lib/<prefix>-fw`); Trailcam runs these for you with
-`trailcam door add|remove|doctor` and `trailcam seal`:
+As root, from the installed framework (`/usr/local/lib/<prefix>-fw`):
 
 ```sh
 tools/item17-native door add open-webui.json
@@ -57,6 +56,9 @@ tools/item17-native door remove open-webui
 tools/item17-native door doctor
 tools/item17-native seal NAME --for api.example.com --test /v1/me [--header X-Api-Key]
 ```
+
+> **Experimental:** `trailcam door add|remove|doctor` and `trailcam seal` are planned Trailcam shortcuts for these
+> commands. They are experimental and probably do not work yet; use `tools/item17-native` as shown above.
 
 `door add` shows its plan, asks `y/N`, reads the key at a hidden prompt (or from stdin, for a vault reader piping it),
 writes its undo, then runs three steps in this order and stops at the first failure:
