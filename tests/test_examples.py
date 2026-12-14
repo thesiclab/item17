@@ -56,7 +56,7 @@ class Examples(unittest.TestCase):
         with config.using(self.site()):
             ms = load_dir(CLASSES)
             self.assertEqual(sorted(ms), ["agent-weekly", "approve-push", "backup", "claude-digest", "daily-score", "key-sweep",
-                                          "publish-report", "status-bot"])
+                                          "publish-report", "status-bot", "wallet-subs"])
             for m in ms.values():
                 files = generate.files_for(m)
                 self.assertIn(f"/etc/systemd/system/i17-job-{m.job_class}.service", files)

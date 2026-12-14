@@ -109,3 +109,10 @@ jobs/approve_push/push.py	*	approvals@example.invalid	the VAPID contact default,
 docs/approve.md	*	fcm.googleapis.com	Chrome's public Web Push service: the only push host phone alerts use
 tests/test_native.py	*	*	sample page and device addresses (private ones the page accepts, public ones it refuses) for approve-page setup
 docs/trailcam-native.md	*	*	sample private page and device addresses (100.64.0.x) in the approve-page setup example
+wallet/conf.py	*	mainnet.base.org	Base's public RPC, the default for chain 8453
+wallet/conf.py	*	sepolia.base.org	Base Sepolia's public RPC, the default for chain 84532
+tests/wallet_fork.py	*	mainnet.base.org	the public RPC the fork tests fork from
+tests/test_wallet_fork.py	*	mainnet.base.org	a config value in the module-choice test (never contacted there)
+docs/wallet.md	*	mainnet.base.org	the default RPC, documented
+docs/wallet.md	*	sepolia.base.org	the testnet RPC, documented
+tests/wallet_e2e_sepolia.py	*	faucet.circle.com	Circle's public testnet USDC faucet, named for the manual funding step

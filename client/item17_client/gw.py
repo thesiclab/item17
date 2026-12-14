@@ -7,6 +7,7 @@ job -> bridge -> gate -> agentgateway -> upstream, and the gate builds the upstr
   POST /telegram/send  {"text", "topic", "reply_to"}   chat and topics come from the class's manifest, not from here
   POST /telegram/react {"message_id", "emoji"}         the bot's own reaction (emoji on the class's list)
   POST /fetch          {"url": "https://host/path"}    GET/HEAD only, exact hosts from the manifest, no client headers
+  POST /wallet-subs/list | /wallet-subs/pay-due {}    the wallet signer's subscriptions (wallet_subs())
   POST /<route>/<verb> {...arguments...}               an adapter route of the site (call()): the adapter holds the
                                                        login, the job sends a fixed verb; the routes are the site's
                                                        (stamped at install, _stamp.ADAPTER_ROUTES)
@@ -239,6 +240,20 @@ def telegram_send(text, timeout=20, topic=None, reply_to=None):
         if isinstance(res, dict) and isinstance(res.get("message_id"), int):
             ids.append(res["message_id"])
     return ids
+
+
+def wallet_subs(verb, timeout=120):
+    """The wallet signer's subscriptions (route wallet-subs, docs/wallet.md): verb "list" -> {"subscriptions",
+    "due"}, "pay-due" -> {"results": [...]}, one per due subscription. Raises AdapterError when the signer refused,
+    Refused when the gate did."""
+    if verb not in ("list", "pay-due"):
+        raise ValueError(f"gw.wallet_subs: bad verb {verb}")
+    c, r = _post(f"/wallet-subs/{verb}", {}, timeout)
+    d = json_answer(c, r, 256 * 1024)
+    if r.status != 200 or not isinstance(d, dict):
+        err = d.get("error") if isinstance(d, dict) else None
+        raise AdapterError(r.status, str(err or "answer is not JSON")[:200])
+    return d
 
 
 def telegram_react(message_id, emoji, timeout=20):

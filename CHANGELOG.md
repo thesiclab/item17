@@ -10,6 +10,11 @@ change only with a migration note.
   [#164](https://github.com/thesiclab/item17/issues/164)): the desk key can stay plugged into the operator's own
   computer; a tap-only connector there (`connector/trailcam_connector.py`) signs through the approval page, and the
   touch service checks the assertion and co-signs. Enrol it with `adapt/approve_connector.py --enrol`.
+- The [wallet door](docs/wallet.md): a Safe owned by your hardware wallet, with a Zodiac Roles v2 role that lets a
+  sealed door key pay x402 and send to allowlisted addresses inside on-chain caps (Free); everything else is a Safe
+  transaction signed on the hardware wallet. Automatic fallback to the Safe Allowance Module, Lock up sweeps the pocket
+  money, subscriptions paid by the new agent-free `wallet-subs` job class (core route `wallet-subs`). New door-file key
+  `"money": true` (Free write rows, loopback signer only), new optional `[ports] wallet`, `tools/item17-wallet`.
 - The OAuth MCP relay rebuilds every answer from known fields, offers only tools a session listed, can let the
   server's read-only hints decide when `read_tools` is empty, and refreshes after a 401
   ([#138](https://github.com/thesiclab/item17/issues/138)).

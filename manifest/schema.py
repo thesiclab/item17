@@ -537,8 +537,9 @@ def _route(name: str, d: dict, where: str) -> dict:
         if _opt(d, "edit_tool", bool, False, where):
             out["edit_tool"] = True
         return out
-    if name == "webpush":
-        # a payload-free Web Push to Chrome's push service (gate/verbs.py webpush): no parameters, pass-through
+    if name in ("webpush", "wallet-subs"):
+        # webpush: a payload-free Web Push to Chrome's push service, pass-through; wallet-subs: the wallet signer's
+        # list and pay-due calls (gate/verbs.py). No parameters.
         _check_keys(d, set(), where)
         return {}
     if name == "fetch":

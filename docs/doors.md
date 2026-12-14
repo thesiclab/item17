@@ -35,8 +35,9 @@ One JSON file per door, installed as `/etc/<prefix>/doors/<door>.json`. Example 
 
 - `upstream`: `https://host[:port]`. Plain `http` only to a private or loopback address.
 - `rows`: up to 8. Every method needs a row without `paths`. A request takes every row it matches; the strictest
-  tier wins. `paths` are lower-case patterns, `*` matches anything. A row that allows a write is never `free`. Row ids
-  start with `<door>-`.
+  tier wins. `paths` are lower-case patterns, `*` matches anything. A row that allows a write is never `free`, except
+  in a door marked `"money": true`: a loopback signer whose spending limits the chain enforces (the
+  [wallet door](wallet.md)). Row ids start with `<door>-`.
 - `test`: a read that must answer `expect` (a 2xx) through the door.
 - `limits` (optional): what does not work through the door, one line each, for the access map.
 - `probe` (optional): a read run at install. `<door>.probe.json` records `at`, `path`, `status`, and, when it answers
