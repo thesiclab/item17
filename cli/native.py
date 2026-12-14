@@ -165,7 +165,7 @@ fi
 
 def framework_files(repo):
     for dirname in ("common", "manifest", "mint", "gate", "bridge", "agentgateway", "client/item17_client", "sasmode",
-                    "alert"):
+                    "alert", "keysweep"):
         yield from sorted((repo / dirname).glob("*.py"))
     yield repo / "adapt/telegram_shim.py"
     for name in ("approve_connector", "approve_gate", "approve_exec", "approve_gate_exec", "approve_operator_wire",
@@ -1114,7 +1114,10 @@ def parser():
     seal.add_argument("--for", dest="host", required=True, help="the service's host name (https)")
     seal.add_argument("--test", required=True, help="a read path that answers 200 with the key, e.g. /user")
     seal.add_argument("--header", default="Authorization")
-    for p in (door, seal):
+    sweep = subs.add_parser("sweep", allow_abbrev=False,
+                            help="the secret sweep with you: keys your user can read, group by group (docs/key-sweep.md)")
+    sweep.add_argument("--config", help="key-sweep.toml (default: /etc/<prefix>/key-sweep.toml)")
+    for p in (door, seal, sweep):
         p.add_argument("--operator", help="ignored: the door belongs to the installed profile's operator")
     return ap
 
@@ -1195,6 +1198,13 @@ def run_bundle(bundle, root, simulate, lock_fd):
 def main(argv=None, *, repo):
     ap = parser()
     a = ap.parse_args(argv)
+    if a.action == "sweep":
+        from keysweep import sweep
+        try:
+            return sweep.main(["--config", a.config] if a.config else [])
+        except (OSError, ValueError, KeyError, config.SiteError) as e:
+            print(f"item17-native: {e}", file=sys.stderr)
+            return 1
     if a.action in ("door", "seal"):
         try:
             return door_main(a)
@@ -1242,9 +1252,15 @@ def main(argv=None, *, repo):
                     if any(a.uid in block for block in delegated_ids()):
                         raise ValueError("notifier UID or GID is delegated to another user")
                     b = build_enroll(s, a.uid, a.chat, a.topic, str(root) if simulate else "")
-                return run_bundle(b, root, simulate, fd)
+                rc = run_bundle(b, root, simulate, fd)
             finally:
                 os.close(fd)
+        if a.action == "install" and rc == 0 and not simulate and Path(s.etc, "site.toml").exists():
+            # The install ends with the secret sweep, now or later (until it has run once, Trailcam reminds).
+            from keysweep import sweep
+            return sweep.offer(s, s.fw_lib, command=f"sudo {s.fw_lib}/tools/item17-native sweep "
+                                                    "(with Trailcam: trailcam item17 sweep)")
+        return rc
     except (OSError, ValueError, KeyError, config.SiteError, schema.ManifestError, subprocess.SubprocessError) as e:
         print(f"item17-native: {e}", file=sys.stderr)
         return 1

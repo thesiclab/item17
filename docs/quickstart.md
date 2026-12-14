@@ -83,6 +83,10 @@ starts a job yet.
 
 To see what it would do without touching the box: add `--simulate --root /tmp/i17-sim`.
 
+When the install has passed, it asks to run the secret sweep: it looks for keys your user can read (never showing
+one) and asks, group by group, what to do with them. Answer `later` to skip it; `sudo tools/item17 sweep` runs it
+any time, and `doctor` reminds you until it has run once ([key-sweep.md](key-sweep.md#the-sweep-with-you-at-install)).
+
 Without the optional login adapter, the negative test prints `warn: user i17-login not created yet
 (i17-login.service not installed); nothing may listen on 15120`. That is expected; install-class and the class undo
 print it too.

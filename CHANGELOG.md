@@ -15,6 +15,11 @@ change only with a migration note.
   transaction signed on the hardware wallet. Automatic fallback to the Safe Allowance Module, Lock up sweeps the pocket
   money, subscriptions paid by the new agent-free `wallet-subs` job class (core route `wallet-subs`). New door-file key
   `"money": true` (Free write rows, loopback signer only), new optional `[ports] wallet`, `tools/item17-wallet`.
+- The secret sweep with you ([key-sweep.md](docs/key-sweep.md#the-sweep-with-you-at-install)): `item17 sweep` and
+  `item17-native sweep` scan as the operator (read-only, no network), group what they find and ask one question per
+  group: move into a door, delete, redact (backup, re-scan, shred), allowlist with a reason, or skip. Never a value
+  on screen. Every install ends with it, now or later; `item17 doctor` reminds until it has run once. The
+  allowlist is the weekly key sweep's.
 - The OAuth MCP relay rebuilds every answer from known fields, offers only tools a session listed, can let the
   server's read-only hints decide when `read_tools` is empty, and refreshes after a 401
   ([#138](https://github.com/thesiclab/item17/issues/138)).

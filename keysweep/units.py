@@ -26,6 +26,32 @@ RUNTIME_MAX_SEC = 4 * 3600
 
 OUT_DIR = "/var/lib/key-sweep/scan"
 
+# The scan's position: no capabilities, no network, the whole file system read-only. The weekly unit and the
+# install-time sweep (keysweep/sweep.py, through systemd-run) both run the scan with exactly these.
+SANDBOX = [
+    "LimitCORE=0",  # values are in memory while gitleaks' report is parsed
+    "PrivateNetwork=yes",
+    "NoNewPrivileges=yes",
+    "CapabilityBoundingSet=",
+    "AmbientCapabilities=",
+    "ProtectSystem=strict",
+    "ProtectHome=read-only",
+    "PrivateDevices=yes",
+    "ProtectKernelTunables=yes",
+    "ProtectKernelModules=yes",
+    "ProtectKernelLogs=yes",
+    "ProtectControlGroups=yes",
+    "ProtectClock=yes",
+    "ProtectHostname=yes",
+    "RestrictSUIDSGID=yes",
+    "RestrictRealtime=yes",
+    "RestrictNamespaces=yes",
+    "LockPersonality=yes",
+    "RestrictAddressFamilies=AF_UNIX AF_NETLINK",  # netlink: the check that lo is the only interface
+    "SystemCallFilter=@system-service",
+    "SystemCallArchitectures=native",
+]
+
 
 def render(config_path: str, prefix: str, lib: str, python: str = "/usr/bin/python3") -> dict[str, str]:
     c = load_config(config_path)
@@ -49,29 +75,9 @@ def render(config_path: str, prefix: str, lib: str, python: str = "/usr/bin/pyth
             f"StandardOutput=truncate:{out}",
             "StandardError=journal",
             f"TimeoutStartSec={600 if test else RUNTIME_MAX_SEC}",  # a oneshot's run limit
-            "LimitCORE=0",  # values are in memory while gitleaks' report is parsed
             "Nice=10",
             "IOSchedulingClass=idle",
-            "PrivateNetwork=yes",
-            "NoNewPrivileges=yes",
-            "CapabilityBoundingSet=",
-            "AmbientCapabilities=",
-            "ProtectSystem=strict",
-            "ProtectHome=read-only",
-            "PrivateDevices=yes",
-            "ProtectKernelTunables=yes",
-            "ProtectKernelModules=yes",
-            "ProtectKernelLogs=yes",
-            "ProtectControlGroups=yes",
-            "ProtectClock=yes",
-            "ProtectHostname=yes",
-            "RestrictSUIDSGID=yes",
-            "RestrictRealtime=yes",
-            "RestrictNamespaces=yes",
-            "LockPersonality=yes",
-            "RestrictAddressFamilies=AF_UNIX AF_NETLINK",  # netlink: the check that lo is the only interface
-            "SystemCallFilter=@system-service",
-            "SystemCallArchitectures=native",
+            *SANDBOX,
             "",
         ])
 
