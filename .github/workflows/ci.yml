@@ -4,6 +4,8 @@
 #   the simulated installer stages run their Python steps under the matrix interpreter (SIM_PY) and take the
 #   host's systemd, kernel and cgroup answers from the test (SIM_*), so each leg tests its own Python, not the runner's;
 # - a live-test job that fetches the pinned agentgateway binary (sha256 checked) and runs its tests (and the doors' end to end);
+# - a fork job that installs Foundry (pinned version) and runs the wallet door's tests on an anvil fork of Base
+#   (public RPC, read-only; every key is made by the test);
 # - a scrub job: tools/scrub-check with the public shape rules (no private list in CI);
 # - an informational job on the newest Python with current, unpinned libraries (it does not block).
 # Actions are pinned to full-length commit SHAs. Read-only token; no repository secrets.
@@ -62,6 +64,28 @@ jobs:
         run: tools/fetch-agentgateway.sh
       - name: Test
         run: python -m unittest -v tests.test_agentgateway_live tests.test_doors
+
+  fork:
+    name: Wallet door on a Base fork (anvil)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf # v1.9.2
+        with:
+          version: v1.9.0
+          cache: false
+      - name: Install
+        run: python -m pip install --require-hashes -r requirements-ci.txt
+      - name: Test
+        env:
+          ITEM17_FORK_REQUIRED: "1"
+        run: python -m unittest -v tests.test_wallet_fork
 
   scrub:
     name: Scrub check

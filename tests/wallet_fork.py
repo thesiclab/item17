@@ -25,7 +25,9 @@ def anvil_bin() -> str | None:
 
 
 def needs_anvil(cls):
-    return unittest.skipUnless(anvil_bin(), "anvil not installed (fork tests)")(cls)
+    # CI's fork job sets ITEM17_FORK_REQUIRED: there a missing anvil fails instead of skipping
+    ok = anvil_bin() or os.environ.get("ITEM17_FORK_REQUIRED")
+    return unittest.skipUnless(ok, "anvil not installed (fork tests)")(cls)
 
 
 def _port() -> int:

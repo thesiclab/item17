@@ -10,7 +10,7 @@ Group=@PREFIX@-wallet
 # The door key and the door's bearer secret, sealed by `item17-wallet init`; opened for this unit only.
 LoadCredentialEncrypted=wallet-key:/etc/credstore.encrypted/@PREFIX@-wallet/wallet-key
 LoadCredentialEncrypted=wallet-door-secret:/etc/credstore.encrypted/@PREFIX@-wallet/wallet-door-secret
-ExecStart=@PY@ -ISB @FW_LIB@/tools/wallet.py --conf /etc/@PREFIX@/wallet.toml --state /var/lib/@PREFIX@-wallet serve --port @WALLET_PORT@ --lockup @GATE_DIR@/lockup.json
+ExecStart=@PY@ -ISB @FW_LIB@/tools/wallet.py --conf @ETC@/wallet.toml --state /var/lib/@PREFIX@-wallet serve --port @PORT_WALLET@ --lockup /var/lib/@PREFIX@-approve/gate/lockup.json
 StateDirectory=@PREFIX@-wallet
 StateDirectoryMode=0700
 Restart=on-failure

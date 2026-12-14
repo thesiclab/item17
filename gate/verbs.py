@@ -489,6 +489,24 @@ def check_path(path: str) -> None:
         raise Reject(400, "odd path refused")
 
 
+# ------------------------------------------------------------------ wallet-subs (docs/wallet.md, Subscriptions)
+
+# the wallet-subs job class's two fixed calls: gate path -> (method, the wallet signer's path); agentgateway's
+# wallet-subs routes rewrite the path and add the wallet door's sealed bearer
+WALLET_SUBS_VERBS = {"/wallet-subs/list": ("GET", "/subs"), "/wallet-subs/pay-due": ("POST", "/subs/pay-due")}
+
+
+def wallet_subs(req: Request, tctx: dict) -> Upstream:
+    """List the subscriptions, or pay the due ones. Nothing the job sends reaches the signer (no body, no headers);
+    the chain's per-payee allowance is the limit."""
+    if req.method != "POST" or "?" in req.target or req.path not in WALLET_SUBS_VERBS:
+        raise Reject(404, "wallet-subs: POST /wallet-subs/list or /wallet-subs/pay-due only")
+    if len(req.body) > 64:
+        raise Reject(413, "wallet-subs: the calls take no arguments")
+    return Upstream("wallet-subs", WALLET_SUBS_VERBS[req.path][0], req.path, [], b"", response_cap=256 * 1024,
+                    stream=False)
+
+
 # ------------------------------------------------------------------ webpush (docs/approve.md, Phone alerts)
 
 WEBPUSH_PATH_RE = re.compile(r"^/webpush/(fcm/send|wp)/[A-Za-z0-9_:-]{16,1024}$")
@@ -528,8 +546,8 @@ def webpush(req: Request, tctx: dict) -> Upstream:
 
 
 CORE_PREFIXES = {"/telegram/": "telegram", "/anthropic/": "anthropic", "/fetch": "fetch", "/mcp/": "mcp",
-                 "/webpush/": "webpush"}
-BUILDERS = {"telegram": telegram, "anthropic": anthropic, "mcp": mcp, "webpush": webpush}
+                 "/webpush/": "webpush", "/wallet-subs/": "wallet-subs"}
+BUILDERS = {"telegram": telegram, "anthropic": anthropic, "mcp": mcp, "webpush": webpush, "wallet-subs": wallet_subs}
 
 
 def route_prefixes() -> dict[str, str]:

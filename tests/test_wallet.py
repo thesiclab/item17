@@ -10,7 +10,11 @@ import unittest
 import urllib.error
 import urllib.request
 
-from common import doors
+from agentgateway import gen
+from common import config, doors
+from common.httpmini import Request
+from gate import verbs
+from manifest.schema import load
 from wallet import conf, evm, safe as S, server, x402
 from wallet.core import Wallet
 
@@ -196,6 +200,49 @@ class SignerDoorCheck(unittest.TestCase):
             finally:
                 srv.shutdown()
                 srv.server_close()
+
+
+class SubsRoute(unittest.TestCase):
+    """Route wallet-subs (the wallet-subs job class): two fixed calls, nothing the job sends reaches the signer."""
+
+    def site(self, port: bool = True):
+        with open(os.path.join(FW, "examples", "site.toml"), encoding="utf-8") as f:
+            text = f.read()
+        if port:
+            text = text.replace("fetch_shim = 15130\n", "fetch_shim = 15130\nwallet = 15140\n", 1)
+        return config.loads(text, "wallet-site.toml")
+
+    def test_the_gate_builds_only_the_two_calls(self):
+        def req(path, method="POST", body=b"{}"):
+            return Request(method, path, "HTTP/1.1", [("content-type", "application/json")], body)
+
+        up = verbs.wallet_subs(req("/wallet-subs/pay-due", body=b'{"to": "0xabc"}'), {})
+        self.assertEqual((up.method, up.path, up.body, up.headers), ("POST", "/wallet-subs/pay-due", b"", []))
+        self.assertEqual(verbs.wallet_subs(req("/wallet-subs/list"), {}).method, "GET")
+        for r, status in ((req("/wallet-subs/send"), 404), (req("/wallet-subs/pay-due", "GET"), 404),
+                          (req("/wallet-subs/pay-due?x=1"), 404), (req("/wallet-subs/list", body=b"x" * 65), 413)):
+            with self.assertRaises(verbs.Reject) as cm:
+                verbs.wallet_subs(r, {})
+            self.assertEqual(cm.exception.status, status)
+        self.assertEqual(verbs.route_for("/wallet-subs/pay-due"), "wallet-subs")
+
+    def test_gateway_routes_carry_the_door_secret_to_the_signer(self):
+        with config.using(self.site()):
+            m = load(os.path.join(FW, "examples", "classes", "wallet-subs", "job.toml"))
+            routes = {r["name"]: r for r in gen.generate({m.job_class: m}, creds_dir="/run/c")["routes"]}
+            self.assertEqual(gen.required_credentials({m.job_class: m})["wallet"]["routes"], ["wallet-subs"])
+        for name, method, path in (("wallet-subs-list", "GET", "/subs"),
+                                   ("wallet-subs-pay-due", "POST", "/subs/pay-due")):
+            r = routes[name]
+            self.assertEqual(r["matches"], [{"path": {"exact": "/" + name.replace("wallet-subs-", "wallet-subs/")},
+                                             "method": method}])
+            self.assertEqual(r["policies"]["urlRewrite"], {"path": {"full": path}})
+            self.assertIn("job/wallet-subs", r["policies"]["authorization"]["rules"][0]["require"])
+            b = r["backends"][0]
+            self.assertEqual(b["host"], "127.0.0.1:15140")
+            self.assertEqual(b["policies"]["backendAuth"]["key"]["value"]["file"], "/run/c/wallet")
+        with config.using(self.site(port=False)), self.assertRaises(ValueError):
+            gen.generate({m.job_class: m}, creds_dir="/run/c")
 
 
 if __name__ == "__main__":

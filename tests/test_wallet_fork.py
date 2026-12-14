@@ -23,17 +23,16 @@ def ledger_sign(owner: evm.Key, pending: dict) -> str:
 
 
 class Seller:
-    """A local x402 resource: 402 first, then checks the signature and settles it on the fork itself."""
+    """A local x402 resource: 402 first, then checks the signature and settles it itself (the facilitator key pays
+    the gas). Used on the fork and on Base Sepolia (tests/wallet_e2e_sepolia.py)."""
 
-    def __init__(self, fork: Fork, pay_to: str, amount: int):
-        self.fork, self.settled = fork, []
-        facilitator = evm.Key.new()
-        fork.fund_eth(facilitator.address)
-        name = evm.abi_decode_string(fork.rpc.eth_call(USDC, evm.calldata("name()")))
-        offer = {"scheme": "exact", "network": "eip155:8453", "amount": str(amount), "asset": USDC, "payTo": pay_to,
-                 "maxTimeoutSeconds": 120, "extra": {"name": name, "version": "2"}}
+    def __init__(self, rpc: evm.Rpc, token: str, chain_id: int, facilitator: evm.Key, pay_to: str, amount: int):
+        self.settled = []
+        name = evm.abi_decode_string(rpc.eth_call(token, evm.calldata("name()")))
+        offer = {"scheme": "exact", "network": f"eip155:{chain_id}", "amount": str(amount), "asset": token,
+                 "payTo": pay_to, "maxTimeoutSeconds": 120, "extra": {"name": name, "version": "2"}}
         doc = {"x402Version": 2, "resource": {"url": "http://127.0.0.1/report"}, "accepts": [offer]}
-        dom = fork.rpc.eth_call(USDC, evm.calldata("DOMAIN_SEPARATOR()"))
+        dom = rpc.eth_call(token, evm.calldata("DOMAIN_SEPARATOR()"))
         outer = self
 
         class H(BaseHTTPRequestHandler):
@@ -51,7 +50,7 @@ class Seller:
                 a, s = p["payload"]["authorization"], evm.unhex(p["payload"]["signature"])
                 assert evm.recover(x402.authorization_digest(dom, a), s) == a["from"]
                 assert p["accepted"] == offer
-                rc = evm.send_tx(fork.rpc, facilitator, USDC, evm.calldata(
+                rc = evm.send_tx(rpc, facilitator, token, evm.calldata(
                     "transferWithAuthorization(address,address,uint256,uint256,uint256,bytes32,uint8,bytes32,bytes32)",
                     a["from"], a["to"], int(a["value"]), int(a["validAfter"]), int(a["validBefore"]), a["nonce"],
                     s[64], s[:32], s[32:64]))
@@ -104,6 +103,11 @@ class WalletOnFork(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
+    def seller(self, amount: int) -> Seller:
+        facilitator = evm.Key.new()
+        self.fork.fund_eth(facilitator.address)
+        return Seller(self.fork.rpc, USDC, 8453, facilitator, evm.Key.new().address, amount)
+
     def ledger(self, pending):
         return self.w.submit(pending["id"], ledger_sign(self.owner, pending))
 
@@ -146,7 +150,7 @@ class WalletOnFork(unittest.TestCase):
         self.assertLessEqual(spent, 2 * (self.c.day_cap + self.c.x402_daily))
 
     def test_x402_payment_through_the_pocket(self):
-        seller = Seller(self.fork, evm.Key.new().address, 50_000)
+        seller = self.seller(50_000)
         try:
             r = self.w.pay_x402(seller.url)
         finally:
@@ -157,7 +161,7 @@ class WalletOnFork(unittest.TestCase):
         self.assertEqual(self.fork.usdc(self.door.address), 0)   # topped up exactly the shortfall
 
     def test_x402_over_the_cap_waits_for_a_ledger_top_up(self):
-        seller = Seller(self.fork, evm.Key.new().address, 3 * 10**6)
+        seller = self.seller(3 * 10**6)
         try:
             with self.assertRaises(core.NeedsLedger) as e:
                 self.w.pay_x402(seller.url)
@@ -171,7 +175,7 @@ class WalletOnFork(unittest.TestCase):
 
     def test_x402_refuse_setting(self):
         self.c.x402_over_cap = "refuse"
-        seller = Seller(self.fork, evm.Key.new().address, 3 * 10**6)
+        seller = self.seller(3 * 10**6)
         try:
             with self.assertRaises(core.Refused):
                 self.w.pay_x402(seller.url)
@@ -205,7 +209,6 @@ class WalletOnFork(unittest.TestCase):
         self.c.per_payment_cap = 5 * 10**6
         self.ledger(self.w.prepare_policy())
         self.assertEqual(self.w.send("bob", "5")["level"], "free")
-
 
     def test_subscription_once_per_period_skip_and_pause(self):
         if self.module != "roles":

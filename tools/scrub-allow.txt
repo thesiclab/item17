@@ -115,3 +115,4 @@ tests/wallet_fork.py	*	mainnet.base.org	the public RPC the fork tests fork from
 tests/test_wallet_fork.py	*	mainnet.base.org	a config value in the module-choice test (never contacted there)
 docs/wallet.md	*	mainnet.base.org	the default RPC, documented
 docs/wallet.md	*	sepolia.base.org	the testnet RPC, documented
+tests/wallet_e2e_sepolia.py	*	faucet.circle.com	Circle's public testnet USDC faucet, named for the manual funding step

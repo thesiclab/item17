@@ -58,9 +58,12 @@ def default_upstreams() -> dict:
         # Web Push to Chrome's push service (route webpush, the approval push class only)
         "webpush": {"host": "fcm.googleapis.com:443", "tls": True},
     }
+    s = config.site()
+    if "wallet" in s.data["ports"]:
+        # the wallet signer (docs/wallet.md), behind the wallet door and route wallet-subs
+        ups["wallet"] = {"host": f"127.0.0.1:{s.port('wallet')}", "tls": False}
     # the site package's gateway routes name their own upstreams (common/registry.py GatewayRoute.upstreams)
     from common import registry
-    s = config.site()
     for g in registry.gateway_routes(s).values():
         for k, v in (g.upstreams(s) if g.upstreams else {}).items():
             if k in ups:
@@ -99,6 +102,7 @@ def __getattr__(name: str):
 # name their own (GatewayRoute.credentials)
 CRED_FILES = {
     "telegram": "telegram-bot-token",
+    "wallet-subs": "wallet",          # the wallet door's own sealed bearer (common/doors.py: a door's key is its name)
 }
 
 ANTHROPIC_PATHS = ["/v1/messages", "/v1/messages/count_tokens"]
@@ -270,6 +274,17 @@ def generate(
         for name, prefix in (("webpush-fcm", "/fcm/send/"), ("webpush-wp", "/wp/")):
             add(name, "webpush", by_route["webpush"], [{"path": {"pathPrefix": "/webpush" + prefix}, "method": "POST"}],
                 _backend(ups["webpush"]), rewrite={"path": {"prefix": prefix}})
+    if "wallet-subs" in by_route:
+        # the wallet-subs class's two fixed calls (gate/verbs.py wallet_subs) to the wallet signer, with the wallet
+        # door's sealed bearer; the signer's other calls stay behind the door (the operator's session only)
+        if "wallet" not in ups:
+            raise ValueError("route wallet-subs needs [ports] wallet in site.toml (the wallet signer, docs/wallet.md)")
+        from gate.verbs import WALLET_SUBS_VERBS
+        auth = _key_auth(creds_dir, "wallet-subs", "Authorization", "Bearer ")
+        for gpath, (method, path) in WALLET_SUBS_VERBS.items():
+            add(gpath.strip("/").replace("/", "-"), "wallet-subs", by_route["wallet-subs"],
+                [{"path": {"exact": gpath}, "method": method}], _backend(ups["wallet"], auth),
+                rewrite={"path": {"full": path}})
     if "fetch" in by_route:
         h = paths.FETCH_HOST_HEADER
         add("fetch", "fetch", by_route["fetch"],
