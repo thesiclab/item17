@@ -24,7 +24,7 @@ installed framework's `tools/item17-operator-shell trailcam` to open the session
 Unix identity and that session scope. The scope is a marker, not an isolation boundary between programs under the
 same Unix account. Do not run a root command as a background job or a supervised service.
 
-Commands are logged to `/var/log/trailcam-elevate/root-commands.jsonl` before they run. Input and output are not
+Commands are logged to `/var/lib/trailcam-elevate/root-commands.jsonl` before they run. Input and output are not
 logged; use `--stdin` for piped input rather than putting a secret in the command itself. Root can edit the log.
 An optional `--timeout S` (1–300 seconds) can shorten the command's time limit, which never extends the lease.
 

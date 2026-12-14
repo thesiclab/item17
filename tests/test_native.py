@@ -100,7 +100,7 @@ class NativeTests(unittest.TestCase):
                           fw / 'common/session_scope.py', fw / 'hooks/session_gate.py']
             status = root / 'srv/pub/trailcam-mode/status.json'
             sas_runtime = [root / 'run' / d for d in ('trailcam-sas-approval', 'trailcam-sas-elevate', 'trailcam-mode')]
-            log = root / 'var/log/trailcam-elevate/root-commands.jsonl'
+            log = root / 'var/lib/trailcam-elevate/root-commands.jsonl'
             result = self.run_bundle(bundle, root, answer='n')
             self.assertEqual(result.returncode, 0, result.stdout)
             self.assertFalse(cfg.exists())
