@@ -358,7 +358,9 @@ class Rpc:
     def call(self, method: str, *params):
         self._id += 1
         body = json.dumps({"jsonrpc": "2.0", "id": self._id, "method": method, "params": list(params)}).encode()
-        req = urllib.request.Request(self.url, body, {"content-type": "application/json"})
+        # Public RPCs behind Cloudflare (the Base Sepolia default) refuse urllib's default User-Agent (error 1010).
+        req = urllib.request.Request(
+            self.url, body, {"content-type": "application/json", "user-agent": "item17-wallet/1"})
         with urllib.request.urlopen(req, timeout=self.timeout) as r:
             out = json.loads(r.read())
         if "error" in out:
