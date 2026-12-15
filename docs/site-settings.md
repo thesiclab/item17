@@ -23,7 +23,18 @@ target = "weekly-report"
 verbs = ["sendMessage"]
 ```
 
-The targets table defaults to empty. Each named target requires a numeric chat ID. Omit `topic`, or use zero, to send without a thread ID. A missing target is an error, not a fallback to another chat. An existing manifest can still use `chat_id` and `topic` directly, but cannot combine those fields with `target`. The manifest still controls verbs, content and any additional allowed threads (`topics`). The gate receives the resolved IDs, not the target name. To leave Telegram off for a job, omit its Telegram route. After changing a target for an installed class, rebuild and apply the class bundle.
+The targets table defaults to empty. Each named target requires a numeric chat ID. Omit `topic`, or use zero,
+to send without a thread ID. A missing target is an error, not a fallback to another chat. A source manifest
+can use `chat_id` and `topic` directly, but cannot combine them with `target`. The manifest still controls
+verbs, content and any additional allowed threads (`topics`). To leave Telegram off for a job, omit its Telegram route.
+
+A class bundle records the resolved destination in the installed manifest. Editing or removing a site target
+does not change an already pinned destination, even after Mint restarts. To change the destination, rebuild
+from the source manifest and apply the class bundle. Undo restores the destination from the previous pinned
+manifest.
+
+If you have an older installed manifest that still contains `target`, rebuild and apply it before changing or
+removing that target. Older copies restored by undo still use the live alias.
 
 ## Egress proxy
 

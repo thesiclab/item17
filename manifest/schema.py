@@ -8,10 +8,12 @@ Validation is strict: unknown keys are errors, so a typo cannot silently widen o
 from __future__ import annotations
 
 import ipaddress
+import json
 import os
 import re
 import tomllib
 from dataclasses import dataclass, field
+from datetime import date, time
 from typing import Any
 
 from common import config, paths
@@ -1347,6 +1349,48 @@ def load(path: str) -> Manifest:
     if base.endswith(".toml") and base not in ("job.toml", f"{m.job_class}.toml"):
         raise ManifestError(f"{path}: file name must be job.toml or {m.job_class}.toml")
     return m
+
+
+def _toml_string(value: str) -> str:
+    # TOML basic strings use JSON's escapes, and also require DEL to be escaped.
+    return json.dumps(value, ensure_ascii=False).replace("\x7f", r"\u007f")
+
+
+def _toml_value(value: Any) -> str:
+    # The values come from tomllib, including any nested tables owned by plugins.
+    if isinstance(value, str):
+        return _toml_string(value)
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (date, time)):
+        return value.isoformat()
+    if isinstance(value, list):
+        return "[" + ", ".join(map(_toml_value, value)) + "]"
+    if isinstance(value, dict):
+        return "{ " + ", ".join(f"{_toml_string(k)} = {_toml_value(v)}" for k, v in value.items()) + " }"
+    return str(value)  # TOML integers and floats (including inf and nan)
+
+
+def installed_manifest(m: Manifest) -> str:
+    """Render the bundle's manifest with the Telegram destination already validated by load()."""
+    routes = m.raw.get("routes", {})
+    telegram = routes.get("telegram", {})
+    if "target" not in telegram:
+        with open(m.source, encoding="utf-8") as f:
+            return f.read()
+
+    pinned = {k: v for k, v in telegram.items() if k != "target"}
+    grant = m.routes["telegram"]
+    pinned.update(chat_id=grant["chat_id"], topic=grant["topic"])
+    data = dict(m.raw, routes=dict(routes, telegram=pinned))
+
+    # Re-render data, not matching source lines: a route can also be an inline table or use dotted keys.
+    lines = [f"{_toml_string(k)} = {_toml_value(v)}" for k, v in data.items() if not isinstance(v, dict)]
+    for key, table in data.items():
+        if isinstance(table, dict):
+            lines.extend(("", f"[{_toml_string(key)}]"))
+            lines.extend(f"{_toml_string(k)} = {_toml_value(v)}" for k, v in table.items())
+    return "\n".join(lines) + "\n"
 
 
 def load_dir(path: str) -> dict[str, Manifest]:

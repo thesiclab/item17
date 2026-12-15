@@ -71,6 +71,18 @@ class Examples(unittest.TestCase):
             self.assertIsNone(ms["status-bot"].timer)
             self.assertIn("Restart=always", generate.files_for(ms["status-bot"])["/etc/systemd/system/i17-job-status-bot.service"])
 
+    def test_key_sweep_install_documents_a_working_telegram_target(self):
+        with open(os.path.join(ROOT, "docs", "key-sweep.md"), encoding="utf-8") as f:
+            install = f.read().split("## Install\n", 1)[1].split("## ", 1)[0]
+        before_command = install.split("sudo tools/item17 install-class", 1)[0]
+        snippet = re.search(r"```toml\n(.*?)\n```", before_command, re.DOTALL)
+        self.assertIsNotNone(snippet, "configure the target before running install-class")
+        with open(os.path.join(ROOT, "examples", "site.toml"), encoding="utf-8") as f:
+            site = config.loads(f.read() + "\n" + snippet[1])
+        with config.using(site):
+            grant = load(os.path.join(CLASSES, "key-sweep", "job.toml")).tctx()["telegram"]
+            self.assertEqual(grant["chat_id"], "-1001234567890")
+
     def test_example_values_are_fake(self):
         """Named example destinations use the documented fake set; hosts and paths use the fake layout."""
         with open(os.path.join(ROOT, "examples", "site.toml"), encoding="utf-8") as f:
