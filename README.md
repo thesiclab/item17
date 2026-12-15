@@ -87,6 +87,7 @@ are clean-up and undo gaps, mostly on the existing-setup (migrate) path.
 - **Scheduled agent jobs**: [docs/agent-jobs.md](docs/agent-jobs.md). Give Claude or Codex a brief and a timer;
   the job publishes a report and can notify a Telegram topic.
 - **Job code store**: [docs/jobs-store.md](docs/jobs-store.md). Verify, approve, test and roll back releases of job code.
+- **Rotating credentials**: [docs/rotating-credentials.md](docs/rotating-credentials.md). Re-seal a CLI session after a job refreshes it.
 - **Failure triage**: [docs/heal.md](docs/heal.md#heal-cases-and-the-heal-agent). The optional heal agent asks Claude
   about a failed unit and leaves a bounded verdict for the healer.
 
@@ -110,9 +111,10 @@ The site provider is trusted Python code, installed read-only and run without pr
 grant or extend access. Return `None` for unknown (including stale or unverified state). For a verified state
 return a dictionary: `mode` (`locked` or `active`), `seconds_left` (`None` or a positive integer up to 86400),
 and `valid_for_ms` (positive integer bounded by the authority's freshness and, if active, its actual expiry).
-This framework does not publish a credential-mode record. If your broker removes its record on teardown,
-your adapter can use `client/lease_status.py` with its trusted directory opener, an independent check that
-the broker has stopped, and the usual validator for present records. A missing file alone proves nothing.
+The native Trailcam installer ships a site adapter that reads the local Sas lease. For that authority, only a
+verified, fresh lease means Sas is active. Other authorities can supply their own adapter with `--provider`.
+If your broker removes a record on teardown, use an independent check that it has stopped before reporting
+`locked`. A missing record alone is not a general proof that the broker has stopped.
 
 Clients connect to `/run/trailcam-credential-status/status.sock`, send nothing and read one JSON object to EOF.
 An empty response is unknown, not locked. The endpoint belongs to root and the client's primary group, mode

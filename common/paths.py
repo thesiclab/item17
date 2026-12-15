@@ -128,6 +128,7 @@ def table(s: "config.Site | None" = None) -> dict:
         "DOCKER_UNIT_FILE": f"/etc/systemd/system/{p}-rootless-docker.service",
         "DOCKER_SLICE_FILE": f"/etc/systemd/system/{p}docker.slice",
         "EGRESS_LOADER": f"{p}-{s.operator}-egress.service",
+<<<<<<< HEAD
         "GITHUB_IDENTITIES": s.v("github", "identities"),
         "GITHUB_GH_SOCKET": f"/run/{p}-gate/github.sock",
         "GITHUB_GIT_PORT": s.v("github", "git_port"),
@@ -137,6 +138,10 @@ def table(s: "config.Site | None" = None) -> dict:
         "GITHUB_NFT_UNIT": f"{p}-github-nft.service",
         "GITHUB_NFT_CONFIG": f"{s.etc}/github/git.nft",
         "GITHUB_NFT_TABLE": f"{p}_github",
+=======
+        "ROTATING_RUNTIME": f"/run/{p}-cred",
+        "ROTATING_STATE": f"/run/{p}-reseal",
+>>>>>>> origin/dev
     }
 
 

@@ -42,7 +42,11 @@ from typing import Callable
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+<<<<<<< HEAD
 from common import github_identities, tokens  # noqa: E402
+=======
+from common import config, tokens  # noqa: E402
+>>>>>>> origin/dev
 from common.log import Log  # noqa: E402
 from common.peer import PeerError, PeerInspector, parse_systemd_address  # noqa: E402
 from common import paths  # noqa: E402
@@ -223,6 +227,9 @@ class Mint:
             tok = self.mint_for(m, claim.unit)
         except (ManifestError, tokens.TokenError) as e:
             self.log.event("refuse", socket="mint", reason=str(e))
+            return None
+        if m.rotating_credential and len(tok) > config.RUN_TOKEN_BYTES:
+            self.log.event("refuse", socket="mint", reason="rotating unit run-token exceeds its credential budget")
             return None
         self.log.event("mint", unit=claim.unit, cls=m.job_class, uid=m.uid, pid=ident.pid)
         return tok

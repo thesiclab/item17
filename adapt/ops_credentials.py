@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+import fcntl
 import hashlib
 import os
 import secrets
@@ -222,12 +223,20 @@ def prepare(ctx, verb, argv, payload) -> Plan:
 
     @safe_execute
     def execute():
-        current = recheck()
-        if verb == 'cred-check':
-            return 0, f'{status}\n'.encode(), b''
-        if verb == 'cred-decrypt':
+        if not mutating:
+            current = recheck()
+            if verb == 'cred-check':
+                return 0, f'{status}\n'.encode(), b''
             ok = status == 'sealed' and decrypts(ctx, name, current.pin)
             return 0, b'decrypts: yes\n' if ok else b'decrypts: no\n', b''
+        fcntl.flock(initial.directory, fcntl.LOCK_EX)
+        try:
+            current = recheck()
+            return mutate(current)
+        finally:
+            fcntl.flock(initial.directory, fcntl.LOCK_UN)
+
+    def mutate(current):
         _check_leaf(current, name)
         if sealing:
             return _seal(ctx, current, name, payload, recheck)

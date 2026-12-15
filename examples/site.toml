@@ -187,3 +187,6 @@ reboot_busy_units = []           # e.g. ["example-maintenance.service"]
 # To override discovery, add authorize, token and/or register HTTPS URLs to the oauth table.
 
 # [adapters.example]             # one table per site adapter; the adapter validates it
+
+# [credentials.rotating]          # optional; also list this name in [credentials] raw above
+# cli-session = "example-job"     # one rotating credential per class; default: none
