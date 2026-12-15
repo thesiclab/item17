@@ -25,8 +25,7 @@ hosts = ["api.example.com"]
 max_bytes = 500000
 
 [routes.telegram]
-chat_id = "-1001234567890"
-topic = 101
+target = "daily-score"                  # configure [telegram.targets] in site.toml
 verbs = ["sendMessage"]
 max_bytes = 1500
 content = "restricted"

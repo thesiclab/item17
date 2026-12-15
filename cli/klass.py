@@ -23,7 +23,7 @@ from cli import preflight
 from cli.script import Bundle
 from common import config
 from manifest import generate, newjob
-from manifest.schema import HEAL_AGENT_CLASS, ManifestError, check_units, load, load_dir
+from manifest.schema import HEAL_AGENT_CLASS, ManifestError, check_units, installed_manifest, load, load_dir
 
 
 def _agw():
@@ -39,8 +39,7 @@ def installed_manifests(sysv: "newjob.System", s: "config.Site", manifests_dir: 
 def class_files(m, s: "config.Site") -> dict[str, str]:
     """installed path -> content for one class: its generated files and its installed manifest."""
     files = generate.files_for(m)
-    with open(m.source, encoding="utf-8") as f:
-        files[f"{s.etc}/jobs/{m.job_class}.toml"] = f.read()
+    files[f"{s.etc}/jobs/{m.job_class}.toml"] = installed_manifest(m)
     return files
 
 

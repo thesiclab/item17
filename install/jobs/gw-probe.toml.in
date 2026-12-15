@@ -1,6 +1,6 @@
 # The @PROBE_HHMM@ chain probe's job class: mint -> gate ->
 # agentgateway -> Telegram test route. TEMPLATE: install-core fills the chat id and topic
-# (PROBE_CHAT_ID / PROBE_TOPIC, default the alert chat and topic) through install/probe_class.py
+# from [probe] telegram (or [alert] telegram when unset), through install/probe_class.py,
 # and installs the result as @ETC@/jobs/gw-probe.toml. Unit, timer, sysusers, tmpfiles and
 # gate caps are generated from it by manifest/generate.py, exactly as newjob would.
 schema = 1

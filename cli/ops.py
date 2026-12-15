@@ -609,6 +609,7 @@ def build_docker_install(s: "config.Site", uid: int, static: str, extras: str) -
     b.var("PREFIX", s.prefix)
     b.var("PROXY", s.v("egress", "proxy"))
     b.var("ALLOW_DNS", int(s.v("egress", "allow_dns")))
+    b.var("DNS_ADDRESS", s.v("egress", "dns_address"))
     b.var("ARCHIVE_URL", s.v("egress", "docker_archive_url"))
     b.var("STATIC_PIN", static.lower())
     b.var("EXTRAS_PIN", extras.lower())
@@ -643,13 +644,13 @@ else
 	[[ -n "${SIM_DOCKER_ARCHIVES:-}" ]] || die "simulation needs SIM_DOCKER_ARCHIVES (no downloads in simulation)"
 	check "the egress lock is installed" test -f "$ROOT/etc/systemd/system/$EGRESS_LOADER"
 fi
-"$PY" -IB "$PROVISION" checks "${ROOT:-/}" "$ROOT$SITE_FILE" "$OPERATOR" "$OP_UID" "$PREFIX" "$PROXY" "$ALLOW_DNS" "$ARCHIVE_URL" "$SIMULATE"
+"$PY" -IB "$PROVISION" checks "${ROOT:-/}" "$ROOT$SITE_FILE" "$OPERATOR" "$OP_UID" "$PREFIX" "$PROXY" "$ALLOW_DNS" "$DNS_ADDRESS" "$ARCHIVE_URL" "$SIMULATE"
 exec 9<"$ROOT/usr/local/lib"
 flock -xn 9 || die "another Docker transaction is running"
 if [[ -e "$TX" || -L "$TX" || -e "$UNDO" || -L "$UNDO" ]]; then die "Docker transaction already exists"; fi
 '''
 
-_DOCKER_APPLY = r'''"$PY" -IB "$PROVISION" checks "${ROOT:-/}" "$ROOT$SITE_FILE" "$OPERATOR" "$OP_UID" "$PREFIX" "$PROXY" "$ALLOW_DNS" "$ARCHIVE_URL" "$SIMULATE"
+_DOCKER_APPLY = r'''"$PY" -IB "$PROVISION" checks "${ROOT:-/}" "$ROOT$SITE_FILE" "$OPERATOR" "$OP_UID" "$PREFIX" "$PROXY" "$ALLOW_DNS" "$DNS_ADDRESS" "$ARCHIVE_URL" "$SIMULATE"
 mkdir -m 0700 "$TX"
 archive_args=()
 if [[ "$SIMULATE" == 1 ]]; then archive_args=(--archives-dir "$SIM_DOCKER_ARCHIVES"); fi

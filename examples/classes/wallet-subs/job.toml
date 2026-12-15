@@ -25,8 +25,7 @@ runtime_max_sec = 600
 [routes.wallet-subs]
 
 [routes.telegram]
-chat_id = "-1001234567890"
-topic = 107
+target = "wallet-subs"                  # configure [telegram.targets] in site.toml
 verbs = ["sendMessage"]
 max_bytes = 1000
 content = "text"
