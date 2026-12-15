@@ -34,7 +34,7 @@ from common import github_identities  # noqa: E402
 from common import paths, tokens  # noqa: E402
 from common.httpmini import HttpError, read_request, response_head, send_json  # noqa: E402
 from common.log import Log  # noqa: E402
-from common.peer import peer_uid as kernel_peer_uid  # noqa: E402
+from common.peer import accepting_uid, peer_uid as kernel_peer_uid  # noqa: E402
 from gate import github_transport, verbs  # noqa: E402
 
 MAX_BODY = 16 * 1024 * 1024
@@ -44,39 +44,6 @@ MAX_REDIRECTS = 3
 
 class ListenerNotAgw(Exception):
     """The connection to agentgateway's port was accepted by a socket of another user."""
-
-
-def _proc_addr(host: str, port: int) -> str:
-    """An address as /proc/net/tcp prints it: the IPv4 bytes in host order as hex, then the port as hex."""
-    packed = socket.inet_aton(host)
-    return f"{int.from_bytes(packed, sys.byteorder):08X}:{port:04X}"
-
-
-def accepting_uid(sock: socket.socket, table: str = "/proc/self/net/tcp", wait: float = 2.0) -> int | None:
-    """The owner uid of the socket at the other end of this connected loopback TCP socket, from the kernel's table
-    of sockets in this network namespace. Once the listening process has accepted the connection the kernel shows the
-    accepting process's uid. Before accept, what it shows depends on the kernel: some show uid 0 (the queued socket has
-    no owner yet), others already show the uid that owns the listening socket. Either way a queued connection never
-    shows a uid other than root or the listener's owner, so a squatter cannot pass for another user by not accepting.
-    This waits (up to `wait` seconds) while the entry shows 0 and returns the first non-zero uid; it returns 0 when
-    the entry still shows 0 at the deadline, None when the connection is not in the table at all. The caller compares
-    the result to the one uid it trusts (Gate._send: agw_uid), which is never 0, so 0 and None are both refusals."""
-    lhost, lport = sock.getsockname()[:2]
-    rhost, rport = sock.getpeername()[:2]
-    want_local, want_rem = _proc_addr(rhost, rport), _proc_addr(lhost, lport)
-    deadline = time.monotonic() + wait
-    seen = None
-    while True:
-        with open(table) as f:
-            next(f, None)
-            for line in f:
-                c = line.split()
-                if len(c) > 7 and c[1] == want_local and c[2] == want_rem:
-                    seen = int(c[7])
-                    break
-        if seen or time.monotonic() >= deadline:
-            return seen
-        time.sleep(0.002)
 
 
 class Caps:
@@ -365,6 +332,18 @@ class Gate:
             req = read_request(conn, MAX_BODY)
             if transport != "unix":
                 req = github_transport.adapt(req, transport)
+            if transport == "git" and not req.header(paths.TOKEN_HEADER):
+                # The credential helper authenticates this exact, still-live TCP connection
+                # before releasing a pass. A separate probe of the listening port would race.
+                body = b'{"message":"GitHub pass required"}'
+                conn.sendall((f'HTTP/1.1 401 Unauthorized\r\n'
+                              f'WWW-Authenticate: Basic realm="{paths.PREFIX} GitHub"\r\n'
+                              f'Content-Type: application/json\r\nContent-Length: {len(body)}\r\n'
+                              'Connection: keep-alive\r\n\r\n').encode() + body)
+                try:
+                    req = github_transport.adapt(read_request(conn, MAX_BODY), transport)
+                except (HttpError, OSError):
+                    return
             route = verbs.route_for(req.path)
             claims, up, token = self.authorize(req, uid)
             conn.settimeout(self.timeout)
@@ -413,7 +392,6 @@ def serve(gate: Gate, path: str, stop: threading.Event | None = None, mode: int 
                     continue
                 tcp = transport == "git"
                 listener = socket.socket(socket.AF_INET if tcp else socket.AF_UNIX, socket.SOCK_STREAM)
-                selector.register(listener, selectors.EVENT_READ, transport)
                 if tcp:
                     listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
                 else:
@@ -421,10 +399,18 @@ def serve(gate: Gate, path: str, stop: threading.Event | None = None, mode: int 
                         os.unlink(address)
                     except FileNotFoundError:
                         pass
-                listener.bind(address)
-                if not tcp:
-                    os.chmod(address, mode)
-                listener.listen(128)
+                try:
+                    listener.bind(address)
+                    if not tcp:
+                        os.chmod(address, mode)
+                    listener.listen(128)
+                except OSError as exc:
+                    listener.close()
+                    if not tcp:
+                        raise
+                    gate.log.event("listener-unavailable", transport=transport, reason=str(exc))
+                    continue
+                selector.register(listener, selectors.EVENT_READ, transport)
             while not stop.is_set():
                 for ready, _ in selector.select(0.5):
                     conn, _ = ready.fileobj.accept()

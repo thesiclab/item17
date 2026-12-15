@@ -26,7 +26,7 @@ def username(uid: int) -> str | None:
 
 def git_peer_uid(conn) -> int:
     """Look up the connected client, not the listening or accepted socket."""
-    from gate.server import _proc_addr
+    from common.peer import _proc_addr
 
     client = _proc_addr(*conn.getpeername())
     server = _proc_addr(*conn.getsockname())
@@ -34,7 +34,8 @@ def git_peer_uid(conn) -> int:
         next(table, None)
         for line in table:
             fields = line.split()
-            if len(fields) >= 10 and fields[1:4] == [client, server, "01"] and fields[9] != "0":
+            if (len(fields) >= 10 and fields[1:3] == [client, server]
+                    and fields[3] in ("01", "04", "05") and fields[9] != "0"):
                 return int(fields[7])
     raise OSError("no live Git client socket")
 
@@ -67,8 +68,6 @@ def adapt(req: Request, transport: str) -> Request:
 
 def approve(row: str, tier: str, digest: str, summary: list[str]) -> None:
     """A call cannot run at a weaker tier than the one classified by the gate."""
-    if tier == "free":
-        return
     try:
         answer = door.park("github", [row], digest, summary)
         verdict = answer["verdict"]
@@ -77,7 +76,7 @@ def approve(row: str, tier: str, digest: str, summary: list[str]) -> None:
         actual = answer["tier"]
         if tiers.rank(actual) < tiers.rank(tier):
             raise Reject(403, f"github: {row} requires {tier}; approval row is too weak")
-        if verdict == "run" and actual == "window":
+        if verdict == "run" and actual in ("free", "window"):
             return
         if verdict == "park":
             if actual == "touch":

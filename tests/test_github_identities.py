@@ -88,6 +88,27 @@ class TestIdentitySchema(unittest.TestCase):
         self.assertEqual(dataclasses.replace(ids, review_guard=()).guarded_owners, ("example-org",))
         self.assertEqual(dataclasses.replace(ids, machine=None).guarded_owners, ("example-org", "second-org"))
 
+    def test_grant_size_budget_accounts_for_claims_not_only_repository_count(self):
+        # All names are benign syntactically valid repositories; only encoded size differs.
+        small = RELEASE | {"calls": None, "repos": [f"example-org/repo-{i}" for i in range(80)]}
+        del small["calls"]
+        self.assertEqual(len(gi.parse({"units": {CLASS: small}}).units[CLASS].tctx["repos"]), 80)
+        large = small | {"repos": [f"example-org/{i:04d}" + "x" * 96 for i in range(120)]}
+        with self.assertRaisesRegex(gi.IdentityError, "size|large|budget"):
+            gi.parse({"units": {CLASS: large}})
+        # Near the encoded grant budget: accepted config must still mint a verifiable pass.
+        edge = small | {"repos": [f"example-org/{i:04d}" + "x" * 96 for i in range(79)]}
+        ids = gi.parse({"units": {CLASS: edge}})
+        signing = signer()
+        claims = tokens.build_claims(tokens.MintRequest(
+            CLASS, UNIT, 20003, ["github"], {"github": ids.units[CLASS].tctx}), now=NOW)
+        token = signing.sign(claims)
+        self.assertLessEqual(len(token), 16384)
+        self.assertEqual(tokens.verify(token, signing.keyset(), now=NOW)["tctx"], claims["tctx"])
+        edge["repos"].extend([f"example-org/{i:04d}" + "x" * 96 for i in range(79, 82)])
+        with self.assertRaisesRegex(gi.IdentityError, "size|large|budget"):
+            gi.parse({"units": {CLASS: edge}})
+
     def test_invalid_scopes(self):
         for change in (
             {"lanes": []}, {"lanes": ["git", "git"]}, {"lanes": ["rest"]}, {"lanes": ["git", "api"]},
@@ -229,6 +250,26 @@ class TestGitHubMint(unittest.TestCase):
         self.uids["release-bot"] = 30004
         with self.assertRaisesRegex(Refused, "no longer matches"):
             self.mint.handle_request(30003, req)
+
+    def test_actual_encoded_pass_size_is_checked_at_mint_and_refresh(self):
+        # The site issuer/audience also consume space, independent of the grant parser.
+        run = self.mint.authorize(None, addr(UNIT))[0]
+        with patch.object(tokens, "issuer", return_value="example-" * 2500):
+            with self.assertRaisesRegex(tokens.TokenError, "size|large|limit"):
+                self.mint.mint_for(run, UNIT)
+        token = self.mint.mint_for(run, UNIT)
+        grant = dataclasses.replace(self.mint.github.units[CLASS], tctx={
+            "lanes": ["api"], "repos": [f"example-org/{i:04d}" + "x" * 96 for i in range(120)],
+        })
+        self.mint.github.units[CLASS] = grant
+        with self.assertRaisesRegex((Refused, tokens.TokenError), "size|large|limit"):
+            self.mint.handle_request(self.uids["release-bot"], {"op": "refresh", "token": token})
+
+    def test_refresh_refuses_expired_pass_even_inside_verification_leeway(self):
+        token = self.mint.handle_credential(None, addr(UNIT))
+        self.now = NOW + tokens.DEFAULT_TTL + 1
+        with self.assertRaisesRegex(Refused, "expired"):
+            self.mint.handle_request(self.uids["release-bot"], {"op": "refresh", "token": token})
 
     def test_manifest_grants_cannot_collide(self):
         index = example_index()

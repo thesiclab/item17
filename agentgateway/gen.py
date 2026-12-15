@@ -327,6 +327,7 @@ def generate(
                 auth = _key_file_auth(creds_dir, f"mcp-hop-{srv}", paths.HOP_HEADER_NAME, None)
             else:
                 spec.update((upstreams or {}).get(f"mcp-{srv}", {}))
+                config.check_mcp_credential(spec.get("cred"), f"mcp.servers.{srv}.credential")
                 if spec.get("cred"):
                     auth = _key_file_auth(creds_dir, spec["cred"], "Authorization", "Bearer ")
             add(f"mcp-{srv}", "mcp", users[srv], [{"path": {"exact": f"/mcp/{srv}"}, "method": "POST"}],
@@ -455,7 +456,7 @@ def generate_checked(manifests: dict[str, Manifest], *, root: str = "", owner: i
         github = _load_github(root, owner)
         required = required_credentials(manifests, _github=github)
         cfg = generate(manifests, doors=ds, _github=github, **kw)
-    except (doorsmod.DoorError, github_ids.IdentityError) as e:
+    except (config.SiteError, doorsmod.DoorError, github_ids.IdentityError) as e:
         return None, bad + [str(e)]
     probs = bad + doorsmod.problems(ds, _core_credentials(required) | set(leaving), root, owner)
     if github is not None:

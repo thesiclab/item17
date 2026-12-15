@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import stat
@@ -21,6 +22,10 @@ _CLASS = re.compile(r"[a-z][a-z0-9-]{1,30}[a-z0-9]")
 _SERVICE = re.compile(r"[A-Za-z0-9][A-Za-z0-9:_.\\-]*(?:@[A-Za-z0-9_.\\-]+)?\.service")
 _LOGIN = re.compile(r"(?=.{1,39}\Z)[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*")
 _REPOSITORY = re.compile(r"[A-Za-z0-9._-]{1,100}")
+
+# Leave 4096 encoded bytes for the JWT header, signature and all non-grant claims.
+# Minting checks the actual token too, including site-specific issuer/audience values.
+_GRANT_JSON_BUDGET = (16 * 1024 - 4096) * 3 // 4
 
 
 class IdentityError(ValueError):
@@ -131,6 +136,8 @@ def parse(raw: dict) -> Identities:
             raise IdentityError(f"{where}: git/api require repos; graphql requires both orgs and authors")
         if "calls" in tctx and (lanes != {"api"} or len(tctx["repos"]) != 1):
             raise IdentityError(f"{where}.calls: release reads require one repository and only the api lane")
+        if len(json.dumps({SCOPE: tctx}, separators=(",", ":")).encode("ascii")) > _GRANT_JSON_BUDGET:
+            raise IdentityError(f"{where}: GitHub grant exceeds token size budget")
         claimed_units.add(unit)
         grants[cls] = UnitGrant(unit, user, tctx)
 

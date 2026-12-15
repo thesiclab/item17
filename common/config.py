@@ -526,6 +526,16 @@ def _telegram_target(t: dict, where: str, when: str, *, topics: bool = False) ->
         raise SiteError(f"{where}.topics: alert kind -> a positive topic id (e.g. {{ check = 101 }})")
 
 
+def check_mcp_credential(cred: Any, where: str) -> None:
+    """MCP credentials must never reuse the keys reserved for GitHub's constrained lanes."""
+    from common import github_identities
+
+    if cred is not None and (not isinstance(cred, str) or not CRED_RE.fullmatch(cred)):
+        raise SiteError(f"{where}: a credential name")
+    if cred in (github_identities.CLASSIC_CREDENTIAL, github_identities.MACHINE_CREDENTIAL):
+        raise SiteError(f"{where}: credential name is reserved for a GitHub lane")
+
+
 def _mcp_server(name: str, spec: Any, source: str, lan_cidrs: list[str]) -> dict:
     w = f"{source}: mcp.servers.{name}"
     if not WORD_RE.fullmatch(name) or not isinstance(spec, dict):
@@ -550,8 +560,7 @@ def _mcp_server(name: str, spec: Any, source: str, lan_cidrs: list[str]) -> dict
     if not tls and not _plain_http_ok(host, lan_cidrs):
         raise SiteError(f"{w}: plain http only to loopback or a [network] lan_cidrs address")
     cred = spec.get("credential")
-    if cred is not None and (not isinstance(cred, str) or not CRED_RE.fullmatch(cred)):
-        raise SiteError(f"{w}.credential: a credential name")
+    check_mcp_credential(cred, f"{w}.credential")
     tools = spec.get("read_tools", [])
     if not isinstance(tools, list) or not all(isinstance(t, str) and WORD_RE.fullmatch(t) for t in tools):
         raise SiteError(f"{w}.read_tools: a list of tool names")

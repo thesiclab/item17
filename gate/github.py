@@ -39,8 +39,8 @@ _PR_MERGE = re.compile(r"/pulls/[0-9]+/merge")
 _PR_REVIEW = re.compile(r"/pulls/[0-9]+/reviews(?:/[0-9]+/events)?")
 _OTHER_OWNER_WRITE = re.compile(r"/(?:forks|generate|pulls/[0-9]+/update-branch)")
 _OPERATOR_ACTIONS = re.compile(
-    r"/actions/(?:workflows/[^/]{1,255}/dispatches|"
-    r"runs/[0-9]+/(?:rerun|rerun-failed-jobs|pending_deployments)|jobs/[0-9]+/rerun)"
+    r"/(?:dispatches|actions/(?:workflows/[^/]{1,255}/dispatches|"
+    r"runs/[0-9]+/(?:approve|rerun|rerun-failed-jobs|pending_deployments)|jobs/[0-9]+/rerun))"
 )
 _RELEASE_READ = re.compile(
     r"/(?:releases/(?:latest|assets/[1-9][0-9]*)|git/(?:ref/tags/r-[0-9a-f]{7}|tags/[0-9a-f]{40})"
@@ -59,6 +59,7 @@ _QUERY_ROOTS = frozenset("""
 """.split())
 _MERGE_ROOTS = frozenset("""
     mergePullRequest enablePullRequestAutoMerge enqueuePullRequest addPullRequestToMergeQueue addToMergeQueue
+    dequeuePullRequest removePullRequestFromMergeQueue
 """.split())
 _REVIEW_TARGETS = {"addPullRequestReview": ("pullRequestId",),
                    "submitPullRequestReview": ("pullRequestId", "pullRequestReviewId")}
@@ -77,7 +78,7 @@ _WINDOW_ROOTS = frozenset((*_MACHINE_TARGETS, *_REVIEW_TARGETS, *"""
     updatePullRequestReview deletePullRequestReview dismissPullRequestReview addPullRequestReviewComment
     updatePullRequestReviewComment deletePullRequestReviewComment addPullRequestReviewThread
     addPullRequestReviewThreadReply resolveReviewThread unresolveReviewThread disablePullRequestAutoMerge
-    dequeuePullRequest removePullRequestFromMergeQueue createRef updateRef deleteRef createCommitOnBranch
+    createRef updateRef deleteRef createCommitOnBranch
     createRepository updateRepository archiveRepository unarchiveRepository createRelease updateRelease deleteRelease
     createDiscussion updateDiscussion closeDiscussion reopenDiscussion deleteDiscussion addDiscussionComment
     updateDiscussionComment deleteDiscussionComment createProjectV2 addProjectV2ItemById
@@ -87,20 +88,19 @@ _WINDOW_ROOTS = frozenset((*_MACHINE_TARGETS, *_REVIEW_TARGETS, *"""
     removeStar pinIssue unpinIssue addPullRequestToProjectV2
 """.split()))
 
-# These edges remain within the results/repository authorized at the root. Do not allow edges such as
-# headRepository, owner.repositories, or timeline cross-references, even through aliases and fragments.
+# Scoped reads stay within author-filtered search results or repository git objects. PR lookup
+# by number and review threads have no author filter, so cannot be authorized by this grant.
 _EDGES = {
     "search": {"nodes": "result", "edges": "resultEdge", "pageInfo": "leaf"},
     "resultEdge": {"node": "result"},
     "result": {"repository": "leaf", "author": "leaf", "labels": "labels", "commits": "commits",
-               "reviews": "reviews", "reviewThreads": "threads"},
-    "repository": {"pullRequest": "result", "object": "gitObject"},
+               "reviews": "reviews"},
+    "repository": {"object": "gitObject"},
     "gitObject": {"checkSuites": "suites"},
     "suites": {"nodes": "suite", "pageInfo": "leaf"},
     "labels": {"nodes": "leaf", "pageInfo": "leaf"},
     "reviews": {"nodes": "review", "pageInfo": "leaf"},
     "review": {"author": "leaf", "commit": "leaf"},
-    "threads": {"nodes": "leaf", "pageInfo": "leaf"},
     "commits": {"nodes": "pullCommit", "pageInfo": "leaf"},
     "pullCommit": {"commit": "commit"},
     "commit": {"statusCheckRollup": "rollup"},
@@ -226,7 +226,7 @@ def _rest(req, path, profile, grant, owner, guarded):
         if method == "PUT" and _PR_MERGE.fullmatch(endpoint):
             return _Tier.TOUCH, False, repo, "pull request merge"
         if method == "POST":
-            if endpoint == "/merges":
+            if endpoint in ("/merges", "/merge-upstream"):
                 return _Tier.TOUCH, False, repo, "branch merge"
             if endpoint == "/transfer":
                 return _Tier.TOUCH, False, repo, "repository transfer"
@@ -336,7 +336,7 @@ def _search_allowed(query, orgs, authors):
 
 def _project(expansion, selections, kind, authors, variables):
     for field in expansion.fields(selections):
-        if field.name == "reviews" and "author" in field.arguments:
+        if field.name == "reviews":
             author = _argument(field, "author", variables)
             if not isinstance(author, str) or author.lower() not in authors:
                 raise gql.GraphQLError("review author not in grant")
@@ -368,6 +368,22 @@ def _scoped_query(roots, expansion, variables, grant):
         else:
             raise gql.GraphQLError("root field not in grant")
         _project(expansion, field.selections, field.name, authors, variables)
+
+
+def _machine_projection(roots, expansion):
+    """Machine writes may return identifiers, never turn into credentialed data reads."""
+    for root in roots:
+        for field in expansion.fields(root.selections):
+            if field.arguments:
+                return False
+            if not field.selections:
+                if field.name not in ("clientMutationId", "__typename"):
+                    return False
+            elif (field.name not in ("issue", "pullRequest", "comment", "reaction", "labelable", "assignable")
+                  or any(child.name not in ("id", "__typename") or child.arguments or child.selections
+                         for child in expansion.fields(field.selections))):
+                return False
+    return True
 
 
 def _mutation(roots, variables, owner, guarded, resolve):
@@ -426,7 +442,8 @@ def _graphql(req, profile, grant, owner, guarded, resolve):
         if document.kind == "mutation":
             if profile != "operator":
                 raise gql.GraphQLError("mutation requires an operator")
-            return _mutation(roots, variables, owner, guarded, resolve)
+            machine_owner = owner if _machine_projection(roots, expansion) else None
+            return _mutation(roots, variables, machine_owner, guarded, resolve)
         if profile == "scoped":
             _scoped_query(roots, expansion, variables, grant)
         elif any(field.name not in _QUERY_ROOTS for field in roots):

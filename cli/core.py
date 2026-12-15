@@ -138,6 +138,7 @@ RECORD_SH = GROUP_SH + r"""recorded_ok() { # a recorded file must be one of the 
 	case "$1" in
 	*/../* | */.. | /usr/local/lib/"$PREFIX"-fw-install | /usr/local/lib/"$PREFIX"-fw-install/*) return 1 ;;
 	"$ETC"/* | /etc/systemd/system/"$PREFIX"-* | /etc/sysusers.d/"$PREFIX"-* | /etc/tmpfiles.d/"$PREFIX"-* | /usr/local/lib/"$PREFIX"-* | /etc/polkit-1/rules.d/50-"$PREFIX"-heal.rules) return 0 ;;
+	/etc/systemd/system/nftables.service.d/50-"$PREFIX".conf) return 0 ;;
 	*) return 1 ;;
 	esac
 }
@@ -363,6 +364,10 @@ def build_install_core(s: "config.Site", fw_src: str, site_toml: str, agw_bin: s
     b.array("ALL_UNIT_FILES", sorted(x for x in payload if x.startswith("/etc/systemd/system/")))
     b.var("GITHUB_NFT_UNIT", f"{p}-github-nft.service" if s.v("github", "identities") else "")
     b.var("SITE_ENV", f"{etc}/site.toml")
+    b.array("GITHUB_FILES", [f"/etc/systemd/system/{p}-gate.service.d/50-github.conf",
+                             f"/etc/systemd/system/{p}-agw.service.d/05-github.conf",
+                             f"/etc/systemd/system/{p}-github-nft.service",
+                             f"{etc}/github/git.nft", f"{etc}/github/gh/config.yml"])
     b.var("CLIENT_STAMP_B64", client_stamp_b64(s))
     for k, v in site_files_b64(s).items():
         b.var(k, v)
@@ -458,6 +463,10 @@ info "note claude for Claude classes: ${CLAUDE_VER:-not copied}"
     b.apply = APPLY_RECORD_SH + r"""SITE_PY=(env "ITEM17_SITE=$ROOT$SITE_ENV" "$PY" -I)
 install_payload() { # install_payload <path>: from the payload, root-owned 0644
 	before_write "$1"
+	case "$1" in
+	"$ETC/github/git.nft" | "$ETC/nft/$PREFIX"_agw.nft)
+		[[ ! -L "$ROOT$1" ]] || die "nft rules destination is a symlink: $1" ;;
+	esac
 	install -m 0644 "$HERE/payload$1" "$ROOT$1"
 }
 # the sign-off is written by the verify step; recorded now, so the undo of a re-run puts the previous one back
@@ -524,9 +533,22 @@ ln -sfn "$AGW_VERSION" "$ROOT$AGW_DIR/current"
 chown -h root:root "$ROOT$AGW_DIR/$AGW_VERSION/agentgateway" "$ROOT$AGW_DIR/current"
 
 info "e. config"
+for d in "$ETC" "$ETC/nft"; do
+	[[ ! -L "$ROOT$d" ]] || die "config directory is a symlink: $d"
+done
 # <etc>/gate too (the class policies): made and recorded here, so undo and uninstall remove it once empty (#19)
 for d in "$ETC/jobs" "$ETC/gate" "$ETC/agentgateway" "$ETC/nft"; do mkdirs_rec "$d"; done
 chmod 0755 "$ROOT$ETC" "$ROOT$ETC/jobs" "$ROOT$ETC/agentgateway" "$ROOT$ETC/nft"
+chown root:root "$ROOT$ETC" "$ROOT$ETC/nft"
+# Repair existing private rule directories too; never follow a directory symlink.
+if [[ -n "$GITHUB_NFT_UNIT" ]]; then
+	for d in "$ETC/github" "$ETC/github/gh"; do
+		[[ ! -L "$ROOT$d" ]] || die "GitHub config directory is a symlink: $d"
+		mkdirs_rec "$d"
+		chown root:root "$ROOT$d"
+		chmod 0755 "$ROOT$d"
+	done
+fi
 while read -r _sum path; do
 	case "$path" in
 	/etc/sysusers.d/* | /etc/tmpfiles.d/* | /etc/systemd/system/*) ;;
@@ -543,12 +565,25 @@ if ((PROBE_INSTALL == 1)); then
 fi
 AGW_CFG="$ROOT$ETC/agentgateway/config.yaml"
 before_write "$ETC/agentgateway/config.yaml"
-"${SITE_PY[@]}" "$ROOT$FW_LINK/agentgateway/gen.py" --root "$ROOT" --manifests "$ROOT$ETC/jobs" --out "$AGW_CFG.new" || die "agentgateway config generation failed (undo: sudo bash $UNDO)"
-mv "$AGW_CFG.new" "$AGW_CFG"
+before_write "$ETC/agentgateway/config.yaml.sha256"
+# The checked generator publishes only after every installed lane has its seals.
+# A simulation's administrator is its caller, not the host's uid 0.
+"${SITE_PY[@]}" -c 'import os, sys; sys.path.insert(0, sys.argv[1]); from agentgateway import gen; from manifest.schema import load_dir; root = sys.argv[2]; probs = gen.write_checked(load_dir(root + sys.argv[3]), root=root, owner=os.geteuid() if root else 0); [print("refused: " + p, file=sys.stderr) for p in probs]; sys.exit(bool(probs))' "$ROOT$FW_LINK" "$ROOT" "$ETC/jobs" || die "agentgateway config generation failed (undo: sudo bash $UNDO)"
 chmod 0640 "$AGW_CFG"
 chown "root:$PREFIX-agw" "$AGW_CFG" 2>/dev/null || true
 
 info "f. units"
+if [[ -z "$GITHUB_NFT_UNIT" ]]; then
+	if [[ -e "$ROOT/etc/systemd/system/$PREFIX-github-nft.service" ]]; then
+		# Quiesce the Git listener before removing its barrier. The normal enable
+		# phase starts Gate again after daemon-reload has removed the old binding.
+		root_cmd systemctl stop "$PREFIX-gate.service"
+		root_cmd systemctl stop "$PREFIX-github-nft.service"
+	fi
+	for f in "${GITHUB_FILES[@]}"; do
+		if [[ -e "$ROOT$f" || -L "$ROOT$f" ]]; then before_write "$f"; rm -f -- "$ROOT$f"; fi
+	done
+fi
 for f in "${ALL_UNIT_FILES[@]}"; do
 	if [[ " ${PROBE_FILES[*]} " != *" $f "* ]]; then install_payload "$f"; fi
 done
@@ -749,11 +784,11 @@ else
 		mv "$RECORD.tmp" "$RECORD"
 		rm -f "$RECORD.drop"
 	fi
-	if [[ -n "$GITHUB_NFT_UNIT" && -f "$ROOT/etc/systemd/system/$GITHUB_NFT_UNIT" ]]; then
-		root_cmd systemctl restart "$GITHUB_NFT_UNIT" || true
+	if [[ -f "$ROOT/etc/systemd/system/$PREFIX-github-nft.service" ]]; then
+		root_cmd systemctl restart "$PREFIX-github-nft.service"
 	fi
 	root_cmd systemctl try-restart "${UNITS[@]}" || true
-	if [[ -n "$GITHUB_NFT_UNIT" ]]; then root_cmd systemctl start "$PREFIX-gate.service"; fi
+	root_cmd systemctl start "$PREFIX-gate.service"
 fi
 for u in "${MADE_USERS[@]}"; do
 	if user_ok "$u"; then root_cmd userdel "$u" 2>/dev/null || true; else echo "    skipped account $u (not a framework account)"; fi

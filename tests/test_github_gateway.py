@@ -1,6 +1,8 @@
 """Offline checks of GitHub's Gateway routes and derived Git credentials."""
 
 import base64
+from dataclasses import replace
+import hashlib
 import os
 import stat
 import tempfile
@@ -9,8 +11,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 from agentgateway import gen, github_auth
-from common import doors, github_identities, paths, tokens
-from tests.helpers import ROOT
+from common import config, doors, github_identities, mcp_servers, paths, tokens
+from tests.helpers import ROOT, example_index
 
 IDENTITIES = '''
 [users]
@@ -134,6 +136,67 @@ class GitHubGateway(unittest.TestCase):
         cfg, problems = gen.generate_checked({}, root=self.root, owner=self.owner)
         self.assertEqual(problems, [])
         self.assertTrue(any(r["name"] == "github-machine-git" for r in cfg["routes"]))
+
+    def test_mcp_generator_rejects_reserved_credentials_with_and_without_github(self):
+        manifests = {m.job_class: replace(m, routes={"mcp": m.routes["mcp"]})
+                     for m in example_index().by_class.values() if "mcp" in m.routes}
+        github = github_identities.load(str(self.identity_file), owner=self.owner)
+        original = mcp_servers.MCP_SERVERS["tracker"]
+        for identities in (None, github):
+            for credential in ("github-classic", "github-machine"):
+                for source in ("server", "override"):
+                    with self.subTest(github=identities is not None, credential=credential, source=source):
+                        spec = dict(original)
+                        upstreams = {}
+                        if source == "server":
+                            spec["cred"] = credential
+                        else:
+                            upstreams["mcp-tracker"] = {"cred": credential}
+                        with patch.object(mcp_servers, "MCP_SERVERS", {"tracker": spec}):
+                            with self.assertRaisesRegex(config.SiteError, r"mcp.*reserved.*GitHub"):
+                                gen.generate(manifests, _github=identities, upstreams=upstreams)
+
+    def test_checked_mcp_reservations_preserve_the_last_published_config(self):
+        self.identity_file.unlink()
+        manifests = {m.job_class: replace(m, routes={"mcp": m.routes["mcp"]})
+                     for m in example_index().by_class.values() if "mcp" in m.routes}
+        original = mcp_servers.MCP_SERVERS["tracker"]
+        out = Path(doors.gateway_config(self.root))
+        record = Path(doors.record_path(str(out)))
+        out.write_bytes(b"last good config\n")
+        previous_record = (hashlib.sha256(out.read_bytes()).hexdigest() + "\n").encode()
+        record.write_bytes(previous_record)
+        for credential in ("github-classic", "github-machine"):
+            for source in ("server", "override"):
+                with self.subTest(credential=credential, source=source):
+                    spec = dict(original)
+                    upstreams = {}
+                    if source == "server":
+                        spec["cred"] = credential
+                    else:
+                        upstreams["mcp-tracker"] = {"cred": credential}
+                    with patch.object(mcp_servers, "MCP_SERVERS", {"tracker": spec}):
+                        cfg, problems = gen.generate_checked(manifests, root=self.root, owner=self.owner,
+                                                             upstreams=upstreams)
+                        self.assertIsNone(cfg)
+                        self.assertTrue(any("reserved" in p and "GitHub" in p for p in problems), problems)
+                        problems = gen.write_checked(manifests, root=self.root, owner=self.owner,
+                                                     upstreams=upstreams)
+                    self.assertTrue(any("reserved" in p for p in problems), problems)
+                    self.assertEqual(out.read_bytes(), b"last good config\n")
+                    self.assertEqual(record.read_bytes(), previous_record)
+
+    def test_missing_github_seals_preserve_the_last_published_config(self):
+        out = Path(doors.gateway_config(self.root))
+        record = Path(doors.record_path(str(out)))
+        out.write_bytes(b"last good config\n")
+        previous_record = (hashlib.sha256(out.read_bytes()).hexdigest() + "\n").encode()
+        record.write_bytes(previous_record)
+        problems = gen.write_checked({}, root=self.root, owner=self.owner)
+        self.assertTrue(any("no sealed credential" in p and "github-classic" in p for p in problems), problems)
+        self.assertTrue(any("no sealed credential" in p and "github-machine" in p for p in problems), problems)
+        self.assertEqual(out.read_bytes(), b"last good config\n")
+        self.assertEqual(record.read_bytes(), previous_record)
 
     def test_invalid_identities_fail_closed_and_absent_file_preserves_doors(self):
         d = doors.load(os.path.join(ROOT, "tests", "fixtures", "doors", "github.json"))

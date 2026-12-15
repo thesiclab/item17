@@ -3,11 +3,12 @@
 import base64
 import io
 import socket
+import threading
 import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from common import config, github_client, github_identities as gi, paths, tokens
+from common import config, door, github_client, github_identities as gi, paths, tokens
 from gate.server import Gate
 from gate import github_transport
 from install import github_nft, render
@@ -23,6 +24,7 @@ class NativeTransport(unittest.TestCase):
         self.forward = self.enterContext(patch.object(self.gate, "forward", side_effect=self.reply))
         self.enterContext(patch.object(github_transport, "username", side_effect=lambda uid: {30001: "example-reader"}.get(uid)))
         self.enterContext(patch.object(github_transport, "git_peer_uid", return_value=30001))
+        self.enterContext(patch.object(door, "park", return_value={"verdict": "run", "tier": "free"}))
         self.pass_ = self.token()
 
     @staticmethod
@@ -71,6 +73,31 @@ class NativeTransport(unittest.TestCase):
             self.assertEqual(self.exchange("git", target)[0], 403)
         self.assertEqual(self.forward.call_count, 1)
 
+    def test_git_challenge_keeps_connection_for_checked_helper_and_retry(self):
+        target = "/github/git/example-org/project.git/info/refs?service=git-upload-pack"
+        client, server = socket.socketpair()
+        with client, server:
+            worker = threading.Thread(target=self.gate.handle, args=(server, "git"), daemon=True)
+            worker.start()
+            client.settimeout(2)
+            client.sendall(f"GET {target} HTTP/1.1\r\nHost: localhost\r\n\r\n".encode())
+            with client.makefile("rb") as response:
+                self.assertIn(b"401", response.readline())
+                headers = {}
+                while (line := response.readline()) != b"\r\n":
+                    key, _, value = line.decode().partition(":")
+                    headers[key.lower()] = value.strip()
+                response.read(int(headers["content-length"]))
+                self.assertEqual(headers["connection"], "keep-alive")
+                auth = base64.b64encode(f"{paths.PREFIX}:{self.pass_}".encode()).decode()
+                client.sendall((f"GET {target} HTTP/1.1\r\nHost: localhost\r\n"
+                                f"Authorization: Basic {auth}\r\n\r\n").encode())
+                client.shutdown(socket.SHUT_WR)
+                self.assertIn(b"200", response.readline())
+            worker.join(2)
+            self.assertFalse(worker.is_alive())
+            self.assertEqual(self.forward.call_count, 1)
+
 
 class ClientAndRules(unittest.TestCase):
     def test_credential_helper_is_scoped_and_never_stores(self):
@@ -84,7 +111,8 @@ class ClientAndRules(unittest.TestCase):
             with self.subTest(op=op, data=data):
                 out = io.StringIO()
                 issuer = Mock(return_value="test.pass.signature")
-                self.assertEqual(github_client.git_credential([op], io.StringIO(data), out, issuer), 0)
+                with patch.object(github_client, "_check_git_endpoint"):
+                    self.assertEqual(github_client.git_credential([op], io.StringIO(data), out, issuer), 0)
                 self.assertEqual(issuer.call_count, int(allowed))
                 self.assertEqual(out.getvalue(), f"username={paths.PREFIX}\npassword=test.pass.signature\n\n" if allowed else "")
 

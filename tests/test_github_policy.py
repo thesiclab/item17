@@ -176,7 +176,7 @@ class GitHubPolicyTests(unittest.TestCase):
         req = document(query, variables=params, name="Rows")
         self.assertEqual(self.build(req, "scoped", SCOPED).body, req.body)
         self.assert_tier("github-read", "free")
-        repository = f'{{ repository(owner:"{ORG}", name:"widget", followRenames:false) {{ pullRequest(number:1) {{ title }} }} }}'
+        repository = f'{{ repository(owner:"{ORG}", name:"widget", followRenames:false) {{ object(expression:"main") {{ oid }} }} }}'
         self.build(document(repository), "scoped", SCOPED)
         for filter_ in (f"org:{ORG}", f"org:{ORG} author:unknown", "org:other author:example-dev",
                         f"org:{ORG} org:other author:example-dev", f"org:{ORG} author:example-dev arbitrary",

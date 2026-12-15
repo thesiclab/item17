@@ -221,7 +221,7 @@ class Mint:
             return None
         try:
             tok = self.mint_for(m, claim.unit)
-        except ManifestError as e:      # the Claude classes: a "@private" list the mint cannot read: no token at all
+        except (ManifestError, tokens.TokenError) as e:
             self.log.event("refuse", socket="mint", reason=str(e))
             return None
         self.log.event("mint", unit=claim.unit, cls=m.job_class, uid=m.uid, pid=ident.pid)
@@ -265,6 +265,8 @@ class Mint:
     def _refresh_github(self, cls: str, grant: github_identities.UnitGrant, claims: dict, op: str) -> dict:
         if op != "refresh" or "act" in claims:
             raise Refused("a GitHub service token cannot be narrowed")
+        if claims["exp"] <= self.clock():
+            raise Refused("GitHub service token expired")
         uid = claims["uid"]
         if (uid <= 0 or self.uid_of(grant.user) != uid or self.user_of(uid) != grant.user
                 or claims.get("req_wl") != grant.unit or tokens.scopes(claims) != {github_identities.SCOPE}):
@@ -272,10 +274,11 @@ class Mint:
         try:
             new = tokens.refreshed_claims(claims, now=int(self.clock()), ttl=tokens.DEFAULT_TTL,
                                           tctx={github_identities.SCOPE: grant.tctx})
+            token = self.signer.sign(new)
         except tokens.TokenError as e:
             raise Refused(str(e))
         self.log.event(op, cls=cls, uid=uid, txn=claims["txn"])
-        return {"token": self.signer.sign(new), "exp": new["exp"]}
+        return {"token": token, "exp": new["exp"]}
 
     def handle_request(self, caller_uid: int, req: dict) -> dict:
         op = req.get("op")
@@ -317,10 +320,11 @@ class Mint:
                 if ttl is not None and (not isinstance(ttl, int) or isinstance(ttl, bool)):
                     raise Refused("narrow: ttl must be an integer")
                 new = tokens.narrowed_claims(claims, scope, tctx, ttl, now=now)
+            token = self.signer.sign(new)
         except tokens.TokenError as e:
             raise Refused(str(e))
         self.log.event(op, cls=m.job_class, uid=caller_uid, txn=claims.get("txn"))
-        return {"token": self.signer.sign(new), "exp": new["exp"]}
+        return {"token": token, "exp": new["exp"]}
 
     def current_grant(self, m, claims: dict) -> tuple[list[str], dict]:
         """The scope and tctx a refresh of this token carries: what the installed manifest grants the token's unit now.
@@ -357,7 +361,7 @@ class Mint:
             except ValueError:
                 raise Refused("bad json")
             resp = self.handle_request(uid, req)
-        except Refused as e:
+        except (Refused, tokens.TokenError) as e:
             self.log.event("refuse", socket="refresh", reason=str(e))
             resp = {"error": str(e)}
         except OSError:
