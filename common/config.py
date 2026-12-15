@@ -128,6 +128,7 @@ SCHEMA: dict[str, dict[str, tuple[str, Any]]] = {
     },
     "credentials": {
         "raw": ("credtable", {}),               # name -> what it is; a list of names is accepted too
+        "rotating": ("table", {}),             # raw credential name -> the class that can re-seal it
     },
     "secret_guard": {
         "wrappers": ("wordlist", []),
@@ -362,6 +363,13 @@ def parse(doc: dict, source: str = "site.toml") -> "Site":
                     default = default.replace("<prefix>", prefix)
                 vals[k] = copy.deepcopy(default)
         out[sec] = vals
+    creds = out["credentials"]
+    for name, owner in creds["rotating"].items():
+        where = f"{source}: credentials.rotating"
+        if name not in creds["raw"] or name in (".", "..", "run-token"):
+            raise SiteError(f"{where}: use a name from credentials.raw, not a reserved name")
+        if not isinstance(owner, str) or len(owner) < 3 or not NAME_RE.fullmatch(owner):
+            raise SiteError(f"{where}: each credential must name a job class")
     s = out["site"]
     if not (0 < s["job_uid_min"] <= s["job_uid_max"] < 2 ** 31) or s["job_uid_min"] < 1000:
         raise SiteError(f"{source}: site.job_uid_min..job_uid_max must be a range at or above 1000")

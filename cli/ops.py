@@ -56,12 +56,15 @@ def seal_target(s: "config.Site", name: str, target: str) -> dict:
                 "dropin_dir": ""}
     if target.startswith("class:"):
         cls = target.split(":", 1)[1]
-        if not CLASS_RE.fullmatch(cls):
+        rotating_owner = s.v("credentials", "rotating").get(name)
+        if rotating_owner is not None and cls != rotating_owner:
+            raise OpError(f"{name} is a rotating credential of class {rotating_owner} only")
+        if rotating_owner is None and not CLASS_RE.fullmatch(cls):
             raise OpError(f"bad class name {cls!r}")
-        raw = s.data.get("credentials", {}).get("raw", {})
+        raw = s.v("credentials", "raw")
         if name not in raw:
             raise OpError(f"{name} is not a raw credential the site allows ([credentials.raw] in site.toml)")
-        return {"path": f"/etc/credstore.encrypted/job-{cls}/{name}", "cred_name": name, "service": "",
+        return {"path": f"{paths.table(s)['CREDSTORE']}/job-{cls}/{name}", "cred_name": name, "service": "",
                 "dropin_dir": ""}
     if target.startswith("adapter:"):
         svc = target.split(":", 1)[1]

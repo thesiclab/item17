@@ -328,6 +328,7 @@ class Manifest:
     # [sandbox.hardening_opt_out] name -> reason; names from HARDENING_OPT_OUTS (generate.EXTRA_HARDENING)
     hardening_opt_out: dict = field(default_factory=dict)
     agent: dict | None = None   # [agent]: headless model runner for a one-shot job
+    rotating_credential: str = ""   # [credentials] rotating in site.toml, not a grant in the manifest
     source: str = ""
     raw: dict = field(default_factory=dict, repr=False)
     code_roots: list[str] = field(default_factory=list)   # release-relative files and directories
@@ -787,7 +788,7 @@ def _under_code_prefix(path: str) -> bool:
 
 
 def _check_framework_code(argv, where: str) -> None:
-    """A read_everything class runs only root-owned framework code, in one of two exact shapes:
+    """A class with a privileged capability runs root-owned framework code in one of two shapes:
     [<python>, "-I", <script under the framework tree>, args...] or [<executable under the framework tree>, args...].
     The script is the program Python runs, never a later argument: -c, -m and other options before it are refused,
     and a path with "..", "." or a link out of the tree is refused."""
@@ -796,11 +797,10 @@ def _check_framework_code(argv, where: str) -> None:
     prefix = _v('READ_EVERYTHING_CODE_PREFIX')
     if argv[0] == _v('PY'):
         if len(argv) < 3 or argv[1] != "-I" or not _under_code_prefix(argv[2]):
-            raise ManifestError(f"{where}: a read_everything class runs [{_v('PY')}, -I, <script under {prefix}>, ...] "
+            raise ManifestError(f"{where}: expected [{_v('PY')}, -I, <script under {prefix}>, ...] "
                                 f"(root-owned framework code), not {argv[:3]}")
     elif not _under_code_prefix(argv[0]):
-        raise ManifestError(f"{where}: a read_everything class runs {_v('PY')} or framework code under {prefix} only, "
-                            f"not {argv[0]}")
+        raise ManifestError(f"{where}: expected root-owned framework code under {prefix}, not {argv[0]}")
 
 
 def _agent(d, w: str, *, command, binds_ro, rms, routes, publishes) -> dict:
@@ -1123,9 +1123,22 @@ def parse(data: dict, source: str = "") -> Manifest:
     creds = data.get("credentials", {})
     _check_keys(creds, {"raw"}, f"{w}.credentials")
     raw = _strlist(creds, "raw", f"{w}.credentials")
+    rotation = config.site().v("credentials", "rotating")
+    rotating = ""
     for c in raw:
         if c not in _v('RAW_CREDENTIALS'):
             raise ManifestError(f"{w}.credentials.raw: {c!r} is not in [credentials] raw of site.toml")
+        if c in rotation:
+            if rotation[c] != cls:
+                raise ManifestError(f"{w}.credentials.raw: {c!r} is a rotating credential of class {rotation[c]} only")
+            if rotating:
+                raise ManifestError(f"{w}.credentials.raw: at most one rotating credential per class")
+            rotating = c
+    if rotating:
+        for what, argv in [("command", command)] + [(f"helpers.{h}", c) for h, c in helpers.items()]:
+            _check_framework_code(argv, f"{w}.{what}")
+        if data.get("stop_post"):
+            raise ManifestError(f"{w}.stop_post: not allowed with a rotating credential")
     if read_everything:
         # the design: only job-backup, never on the job network, only with its own restic credential,
         # and only running root-owned framework code (helpers too).
@@ -1165,6 +1178,8 @@ def parse(data: dict, source: str = "") -> Manifest:
         if after_run == queue_trigger:
             raise ManifestError(f"{w}.after_run: helper {after_run} is the queue trigger")
     service = _service(data.get("service"), w)
+    if rotating and service and service["ingress"]:
+        raise ManifestError(f"{w}.service.ingress: not allowed with the private rotating directory")
     if path_changed and service is not None:
         raise ManifestError(f"{w}.schedule.path_changed: not for a [service] class")
     # plugins of the site package (e.g. a full-screen browser class kind): each parses its own tables and refuses what its kind
@@ -1204,6 +1219,9 @@ def parse(data: dict, source: str = "") -> Manifest:
         if k in (f"{ep}_HEARTBEAT", f"{ep}_GW", f"{ep}_GATE_SOCKET", f"{ep}_INGRESS_DIR") or k.startswith(f"{ep}_FORWARD_") or k in ("HOME", "PATH", "LD_PRELOAD", "LD_LIBRARY_PATH", "PYTHONPATH", "CLAUDE_CONFIG_DIR",
                  "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "NODE_OPTIONS") or k.startswith("XDG_"):
             raise ManifestError(f"{w}.environment: {k} is set by the generator or forbidden")
+        if rotating and (k == f"{ep}_ROTATING_DIR" or k.startswith("LD_") or
+                         k in ("GLIBC_TUNABLES", "GCONV_PATH", "LOCPATH")):
+            raise ManifestError(f"{w}.environment: {k} is reserved for a class with a root stop hook")
         if agent and (k.startswith(f"{ep}_AGENT_") or k in {
             f"{ep}_{suffix}" for suffix in ("CLASS", "PUB_DIR", "CLAUDE_BIN", "CLAUDE_SETTINGS", "CODEX_BIN")
         } or k == "STATE_DIRECTORY"):
@@ -1254,8 +1272,11 @@ def parse(data: dict, source: str = "") -> Manifest:
         ext=ext, path_changed=path_changed, test_without=list(test_without),
         queue_trigger=queue_trigger, after_run=after_run, hardening_opt_out=hardening_opt_out,
         agent=agent, code_roots=code_roots,
+        rotating_credential=rotating,
     )
     custom_unit = own_unit(m)
+    if rotating and custom_unit:
+        raise ManifestError(f"{w}.credentials.raw: a rotating credential needs the standard job unit")
     _check_release_paths(m, w, custom_unit)
     if not custom_unit:
         _check_entry_points(m, w)
