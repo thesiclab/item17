@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from common import config, paths
+from heal.names import AGENT_CLASS as HEAL_AGENT_CLASS
 
 
 
@@ -50,6 +51,7 @@ def _site_values(s: "config.Site | None" = None) -> dict:
         "CLAUDE_SETTINGS": f"{fw}/install/claude/job-settings.json",
         "CLAUDE_SETTINGS_EDIT": f"{fw}/install/claude/job-settings-edit.json",
         "CLAUDE_SETTINGS_AGENT": f"{fw}/install/claude/job-settings-agent.json",
+        "CLAUDE_SETTINGS_HEAL": f"{fw}/install/claude/job-settings-heal.json",
         "PRIVATE_DIR": os.environ.get(f"{s.env_prefix}_PRIVATE_DIR", f"{s.etc}/private"),
         "EDIT_TOOL_CLASSES": tuple(s.v("classes", "edit_tool")),
         # a class whose own queue keeps another name: class -> queue name ([classes] queue_names)
@@ -382,12 +384,31 @@ class Manifest:
 
     @property
     def queue_path_unit(self) -> str | None:
-        """i17-job-<class>-<helper>.path for schedule.queue_trigger."""
-        return f"{_v('PREFIX')}-job-{self.job_class}-{self.queue_trigger}.path" if self.queue_trigger else None
+        """The path unit for schedule.queue_trigger, which starts the main command or a helper."""
+        if not self.queue_trigger:
+            return None
+        return self.queue_target_unit.removesuffix(".service") + ".path"
+
+    @property
+    def queue_target_unit(self) -> str:
+        if self.queue_trigger == "@main":
+            return self.unit
+        return f"{_v('PREFIX')}-job-{self.job_class}-{self.queue_trigger}.service"
+
+    @property
+    def journal_reads(self) -> list[str]:
+        """The heal agent reads the healer's service scope, not arbitrary manifest units."""
+        if self.job_class != HEAL_AGENT_CLASS:
+            return self.journal_units
+        s = config.site()
+        return [*(f"{p}-*.service" for p in dict.fromkeys([s.prefix, *s.v("heal", "scope")])),
+                f"!{s.prefix}-sas*.service"]
 
     @property
     def claude_settings(self) -> str:
         """The job settings file this class's claude -p loads."""
+        if self.job_class == HEAL_AGENT_CLASS:
+            return _v('CLAUDE_SETTINGS_HEAL')
         if self.agent and self.agent["engine"] == "claude":
             return _v('CLAUDE_SETTINGS_AGENT')
         if self.routes.get("anthropic", {}).get("edit_tool"):
@@ -1056,6 +1077,8 @@ def parse(data: dict, source: str = "") -> Manifest:
     journal_units = _strlist(io, "journal_units", f"{w}.io", JOURNAL_UNIT_RE)
     if len(journal_units) > 16:
         raise ManifestError(f"{w}.io.journal_units: at most 16")
+    if cls == HEAL_AGENT_CLASS and (journal_units or unit_results):
+        raise ManifestError(f"{w}.io: heal-agent journal reads come from the healer's scope")
     reads_pub = _strlist(io, "reads_pub", f"{w}.io", CLASS_RE)
     submits = _strlist(io, "submits_to", f"{w}.io", CLASS_RE)
     publishes = _opt(io, "publishes", bool, False, f"{w}.io")
@@ -1190,8 +1213,10 @@ def parse(data: dict, source: str = "") -> Manifest:
         if rname not in routes:
             raise ManifestError(f"{w}.token.test_without: {rname} is not a route of this class")
     if queue_trigger:
-        if queue_trigger not in helpers or queue_trigger == "test":
-            raise ManifestError(f"{w}.schedule.queue_trigger: {queue_trigger!r} is not a helper of this class (nor test)")
+        if queue_trigger != "@main" and (queue_trigger not in helpers or queue_trigger == "test"):
+            raise ManifestError(f"{w}.schedule.queue_trigger: expected '@main' or a helper other than test")
+        if queue_trigger == "@main" and path_changed:
+            raise ManifestError(f"{w}.schedule: queue_trigger = '@main' and path_changed use the same path unit")
         if queue_trigger in helper_schedules:
             raise ManifestError(f"{w}.schedule.queue_trigger: helper {queue_trigger} also has a timer")
         if not _opt(io, "consumes_queue", bool, False, f"{w}.io"):

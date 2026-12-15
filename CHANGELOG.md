@@ -44,6 +44,7 @@ change only with a migration note.
 - An optional [healer](docs/heal.md): every 5 minutes it clears stale failure reports, restarts listed always-on
   units and reloads changed unit files, and sends one alert for everything else. It never starts a one-shot unit
   and never touches Sas Mode units ([#133](https://github.com/thesiclab/item17/issues/133)).
+- The optional [heal-agent class](docs/heal.md#heal-cases-and-the-heal-agent) triages failed units with tool-free Claude and leaves rerun, clear or escalate verdicts for the healer.
 - Phone alerts for approvals: a phone opts in on the approval page with its own passkey; the approve-push class
   sends one payload-free Web Push per phone when something new waits (`[approve] push_class`, gateway route
   `webpush`, `tools/approve-push-key`).

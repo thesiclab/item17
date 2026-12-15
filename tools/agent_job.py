@@ -104,15 +104,20 @@ def engine_result(engine, run, environ, brief, limit, test, invoke):
             return status, ""
         if engine == "codex":
             return status, read_file(last, OUTPUT_LIMIT)
-        stdout.seek(0)
-        try:
-            result = json.loads(limited_text(stdout, OUTPUT_LIMIT))
-        except RecursionError:
-            raise ValueError("Claude result exceeds JSON nesting limit") from None
-        if (not isinstance(result, dict) or result.get("type") != "result" or result.get("subtype") != "success"
-                or result.get("is_error") or not isinstance(result.get("result"), str)):
-            raise ValueError("no successful Claude result")
-        return status, result["result"]
+        return status, claude_result(stdout, "result", str)
+
+
+def claude_result(stdout, key, value_type):
+    """Read a successful headless Claude result, including structured output when requested."""
+    stdout.seek(0)
+    try:
+        result = json.loads(limited_text(stdout, OUTPUT_LIMIT))
+    except RecursionError:
+        raise ValueError("Claude result exceeds JSON nesting limit") from None
+    if (not isinstance(result, dict) or result.get("type") != "result" or result.get("subtype") != "success"
+            or result.get("is_error") or not isinstance(result.get(key), value_type)):
+        raise ValueError("no successful Claude result")
+    return result[key]
 
 
 def report_body(work, status, text):

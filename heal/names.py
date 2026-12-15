@@ -10,7 +10,7 @@ import fnmatch
 import re
 from dataclasses import dataclass
 
-from common import config
+from common import config, paths
 
 AGENT_CLASS = "heal-agent"
 AGENT_USER = "job-" + AGENT_CLASS
@@ -71,11 +71,13 @@ def get(s: "config.Site | None" = None) -> Names:
     scope = tuple(s.v("heal", "scope"))
     never = tuple(s.v("heal", "never"))
     repos = tuple(r for r in s.v("heal", "repos") if REPO_RE.fullmatch(r))
-    key = (s.prefix, s.etc, s.operator, scope, never, repos, s.v("classes", "queue_names").get(AGENT_CLASS, AGENT_CLASS))
+    site_paths = paths.table(s)
+    queue = site_paths["HEAL_CASE_QUEUE"]
+    key = (s.prefix, s.etc, s.operator, scope, never, repos, queue)
     if key in _cache:
         return _cache[key]
     heads = "|".join([p] + [re.escape(x) for x in scope])
-    sas = rf"{p}-sas(?:-.*)?\.(?:service|timer)"
+    sas = rf"{p}-sas.*\.(?:service|timer)"
     n = Names(
         prefix=s.prefix,
         config=f"{s.etc}/heal/units.toml",
@@ -83,9 +85,9 @@ def get(s: "config.Site | None" = None) -> Names:
         ledger=f"/var/lib/{s.prefix}-heal/ledger.jsonl",
         state=f"/var/lib/{s.prefix}-heal/state.json",
         status=f"/srv/pub/{s.prefix}-heal/status.json",
-        case_queue=f"/srv/queue/{key[-1]}",
-        verdict_queue=f"/srv/queue/{s.prefix}-heal",
-        cases_log=f"/srv/pub/{s.prefix}-heal/cases.jsonl",
+        case_queue=queue,
+        verdict_queue=site_paths["HEAL_VERDICT_QUEUE"],
+        cases_log=site_paths["HEAL_CASES_LOG"],
         install_lock=f"/run/{s.prefix}-lock/install.lock",
         user=f"{s.prefix}-heal",
         alert_unit=f"{s.prefix}-alert.service",
@@ -97,7 +99,7 @@ def get(s: "config.Site | None" = None) -> Names:
         job_re=re.compile(rf"^{p}-job-[a-z0-9-]+\.service$"),
         scope_re=re.compile(rf"^(?:{heads})-{UNIT_CHARS}\.service$"),
         case_never_re=re.compile(rf"^(?:{sas}|{p}-heal(?:-daily)?\.service|{p}-notify-fail@.*"
-                                 rf"|{p}-job-{AGENT_CLASS}(?:-[a-z]+)?\.service|{p}-agw-negtest\.service)$"),
+                                 rf"|{p}-job-{AGENT_CLASS}(?:-[a-z0-9-]+)?\.service|{p}-agw-negtest\.service)$"),
         rerun_re=re.compile(rf"^(?:{p}-(?:job|export)-[a-z0-9][a-z0-9-]{{0,80}}|{p}-heal-test-[a-z0-9-]{{1,40}})"
                             rf"\.service$"),
         site_never=never,

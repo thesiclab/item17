@@ -14,6 +14,7 @@ user name) and may read only the units its policy entry lists.
   answer    "OK\\n" then journalctl's output, or "ERR <reason>\\n"
   policy    /etc/i17/jread.json, root-owned, not group or world writable:
             {"readers": {"operator": ["an egress proxy.service", "i17-job-*.service"]}}
+            A leading ! denies a match even if an allow pattern also matched.
             Patterns are fnmatch on the full unit name. A requested unit may not hold a glob character.
 
   lifecycle: {"lifecycle": "operator", "since": "-8d"} answers ONE JSON object
@@ -48,11 +49,13 @@ def _prefix() -> str:
 
 
 def policy_path() -> str:
-    return f"/etc/{_prefix()}/jread.json"
+    from common import config
+    return f"{config.site().etc}/jread.json"
 
 
 def socket_path() -> str:
-    return f"/run/{_prefix()}-jread/read.sock"
+    from common import paths
+    return paths.JREAD_SOCKET
 
 
 def __getattr__(name: str):
@@ -104,6 +107,11 @@ def load_policy(path: str | None = None, *, require_root: bool = True) -> dict[s
         data = json.loads(os.read(fd, 1 << 20).decode())
     finally:
         os.close(fd)
+    return check_policy(data)
+
+
+def check_policy(data: dict) -> dict[str, list[str]]:
+    """Validate the policy before writing it or using it to authorize a request."""
     readers = data.get("readers") if isinstance(data, dict) else None
     if not isinstance(readers, dict):
         raise Refused("policy has no readers")
@@ -114,7 +122,7 @@ def load_policy(path: str | None = None, *, require_root: bool = True) -> dict[s
         for p in pats:
             if isinstance(p, str) and p.startswith(LIFECYCLE_PREFIX) and USER_RE.fullmatch(p[len(LIFECYCLE_PREFIX):]):
                 continue
-            if not (isinstance(p, str) and PATTERN_RE.fullmatch(p)):
+            if not (isinstance(p, str) and PATTERN_RE.fullmatch(p.removeprefix("!"))):
                 raise Refused("bad policy pattern")
         out[user] = list(pats)
     return out
@@ -161,10 +169,19 @@ def parse_request(raw: bytes) -> dict:
 
 
 def allowed(user: str, units: list[str], policy: dict[str, list[str]]) -> bool:
-    pats = [p for p in policy.get(user) or [] if not p.startswith(LIFECYCLE_PREFIX)]
-    if not pats:
+    from heal import cases, names
+
+    pats = policy.get(user, ())
+    allows = [p for p in pats if not p.startswith(("!", LIFECYCLE_PREFIX))]
+    denies = [p[1:] for p in pats if p.startswith("!")]
+    if not allows or not all(any(fnmatch.fnmatchcase(u, p) for p in allows)
+                             and not any(fnmatch.fnmatchcase(u, p) for p in denies) for u in units):
         return False
-    return all(any(fnmatch.fnmatchcase(u, p) for p in pats) for u in units)
+    if user == names.AGENT_USER:
+        # Check live scope too: older policy files cannot override a new exclusion or a removed prefix.
+        n = names.get()
+        return all(cases.in_scope(u) or (u == f"{n.prefix}-heal.service" and not n.site_excluded(u)) for u in units)
+    return True
 
 
 def lifecycle_allowed(user: str, who: str, policy: dict[str, list[str]]) -> bool:
@@ -259,7 +276,7 @@ def serve(sock: socket.socket, policy_path: str | None = None, journalctl: str =
                 raise Refused("no such user") from None
         elif not allowed(user, req["units"], policy):
             raise Refused("units not allowed for this caller")
-    except (Refused, OSError) as e:
+    except (Refused, OSError, ValueError) as e:
         reason = str(e) if isinstance(e, Refused) else "policy unreadable"
         _log(ev="refuse", uid=uid, user=user, reason=reason)
         try:

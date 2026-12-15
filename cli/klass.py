@@ -23,7 +23,7 @@ from cli import preflight
 from cli.script import Bundle
 from common import config
 from manifest import generate, newjob
-from manifest.schema import ManifestError, check_units, load, load_dir
+from manifest.schema import HEAL_AGENT_CLASS, ManifestError, check_units, load, load_dir
 
 
 def _agw():
@@ -48,7 +48,8 @@ def own_groups(m) -> list[str]:
     g = []
     if m.publishes:
         g.append(f"pub-{m.job_class}")
-    if m.consumes_queue:
+    if m.consumes_queue and m.job_class != HEAL_AGENT_CLASS:
+        # The healer provisions this writer group before the class exists and keeps it after removal.
         g.append(f"q-{m.job_class}")
     return g
 
@@ -108,7 +109,7 @@ sync_groups() { # systemd-sysusers only adds memberships: drop every group the c
 		root_cmd gpasswd -d "$USER_NAME" "$g"
 	done
 }
-"""
+""" + newjob.JREAD_REGEN
 
 
 # The apply reads the INSTALLED site.toml (the agentgateway config, the policies), not the file a bundle was built
@@ -321,6 +322,7 @@ for f in "${CLASS_FILES[@]}" "${OBSOLETE_FILES[@]}"; do
 	fi
 done
 regen_agw || echo "WARN: could not regenerate the agentgateway config; fix it before restarting"
+if [[ "$CLS" == heal-agent ]]; then regen_jread || echo "WARN: could not regenerate the journal policy"; fi
 if [[ "$MODE" == update ]]; then
 	root_cmd systemd-sysusers "/etc/sysusers.d/$PREFIX-job-$CLS.conf"
 	sync_groups
@@ -360,6 +362,7 @@ sync_groups
 root_cmd systemd-tmpfiles --create "/etc/tmpfiles.d/$PREFIX-job-$CLS.conf"
 root_cmd passwd -l "$USER_NAME" >/dev/null 2>&1 || true
 regen_agw || die "the agentgateway config did not generate or validate (undo: sudo bash $UNDO)"
+if [[ "$CLS" == heal-agent ]]; then regen_jread || die "the journal policy did not generate (undo: sudo bash $UNDO)"; fi
 restart_chain
 # gateway route services that read the installed manifests at start (common/registry.py GatewayRoute.services)
 for svc in "${RESTART_SERVICES[@]}"; do root_cmd systemctl try-restart "$svc"; done
@@ -458,6 +461,7 @@ if [[ -f "$ROOT$RETIRED" ]]; then
 	mv "$ROOT$RETIRED.new" "$ROOT$RETIRED"
 fi
 regen_agw || echo "WARN: could not regenerate the agentgateway config"
+if [[ "$CLS" == heal-agent ]]; then regen_jread || echo "WARN: could not regenerate the journal policy"; fi
 restart_chain
 for u in "${ACTIVATE[@]}"; do root_cmd systemctl enable --now "$u" || true; done
 echo "Undone: class $CLS is back."
@@ -473,6 +477,7 @@ for u in "${DISABLE[@]}"; do root_cmd systemctl disable --now "$u" || true; done
 if [[ "${#UNITS[@]}" -gt 0 ]]; then root_cmd systemctl stop "${UNITS[@]}" || true; fi
 for f in "${CLASS_FILES[@]}"; do rm -f "$ROOT$f"; done
 regen_agw || die "the agentgateway config without $CLS did not generate or validate (undo: sudo bash $UNDO)"
+if [[ "$CLS" == heal-agent ]]; then regen_jread || die "the journal policy did not generate (undo: sudo bash $UNDO)"; fi
 restart_chain
 root_cmd userdel "$USER_NAME" || true
 for g in "${GROUPS_OWN[@]}"; do root_cmd groupdel "$g" || true; done
