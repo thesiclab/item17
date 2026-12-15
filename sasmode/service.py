@@ -9,16 +9,19 @@ import secrets
 import socket
 import subprocess
 import sys
+import threading
 
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from adapt import approve_operator_wire as wire  # noqa: E402
-from common import paths  # noqa: E402
+from common import config, paths  # noqa: E402
 from sasmode import status  # noqa: E402
 
 MAX_LEASE_NS = status.MAX_LEASE_SECONDS * status.NS
 HEARTBEAT_S = 5
+_START_LOCK = threading.Lock()
+_transition = 0  # serializes dispatch/stop without holding a lock while a provider starts
 
 
 def _require_root() -> None:
@@ -30,8 +33,13 @@ def _systemctl(*args: str, timeout: int = 30) -> None:
     subprocess.run(["/usr/bin/systemctl", *args], check=True, timeout=timeout)
 
 
-def start() -> None:
+def start(activation_id=None, envelope=None, factor=None, *, still_current=None) -> None:
     _require_root()
+    if config.site().v("sas", "vault_provider"):
+        from sasmode.vault_lease import start_vault
+
+        start_vault(activation_id, envelope, factor, still_current=still_current)
+        return
     try:
         _systemctl("start", paths.SAS_UNIT, paths.SAS_ELEVATE_UNIT)
         if not status.operator_status()["on"]:
@@ -43,7 +51,10 @@ def start() -> None:
 
 def stop() -> None:
     _require_root()
-    _systemctl("stop", paths.SAS_UNIT)
+    global _transition
+    with _START_LOCK:
+        _transition += 1
+        _systemctl("stop", paths.SAS_UNIT)
 
 
 def ready() -> None:
@@ -90,7 +101,7 @@ def _clear(now, boot_id, generation, path=None) -> None:
         raise
 
 
-def _control(conn, lease: Lease) -> bool:
+def _control(conn, lease: Lease, revoke=None) -> bool:
     """Return True to end the lease, even if the Off acknowledgement cannot be sent."""
     if wire.peer_uid(conn) != 0:
         return False
@@ -100,6 +111,8 @@ def _control(conn, lease: Lease) -> bool:
         return False
     off = req == {"v": 1, "op": "off", "body": {}}
     if off:
+        if revoke is not None:
+            revoke()
         lease.clear()
         reply = {"v": 1, "ok": True}
     elif req == {"v": 1, "op": "status", "body": {}}:
@@ -117,6 +130,15 @@ def _control(conn, lease: Lease) -> bool:
 def serve() -> None:
     _require_root()
     os.umask(0o077)
+    if config.site().v("sas", "vault_provider"):
+        from sasmode.vault_lease import serve_vault
+
+        try:
+            serve_vault()
+        except Exception:
+            # Provider and control exceptions must not disclose their payloads.
+            raise RuntimeError("Sas Mode vault service failed closed") from None
+        return
     path = paths.SAS_APPROVAL_SOCKET
     directory = status.root_directory(Path(path).parent)
     try:
@@ -157,6 +179,11 @@ def serve() -> None:
 
 def teardown() -> None:
     _require_root()
+    if config.site().v("sas", "vault_provider"):
+        from sasmode.vault_lease import teardown_vault
+
+        teardown_vault()
+        return
     try:
         _clear(status.boottime_ns(), status.boot_id(), secrets.randbits(64))
     finally:
@@ -175,4 +202,6 @@ def main():
 
 
 if __name__ == "__main__":
+    # The installed script and the lease helpers must share this module instance.
+    sys.modules["sasmode.service"] = sys.modules[__name__]
     main()

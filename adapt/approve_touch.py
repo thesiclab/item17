@@ -52,8 +52,13 @@ def touch_once(client: Client, rp_id: str, key_path: str, log: Log, *, run=subpr
         return
     # F4 orders this list by request id (UTC timestamp first). A parked Window action
     # cannot be signed: its separate window-open request is in the same queue.
-    oldest = next((r for r in queue["pending"] if (r["kind"], r["tier"]) != ("touch", "window")), None)
+    oldest = next((r for r in queue["pending"]
+                   if (r["kind"], r["tier"]) != ("touch", "window")
+                   and ("sas_device" not in r or r["sas_device"]["policy"] == "desk-touch")), None)
     if oldest is None:
+        return
+    if "sas_device" in oldest:
+        sas_touch(client, oldest, rp_id, key_path, log, run)
         return
     keys = client.call("approvers")
     if keys.get("ok") is not True:
@@ -84,6 +89,25 @@ def touch_once(client: Client, rp_id: str, key_path: str, log: Log, *, run=subpr
         if result.get("ok") is not True:
             log.event("desk_finish_refused", request=rid, reason=result.get("reason"))
         return
+
+
+def sas_touch(client: Client, row: dict, rp_id: str, key_path: str, log: Log, run) -> None:
+    """A vault Sas On uses only its selected presence-only hmac-secret credential."""
+    rid = row["request"]
+    begun = client.call("begin", request=rid)
+    if begun.get("ok") is not True or begun.get("device") != row["sas_device"]:
+        return
+    log.event("asking", request=rid, reason="sas_on")
+    try:
+        proof = desk.sas_proof(canon.b64u_decode(begun["challenge"]), rp_id, "https://" + rp_id,
+                               begun["device"]["id"], key_path, run=run)
+    except desk.DeskError as e:
+        if e.reason in ("no_credential", "timeout"):
+            return
+        raise
+    result = client.call("finish", request=rid, desk=proof)
+    if result.get("ok") is not True:
+        log.event("desk_finish_refused", request=rid, reason=result.get("reason"))
 
 
 def main() -> int:

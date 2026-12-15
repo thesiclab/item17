@@ -26,6 +26,7 @@ import json
 import os
 import re
 import stat
+import subprocess
 
 from adapt import approve_operator_wire as operator_wire
 from common import approve_canon as canon
@@ -33,6 +34,7 @@ from common import approve_enroll as enroll
 from common import approve_verify as av
 from common import tiers as tiersmod
 from common import tiers_decide
+from sasmode import ceremony as sas_ceremony, service as sas_service
 
 BY_RE = re.compile(r"^[a-z0-9-]{1,32}$")
 GATE_FILE_MAX = 64 * 1024
@@ -265,6 +267,8 @@ class GateExec:
             doc = self._tiers()
             rows = [tiersmod.row(doc, str(a)) for a in acts]
             expect = av.Expect(fixed=any(r is None or r["fixed"] for r in rows))
+        if kind == "sas-on" and sas_ceremony.enabled():
+            return self._start_sas_vault(env) + ["RESULT - ok test=skip undo=none"], 0
         v = self._verify(env, expect, c)
         if v.record["kind"] != kind:
             raise self.R("bad_shape", "record kind changed")
@@ -342,16 +346,20 @@ class GateExec:
 
     def v_lock_up(self, h: dict, _p: bytes) -> tuple[list[str], int]:
         sas_failed = False
-        with self.sas_lifecycle:
+        vault = sas_ceremony.enabled()
+        with self.sas_ceremony.stop() if vault else self.sas_lifecycle:
             try:
                 marker_written, had, left = self._revoke_gate(h["by"])
             finally:
                 # The approval state flock is released before contacting the Sas actor.
                 try:
-                    operator_wire.lock_up()
+                    if vault:
+                        sas_service.stop()
+                    else:
+                        operator_wire.lock_up()
                 except FileNotFoundError:
-                    pass
-                except (OSError, ValueError, RecursionError):
+                    sas_failed = vault  # no legacy actor is normal; systemd is required for the broker
+                except (OSError, ValueError, RuntimeError, RecursionError, subprocess.SubprocessError):
                     sas_failed = True
         if not marker_written:
             raise self.R("bad_shape", "lock up could not write its marker")

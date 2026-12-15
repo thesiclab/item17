@@ -14,6 +14,7 @@ from __future__ import annotations
 import subprocess
 import threading
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Callable
 
@@ -23,7 +24,7 @@ from common import approve_verify as av
 from common import config, paths
 from common import tiers as tiersmod
 from common.log import Log
-from sasmode import service as sas_service, status as sas_status
+from sasmode import ceremony as sas_ceremony, service as sas_service, status as sas_status
 
 GRANT_LIFE_RANGE = (300, 7200)     # tiers_decide.grant_matches refuses a grant that lives longer
 OPTIONAL_HEADERS = {"tier_tighten": {"from"}}   # the tier the operator saw; a row that moved since is refused
@@ -81,6 +82,8 @@ class Executor(GateExec):
         self.state = av.State(p.state)
         # Keep Sas transitions ordered without holding the approval state flock during a systemd or wire call.
         self.sas_lifecycle = threading.Lock()
+        self.sas_ceremony = sas_ceremony.Ceremony()
+        self.sas_registry = sas_ceremony.Registry(owner=owner)
 
     # -------------------------------------------------------------- what the gate mixin needs
 
@@ -141,6 +144,69 @@ class Executor(GateExec):
             self.alert({"master_used": 1})
         return done
 
+    def _sas_choices(self) -> dict[str, sas_ceremony.Choice]:
+        rp = self.cfg["rp_id"]
+        try:
+            raw = av.read_checked(self.p.approvers, self.owner, av.APPROVERS_MAX)
+        except av.FileCheck as e:
+            if not e.missing:
+                raise
+            ordinary = {}
+        else:
+            ordinary = av.load_approvers(raw, rp)
+        return self.sas_registry.choices(rp, self.cfg["origin"], ordinary, self.state)
+
+    @contextmanager
+    def _sas_enrollment(self):
+        try:
+            with self.sas_registry.locked():
+                yield
+        except BlockingIOError:
+            raise Refuse("busy", "Sas Mode enrollment is being installed") from None
+        except (OSError, ValueError, av.FileCheck):
+            raise Refuse("not_eligible", "Sas Mode enrollment unavailable") from None
+
+    def _start_sas_vault(self, payload: bytes) -> list[str]:
+        env = av.parse_envelope(payload)
+        cfg = av.Config(host=self.cfg["host"], rp_id=self.cfg["rp_id"], origin=self.cfg["origin"],
+                        window_s=self.cfg["window_s"])
+        ceremony = self.sas_ceremony
+        with ceremony.claim(env.record) as ticket, self._sas_enrollment():
+            v, proof = sas_ceremony.verify_record(env, cfg, ticket.choice, ticket.challenge, self.now(),
+                                                 self._desk_key() if ticket.choice.desk else None)
+            with self.state.locked() as lock:
+                if sas_status.operator_status()["on"]:
+                    raise Refuse("sas_on", "Sas Mode is already on")
+                if tiersmod.row(self._tiers(), "sas-on") is None:
+                    raise Refuse("not_eligible", "Sas On is missing from the tier list")
+                if ticket.choice.credential.id in av.revoked_ids(self.state):
+                    raise Refuse("revoked")
+                choice = self._sas_choices().get(ticket.choice.credential.id)
+                if choice != ticket.choice:
+                    raise Refuse("not_eligible", "Sas Mode enrollment changed")
+                envelope = self.sas_registry.envelope(choice)
+                factor = ceremony.consume(ticket, proof, envelope)
+                self._commit(v, lock, self.now())
+
+            def still_current() -> bool:
+                if not ceremony.current(ticket):
+                    return False
+                try:
+                    return v.credential.id not in av.revoked_ids(self.state)
+                except (av.Refused, OSError):
+                    return False  # an unreadable revocation state cannot authorize activation
+
+            try:
+                sas_service.start(ticket.activation, envelope, factor, still_current=still_current)
+                if not still_current():
+                    sas_service.stop()
+                    raise Refuse("expired", "Sas Mode activation no longer current")
+            except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as e:
+                self.ev("exec_sas_start_failed", why=type(e).__name__)
+                raise Refuse("busy", "Sas Mode could not be turned on") from None
+        self.ev("exec_gate", record_kind="sas-on", request=v.record["request"], by=self._by(v), batch="-")
+        return ["SAS on"]
+
     def _start_sas(self, v: av.Verified) -> list[str]:
         with self.sas_lifecycle:
             with self.state.locked() as lock:
@@ -157,6 +223,13 @@ class Executor(GateExec):
         return ["SAS on"]
 
     def v_sas_off(self, _h: dict, _p: bytes) -> tuple[list[str], int]:
+        if sas_ceremony.enabled():
+            try:
+                with self.sas_ceremony.stop():
+                    sas_service.stop()
+            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+                raise Refuse("busy", "Sas Mode could not be turned off") from None
+            return ["SAS off", "RESULT - ok test=skip undo=none"], 0
         with self.sas_lifecycle:
             try:
                 operator_wire.off()

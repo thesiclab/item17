@@ -269,6 +269,7 @@ class Envelope:
     new_key: dict | None
     desk_sig: bytes | None = None
     batch: list | None = None        # the member challenges (raw 32 bytes each) of a batch proof, in order
+    prf: str | None = field(default=None, repr=False)  # vault Sas On only, consumed in memory
 
 
 def _printable(s, lo: int, hi: int) -> bool:
@@ -316,6 +317,14 @@ def parse_envelope(b: bytes) -> Envelope:
         new_key = nk
     batch = parse_batch(proof["batch"]) if "batch" in proof else None
     pkeys = set(proof) - {"batch"}
+    if rec.get("kind") == "sas-on" and "prf" in pkeys and batch is None:
+        mode = proof.get("kind")
+        keys = {"kind", "assertion", "prf"} | ({"desk_sig"} if mode == "desk" else set())
+        if mode in ("webauthn", "desk") and pkeys == keys:
+            sig = _b64u(proof["desk_sig"], 86, 86) if mode == "desk" else None
+            if not isinstance(proof["prf"], str) or len(proof["prf"]) != 43:
+                raise Refused("bad_shape", "PRF result")
+            return Envelope(rec, canon.canonical(rec), mode, proof["assertion"], None, None, sig, prf=proof["prf"])
     if proof.get("kind") == "webauthn" and pkeys == {"kind", "assertion"} and isinstance(proof["assertion"], dict):
         return Envelope(rec, canon.canonical(rec), "webauthn", proof["assertion"], None, new_key, None, batch)
     if proof.get("kind") == "desk" and pkeys == {"kind", "assertion", "desk_sig"}:
@@ -371,7 +380,14 @@ def check_subject(kind: str, subj, cfg: Config) -> None:
             raise bad
         _b64u(subj["credential_id"], 16, 1023)
     elif kind == "sas-on":
-        if set(subj) != {"action", "card", "text"} or subj["action"] != "sas-on" or \
+        fields = {"action", "card", "text"}
+        if set(subj) == fields | {"activation", "credential_id"}:
+            activation = subj["activation"]
+            if not isinstance(activation, str) or not HEX32_RE.fullmatch(activation):
+                raise bad
+            _b64u(subj["credential_id"], 16, 1023)
+            fields |= {"activation", "credential_id"}
+        if set(subj) != fields or subj["action"] != "sas-on" or \
                 not isinstance(subj["card"], str) or subj["card"] not in SAS_CARD_TEXT or \
                 subj["text"] != SAS_CARD_TEXT[subj["card"]]:
             raise bad
@@ -531,8 +547,8 @@ def spki_matches_alg(der: bytes, alg: int) -> bool:
     return False
 
 
-def load_approvers(b: bytes, rp_id: str) -> dict[str, Credential]:
-    """Parse and check an approvers file (bytes already read as a checked file, owner root). Keyed by b64u id.
+def load_approvers(b: bytes, rp_id: str, *, sas_labels: bool = False) -> dict[str, Credential]:
+    """Parse a checked approvers file. Sas's dedicated root-private registry allows free-text labels.
     A credential whose alg is not -7 or -8 is kept with its alg so that an assertion by it refuses bad_alg."""
     if not isinstance(b, (bytes, bytearray)) or len(b) > APPROVERS_MAX:
         raise Refused("bad_shape", "approvers size")
@@ -556,7 +572,8 @@ def load_approvers(b: bytes, rp_id: str) -> dict[str, Credential]:
         _b64u(c["id"], 16, 1023)
         if c["id"] in out:
             raise Refused("bad_shape", "approvers duplicate id")
-        if not isinstance(c["label"], str) or not LABEL_RE.fullmatch(c["label"]):
+        if not (_printable(c["label"], 1, 80) if sas_labels else
+                isinstance(c["label"], str) and LABEL_RE.fullmatch(c["label"])):
             raise Refused("bad_shape", "approvers label")
         if c["kind"] not in ("platform", "security-key", "desk"):
             raise Refused("bad_shape", "approvers kind")
@@ -648,9 +665,8 @@ class FileCheck(Exception):
         self.missing = missing
 
 
-def read_checked(path: str, owner_uid: int, max_bytes: int) -> bytes:
-    """A checked file: walk from / with O_NOFOLLOW|O_DIRECTORY, open with O_NOFOLLOW, regular, one link,
-    owner uid as stated, no group or other write, size within the cap, read once."""
+def read_checked(path: str, owner_uid: int, max_bytes: int, *, private: bool = False) -> bytes:
+    """Walk from / without symlinks. Check the owner, link count, mode, size and regular file type."""
     if not isinstance(path, str) or not path.startswith("/") or "\0" in path:
         raise FileCheck("path")
     parts = [p for p in path.split("/") if p]
@@ -683,8 +699,8 @@ def read_checked(path: str, owner_uid: int, max_bytes: int) -> bytes:
             raise FileCheck("link count")
         if st.st_uid != owner_uid:
             raise FileCheck("owner")
-        if st.st_mode & 0o022:
-            raise FileCheck("group or other write")
+        if st.st_mode & (0o077 if private else 0o022):
+            raise FileCheck("not private" if private else "group or other write")
         if st.st_size > max_bytes:
             raise FileCheck("size")
         chunks, total = [], 0
@@ -908,6 +924,8 @@ def verify(envelope: bytes, cfg: Config, approvers: dict[str, Credential], state
     env = parse_envelope(envelope)
     rec = env.record
     check_record(rec, cfg, now)                                                   # step 1
+    if rec["kind"] == "sas-on" and (env.prf is not None or "activation" in rec["subject"]):
+        raise Refused("not_eligible", "vault Sas Mode needs the pending device ceremony")
     chal = challenge_of(rec)
     signed_chal, batch_hex = chal, None
     if env.batch is not None:

@@ -28,6 +28,7 @@ running system changes, even as root):
   item17 close
   item17 egress-lock
   item17 undo run ID
+  item17 sas enroll [--re-enroll]       (runs directly at the operator's root terminal; hidden prompts)
 
 Common: --site FILE (default: $ITEM17_SITE, else <framework>/SITE), --out DIR (default ./build/item17).
 """
@@ -138,6 +139,10 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("binary")
     sub.add_parser("close", parents=[common, rootc])
     sub.add_parser("egress-lock", parents=[common, rootc])
+    sas = sub.add_parser("sas", parents=[common]).add_subparsers(dest="sas_action", required=True)
+    p = sas.add_parser("enroll")
+    p.add_argument("--site", default=argparse.SUPPRESS, help="site.toml (same as on item17 sas)")
+    p.add_argument("--re-enroll", action="store_true", help="replace the entire Sas enrollment")
     return ap
 
 
@@ -238,6 +243,9 @@ def main(argv=None) -> int:
                   f"sudo tools/item17 install-core --site {a.path} --run (it installs the file as /etc/<prefix>/site.toml)")
             return 0
         s = _site(a)
+        if a.cmd == "sas" and a.sas_action == "enroll":
+            from sasmode import enroll
+            return enroll.run(a.re_enroll)
         if a.cmd == "preflight":
             from cli import preflight
             res = preflight.checks(preflight.Host(root=a.root), s, a.agw_bin)

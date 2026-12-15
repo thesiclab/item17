@@ -40,7 +40,7 @@ import sys
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REPO)
 
-from common import config  # noqa: E402
+from common import config, paths  # noqa: E402
 
 TEMPLATES = os.path.join(REPO, "templates")
 PLACEHOLDER_RE = re.compile(r"@([A-Z][A-Z0-9_]*(?::[a-z0-9_.-]+:[a-z0-9_]+)?)@")
@@ -54,6 +54,36 @@ def core_snippets(s: config.Site) -> dict[str, str]:
     # the operator's own queue folder, unless a class took it over ([classes] queue_names): then that class's
     # generated tmpfiles line owns the folder
     op_queue = s.operator not in s.v("classes", "queue_names").values()
+    vault = bool(s.v("sas", "vault_provider"))
+    names = paths.table(s)
+    timer = f"{s.prefix}-sas-stop.timer"
+    lease = names["SAS_UNIT"]
+    public = os.path.dirname(names["SAS_STATUS"])
+    if vault:
+        run = names["SAS_RUN_DIR"]
+        sweep = names["SAS_SWEEP_DIR"]
+        report = os.path.dirname(names["SAS_SWEEP_REPORT"])
+        tpm = (
+            "PrivateDevices=no\nDevicePolicy=closed\nDeviceAllow=/dev/tpmrm0 rw\nDeviceAllow=/dev/tpm0 rw\n"
+            if s.v("sas", "tpm_pcrs") else "PrivateDevices=yes\n"
+        )
+        sas_service = (
+            "TimeoutStartSec=230s\nTimeoutStopSec=20s\n"
+            "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK\n"
+            + tpm +
+            "ProtectControlGroups=no\nReadOnlyPaths=/sys/fs/cgroup\n"
+            f"RuntimeDirectory={s.prefix}-sas-approval {s.prefix}-mode {os.path.basename(run)} {os.path.basename(run)}/provider\n"
+            f"TemporaryFileSystem={run}/provider:rw,nosuid,nodev,noexec,noswap,mode=0700\n"
+            "MemorySwapMax=0\nKillMode=control-group\nKillSignal=SIGKILL\nOOMPolicy=stop\n"
+            f"ReadWritePaths={public} {names['SAS_AUDIT_DIR']} {sweep} {report} -/sys/fs/cgroup/user.slice\n"
+        )
+    else:
+        sas_service = (
+            f"RuntimeDirectory={s.prefix}-sas-approval {s.prefix}-mode\n"
+            f"ReadWritePaths={public}\n"
+            "TimeoutStartSec=10s\nTimeoutStopSec=5s\nRestrictAddressFamilies=AF_UNIX\n"
+            "PrivateDevices=yes\nProtectControlGroups=yes\n"
+        )
     return {
         "operator_queue": (f"d /srv/queue/{s.operator} 3770 {s.operator} q-{s.operator} -\n"
                            f"a+ /srv/queue/{s.operator} - - - - d:u::rw-,d:g::---,d:o::---,d:u:{s.operator}:r--,"
@@ -61,6 +91,10 @@ def core_snippets(s: config.Site) -> dict[str, str]:
         # the alert sender's own bot: only with [alert] sender = "telegram"; the journal sender loads no credential
         "alert_credential": (f"LoadCredentialEncrypted=bot:/etc/credstore.encrypted/{s.prefix}-alert-bot\n"
                              if telegram else ""),
+        "sas_vault_order": f"BindsTo={timer}\nAfter={timer}\n" if vault else "",
+        "sas_stop_order": "StopWhenUnneeded=yes\n" if vault else f"After={lease}\nBindsTo={lease}\n",
+        "sas_stop_wake": "WakeSystem=yes\n" if vault else "",
+        "sas_service": sas_service,
     }
 
 
@@ -83,6 +117,10 @@ def values(s: config.Site) -> dict[str, str]:
         "PROBE_UID": str(s.uid_min + 1),
         "AGW_ONLY_PORTS": ", ".join(str(p) for k, p in sorted(ports.items(), key=lambda kv: kv[1]) if k != "agw"),
     }
+    names = paths.table(s)
+    for key in ("SAS_AUDIT_DIR", "SAS_EVENTS", "SAS_SWEEP_DIR", "SAS_UNIT"):
+        v[key] = names[key]
+    v["SAS_SWEEP_PUB"] = os.path.dirname(names["SAS_SWEEP_REPORT"])
     for k, p in ports.items():
         v[f"PORT_{k.upper()}"] = str(p)
     return v

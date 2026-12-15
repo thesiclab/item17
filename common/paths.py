@@ -72,6 +72,17 @@ def table(s: "config.Site | None" = None) -> dict:
         "VAULT_STATE": f"/var/lib/{p}-vault",
         "VAULT_LOG": f"/var/log/{p}-vault/reads.jsonl",
         "SAS_READ_SOCKET": f"/run/{p}-sas/read.sock",          # the Sas broker's vault reads (only while On)
+        "SAS_RUN_DIR": f"/run/{p}-sas",
+        "SAS_CONTROL_SOCKET": f"/run/{p}-sas/control.sock",
+        "SAS_AUDIT_DIR": f"/var/lib/{p}-sas",
+        "SAS_SWEEP_DIR": f"/run/{p}-sas-sweep",
+        "SAS_SWEEP_REPORT": f"/srv/pub/{p}-sas-sweep/report.json",
+        "SAS_SWEEP_UNIT": f"{p}-sas-sweep.service",
+        "SAS_ENVELOPES": f"{s.etc}/approve/sas-envelopes",
+        "SAS_DEVICES": f"{s.etc}/approve/sas-devices.json",
+        "SAS_TPM_SHARE": f"/etc/credstore.encrypted/{p}-sas/{p}-sas-tpm-share",
+        "SAS_EVENTS": f"/srv/pub/{p}-mode/events",
+        "SAS_STOP_TIMER": f"{p}-sas-stop.timer",
     }
 
 

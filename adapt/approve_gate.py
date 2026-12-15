@@ -15,10 +15,10 @@ kernel names the caller (SO_PEERCRED); its user decides what it may ask:
       cancel  {"request"} -> {"ok":true} before the grant is spent, only for the door that parked it
   the operator ([operator] user) and root: {"v":1,"op":...,"body":{...}} with op
       reviews, pending, state, status, approvers, tiers, window/begin, tier/begin, lock_up, cancel, cancel/all,
-      sas/begin, sas/off, sas/status. Only the operator can also use the door's park shape, and only for an
-      ordinary Touch call that can run without a grant during Sas Mode in their verified session scope.
+      sas/devices, sas/begin, sas/off, sas/status. Only the operator can also use the door's park shape, and only
+      for an ordinary Touch call that can run without a grant during Sas Mode in their verified session scope.
   root and the signer users ([approve] signer_users, a touch service): also begin, finish, finish_batch (a key's
-      proof; never the recovery phrase)
+      proof; never the recovery phrase). Vault Sas On adds an in-memory PRF result to its one-request finish.
 A peer with no role is closed at accept; at most WORKERS_MAX connections are served at once.
 
 Free operations only remove power: lock up, tightening a row, cancelling a waiting request. Loosening a row and opening
@@ -34,6 +34,7 @@ import json
 import os
 import pwd
 import re
+import secrets
 import socket
 import stat
 import struct
@@ -56,6 +57,7 @@ from common.door import LINE_MAX  # noqa: E402
 from common.log import Log  # noqa: E402
 from gate.verbs import secret_shaped  # noqa: E402
 from sasmode import access as sas_access, status as sas_status  # noqa: E402
+from sasmode import ceremony as sas_ceremony  # noqa: E402
 
 REQUEST_RE = re.compile(r"^q[0-9]{14}-[0-9a-f]{8}$")
 B64U_RE = re.compile(r"^[A-Za-z0-9_-]+$")
@@ -71,7 +73,7 @@ REQUEST_LINE_MAX = 64 * 1024       # an operator or signer line (a finish carrie
 SAS_FULL_AT = (1, 5, 20)
 
 OPERATOR_OPS = ("reviews", "pending", "state", "status", "approvers", "tiers", "window/begin", "tier/begin",
-                "sas/begin", "sas/off", "sas/status", "lock_up", "cancel", "cancel/all")
+                "sas/devices", "sas/begin", "sas/off", "sas/status", "lock_up", "cancel", "cancel/all")
 SIGNER_OPS = ("begin", "finish", "finish_batch")
 
 
@@ -221,7 +223,8 @@ class Gate:
 
     # -------------------------------------------------------------- requests
 
-    def _new(self, kind: str, subject, title: str, *, sas_cards: dict | None = None, **extra) -> tuple[str, dict]:
+    def _new(self, kind: str, subject, title: str, *, sas_cards: dict | None = None, sas_issue=None,
+             **extra) -> tuple[str, dict]:
         now = self.now()
         rid = f"q{ts14(now)}-{av.subject_id8(subject)}"
         with self.lock:
@@ -237,6 +240,8 @@ class Gate:
                  "not_after": now + self.acfg["request_life_s"], "record": None, "title": printable(title, 200),
                  "door": None, "tier": None, "args_sha256": None, "result": None, "actions": None, "peer": None}
             r.update(extra)
+            if sas_issue is not None:
+                sas_issue(rid, r, now)
             self.requests[rid] = r
             old_cards = self.data["sas_cards"]
             if sas_cards is not None:
@@ -244,6 +249,8 @@ class Gate:
             try:
                 self.save()
             except (Bad, OSError, canon.CanonError):
+                if sas_issue is not None:
+                    self.ex.sas_ceremony.discard(rid)
                 del self.requests[rid]
                 self.data["sas_cards"] = old_cards
                 raise
@@ -280,6 +287,8 @@ class Gate:
             for rid, r in self.requests.items():
                 if r["state"] not in LIVE or r["not_after"] <= now:
                     continue
+                if not self._sas_waiting(rid, r):
+                    continue
                 if until and until > now and (r["kind"] == "window-open" or r["tier"] == "window"):
                     continue
                 out.append(self._review(rid, r))
@@ -291,9 +300,21 @@ class Gate:
         self._keys(body, set())
         now = self.now()
         with self.lock:
-            out = [{"request": rid, "kind": r["kind"], "title": r["title"], "not_after": r["not_after"],
-                    "tier": r["tier"]} for rid, r in sorted(self.requests.items())
-                   if r["state"] in LIVE and r["not_after"] > now]
+            out = []
+            for rid, r in sorted(self.requests.items()):
+                if r["state"] not in LIVE or r["not_after"] <= now:
+                    continue
+                row = {"request": rid, "kind": r["kind"], "title": r["title"], "not_after": r["not_after"],
+                       "tier": r["tier"]}
+                if r["kind"] == "sas-on":
+                    if sas_ceremony.enabled():
+                        ticket = self.ex.sas_ceremony.find(rid)
+                        if ticket is None:
+                            continue
+                        row["sas_device"] = self._sas_device(ticket.choice)
+                    elif "activation" in r["subject"]:
+                        continue
+                out.append(row)
             batch = self._batch_ids(now)
         return {"v": 1, "ok": True, "pending": out[:200], "batch": batch}
 
@@ -344,8 +365,63 @@ class Gate:
         self.ev("window_request", request=rid, by=by)
         return {"v": 1, "ok": True, "request": rid, "link": self.link(rid)}
 
-    def op_sas_begin(self, body: dict) -> dict:
+    def _sas_waiting(self, rid: str, request: dict) -> bool:
+        if request["kind"] != "sas-on":
+            return True
+        if not sas_ceremony.enabled():
+            return "activation" not in request["subject"]
+        return self.ex.sas_ceremony.find(rid) is not None
+
+    @staticmethod
+    def _sas_device(choice: sas_ceremony.Choice) -> dict:
+        return {"id": choice.credential.id, "label": choice.credential.label, "policy": choice.policy}
+
+    def _sas_choices(self) -> dict[str, sas_ceremony.Choice]:
+        try:
+            return self.ex._sas_choices()
+        except (OSError, ValueError, av.FileCheck):
+            raise Bad("not_eligible", "Sas Mode enrollment unavailable") from None
+
+    def op_sas_devices(self, body: dict) -> dict:
         self._keys(body, set())
+        if not sas_ceremony.enabled():
+            raise Bad("not_eligible", "Sas Mode does not use a vault")
+        try:
+            with self.ex.sas_registry.locked():
+                devices = [self._sas_device(c) for c in self._sas_choices().values()]
+        except BlockingIOError:
+            raise Bad("busy", "Sas Mode enrollment is being installed") from None
+        except (OSError, ValueError):
+            raise Bad("not_eligible", "Sas Mode enrollment unavailable") from None
+        return {"v": 1, "ok": True, "devices": devices}
+
+    def _sas_issue(self, rid: str, request: dict, now: int, choice: sas_ceremony.Choice) -> None:
+        from sasmode.challenge import TTL
+
+        record = self.make_record(rid, request, now)
+        record["not_after"] = min(now + TTL, request["not_after"])
+        envelope = self.ex.sas_registry.envelope(choice)
+        self.ex.sas_ceremony.issue(record, choice, envelope)
+        request.update(record=record, state="begun", not_after=record["not_after"])
+
+    def _expire_sas(self) -> bool:
+        changed = False
+        for rid, r in self.requests.items():
+            if r["kind"] == "sas-on" and r["state"] in LIVE and not self._sas_waiting(rid, r):
+                r["state"] = "expired"
+                changed = True
+        return changed
+
+    def _sas_options(self, ticket: sas_ceremony.Ticket) -> dict:
+        from sasmode.factors import prf_input
+
+        return {"record_b64u": canon.b64u_encode(canon.canonical(ticket.record)),
+                "activation": ticket.activation, "challenge": canon.b64u_encode(ticket.challenge),
+                "device": self._sas_device(ticket.choice), "prf_input": canon.b64u_encode(prf_input())}
+
+    def op_sas_begin(self, body: dict) -> dict:
+        vault = sas_ceremony.enabled()
+        self._keys(body, {"credential_id"} if vault else set())
         with self.lock:
             if sas_status.operator_status()["on"]:
                 raise Bad("sas_on", "Sas Mode is already on")
@@ -356,9 +432,32 @@ class Gate:
             full = asked in SAS_FULL_AT
             card = "full" if full else "short"
             text = av.SAS_CARD_TEXT[card]
-            rid, _r = self._new("sas-on", {"action": "sas-on", "card": card, "text": text}, text,
-                                sas_cards={"asked": asked, "full": old["full"] + full}, tier="touch")
-        return {"v": 1, "ok": True, "request": rid, "card": card, "text": text}
+            subject = {"action": "sas-on", "card": card, "text": text}
+            cards = {"asked": asked, "full": old["full"] + full}
+            if not vault:
+                rid, _r = self._new("sas-on", subject, text, sas_cards=cards, tier="touch")
+                return {"v": 1, "ok": True, "request": rid, "card": card, "text": text}
+            cid = body["credential_id"]
+            if not isinstance(cid, str):
+                raise Bad("bad_shape", "Sas Mode credential ID")
+            if self._expire_sas():
+                self.save()
+            try:
+                with self.ex.sas_registry.locked():
+                    choice = self._sas_choices().get(cid)
+                    if choice is None:
+                        raise Bad("unknown_credential", "device not commissioned for Sas Mode")
+                    subject.update(activation=secrets.token_hex(16), credential_id=cid)
+                    rid, _r = self._new("sas-on", subject, text, sas_cards=cards, tier="touch",
+                                       sas_issue=lambda rid, r, now: self._sas_issue(rid, r, now, choice))
+            except BlockingIOError:
+                raise Bad("busy", "Sas Mode enrollment is being installed") from None
+            except (OSError, ValueError, av.FileCheck):
+                raise Bad("not_eligible", "Sas Mode enrollment unavailable") from None
+            ticket = self.ex.sas_ceremony.find(rid)
+            if ticket is None:
+                raise Bad("expired", "Sas Mode activation is no longer current")
+            return {"v": 1, "ok": True, "request": rid, "card": card, "text": text, **self._sas_options(ticket)}
 
     def op_sas_off(self, body: dict) -> dict:
         self._keys(body, set())
@@ -441,6 +540,12 @@ class Gate:
                 raise Bad("not_eligible", f"request is {r['state']}")
             if r["kind"] == "touch" and r["tier"] == "window":
                 raise Bad("not_eligible", "a Window item runs when the window opens: approve the window request")
+            if r["kind"] == "sas-on" and (sas_ceremony.enabled() or "activation" in r["subject"]):
+                ticket = self.ex.sas_ceremony.find(rid)
+                if ticket is None or not sas_ceremony.enabled():
+                    raise Bad("expired", "Sas Mode challenge is no longer current")
+                return {"v": 1, "ok": True, **self._sas_options(ticket),
+                        "gate": {"title": r["title"], "tier": r["tier"], "door": r["door"]}}
             rec = self.make_record(rid, r, now)
             r["record"], r["state"] = rec, "begun"
             self.save()
@@ -500,38 +605,60 @@ class Gate:
         here: it only enrols a key, typed at the terminal (tools/approve-enroll)."""
         now = self.now()
         with self.lock:
-            rid, r = self._find(body, (("request", "assertion"), ("request", "desk")))
+            rid, r = self._find(body, (("request", "assertion"), ("request", "desk"),
+                                      ("request", "assertion", "prf")))
             rec = r["record"]
             if rec is None or r["state"] != "begun":
                 raise Bad("not_eligible", f"request is {r['state']}")
             if now >= rec["not_after"] or now >= r["not_after"]:
                 raise Bad("expired", "record or request expired")
-            if "desk" in body:
-                cred = self.desk_precheck(av.challenge_of(rec), body["desk"])
-                proof = body["desk"]
+            if r["kind"] == "sas-on" and (sas_ceremony.enabled() or "activation" in r["subject"]):
+                envelope = self._sas_finish(rid, r, body)
+                cred = None
             else:
-                try:
-                    cred = self.precheck(av.challenge_of(rec), body["assertion"])
-                except av.Refused as e:
-                    raise Bad(e.reason, e.detail) from None
-                if cred.kind == "desk":
-                    raise Bad("desk_only", "the desk key approves through the touch service only")
-                proof = {"kind": "webauthn", "assertion": body["assertion"]}
-            if r["kind"] == "key-remove" and cred.id == rec["target_credential"]:
-                raise Bad("last_credential", "use a different key")
-            envelope = canon.canonical({"v": av.VERSION, "record": rec, "proof": proof})
+                if "prf" in body:
+                    raise Bad("bad_shape", "PRF is only for vault Sas Mode")
+                if "desk" in body:
+                    cred = self.desk_precheck(av.challenge_of(rec), body["desk"])
+                    proof = body["desk"]
+                else:
+                    try:
+                        cred = self.precheck(av.challenge_of(rec), body["assertion"])
+                    except av.Refused as e:
+                        raise Bad(e.reason, e.detail) from None
+                    if cred.kind == "desk":
+                        raise Bad("desk_only", "the desk key approves through the touch service only")
+                    proof = {"kind": "webauthn", "assertion": body["assertion"]}
+                if r["kind"] == "key-remove" and cred.id == rec["target_credential"]:
+                    raise Bad("last_credential", "use a different key")
+                envelope = canon.canonical({"v": av.VERSION, "record": rec, "proof": proof})
             if len(envelope) > av.envelope_limit(rec):
                 raise Bad("too_big", "envelope")
             r["state"] = "sending"
             self.save()
-        self.ev("gate_finish", request=rid, credential_label=cred.label)
+        if cred is not None:
+            self.ev("gate_finish", request=rid, credential_label=cred.label)
         self.spawn(self.deliver, rid, envelope)
         return {"v": 1, "ok": True, "state": "sending"}
+
+    def _sas_finish(self, rid: str, request: dict, body: dict) -> bytes:
+        """Relay only a Sas proof for the live record; no factor data enters the queue state or logs."""
+        if not sas_ceremony.enabled() or self.ex.sas_ceremony.find(rid) is None:
+            raise Bad("expired", "Sas Mode challenge is no longer current")
+        if "desk" in body:
+            proof = body["desk"]
+        else:
+            proof = {"kind": "webauthn", "assertion": body["assertion"]}
+            if "prf" in body:
+                proof["prf"] = body["prf"]
+        return canon.canonical({"v": av.VERSION, "record": request["record"], "proof": proof})
 
     def deliver(self, rid: str, envelope: bytes) -> None:
         a = self.call({"v": 1, "verb": "gate", "envelope_bytes": len(envelope)}, envelope)
         with self.lock:
             r = self.requests[rid]
+            if r["kind"] == "sas-on" and "activation" in r["subject"]:
+                self.ex.sas_ceremony.discard(rid)
             if a.error:
                 r["state"], r["result"] = "unknown", printable(a.error, 120)
             elif a.outcome == "ok":
@@ -638,6 +765,8 @@ class Gate:
         if now >= r["not_after"]:
             raise Bad("expired", "request expired")
         r["state"], r["result"] = "refused", CANCELLED
+        if r["kind"] == "sas-on" and "activation" in r["subject"]:
+            self.ex.sas_ceremony.discard(rid)
         return True
 
     def op_cancel(self, body: dict) -> dict:
@@ -883,7 +1012,7 @@ class Gate:
         """Expire waiting requests past their life; forget ended ones a week later."""
         now = self.now()
         with self.lock:
-            changed = False
+            changed = self._expire_sas()
             for r in self.requests.values():
                 if r["state"] in LIVE and now >= r["not_after"]:
                     r["state"], changed = "expired", True
