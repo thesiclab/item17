@@ -169,6 +169,13 @@ SCHEMA: dict[str, dict[str, tuple[str, Any]]] = {
         "private_parts": ("wordlist", []),
         "review": ("bool", False),
     },
+    "scripts": {                                # approve to run (docs/approve-to-run.md)
+        "enabled": ("bool", False),
+        "review_class": ("name", "script-review"),
+        "max_run_s": ("int", 3600),
+        "wait_human_s": ("int", 900),
+        "test_credentials": ("strlist", []),
+    },
     "slack_socket": {                           # the Slack Socket Mode door (docs/slack-socket.md); on with [ports] slack_socket
         "class": ("str", ""),                   # the one job class whose queue gets the events; empty = off
         "events": ("wordlist", ["app_mention"]),   # Events API event types written to the queue; the rest are acked and dropped
@@ -376,6 +383,12 @@ def parse(doc: dict, source: str = "site.toml") -> "Site":
         re.compile(jobs["release_tag_re"])
     except re.error as e:
         raise SiteError(f"{source}: jobs_store.release_tag_re is not a regular expression") from e
+    scripts = out["scripts"]
+    for name, lo, hi in (("max_run_s", 60, 3600), ("wait_human_s", 0, 900)):
+        if not lo <= scripts[name] <= hi:
+            raise SiteError(f"{source}: scripts.{name}: must be {lo}..{hi}")
+    if any(not CRED_RE.fullmatch(n) or n in (".", "..") for n in scripts["test_credentials"]):
+        raise SiteError(f"{source}: scripts.test_credentials: must contain credential names")
     mcp = doc.get("mcp", {})
     if not isinstance(mcp, dict) or set(mcp) - {"servers"}:
         raise SiteError(f"{source}: [mcp] holds only [mcp.servers.<name>]")

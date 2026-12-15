@@ -36,7 +36,10 @@ def core_units(s: "config.Site") -> list[str]:
 
 def service_users(s: "config.Site") -> list[str]:
     p = s.prefix
-    return [f"{p}-mint", f"{p}-gate", f"{p}-agw", f"{p}-adapt", f"{p}-alert", f"{p}-jread"]
+    users = [f"{p}-mint", f"{p}-gate", f"{p}-agw", f"{p}-adapt", f"{p}-alert", f"{p}-jread"]
+    if s.v("scripts", "enabled"):
+        users += [f"{p}-scripts", f"{p}-run-plan"]
+    return users
 
 
 def _git_checkout(src: str) -> bool:
@@ -343,6 +346,8 @@ def build_install_core(s: "config.Site", fw_src: str, site_toml: str, agw_bin: s
     b.var("OPERATOR", s.operator)
     # install-core's tmpfiles make the operator's queue folder unless a class took it over (render.core_snippets)
     b.var("OPERATOR_QUEUE_LINE", "" if s.operator in s.v("classes", "queue_names").values() else "1")
+    b.array("RUN_DIRS", [f"/srv/pub/{p}-scripts", f"/srv/pub/{p}-scripts/runs", f"/srv/pub/{p}-scripts/requests",
+                         f"/srv/queue/{p}-scripts", f"{etc}/scripts"] if s.v("scripts", "enabled") else [])
     b.var("PROBE_CLASS", probe_cls)
     b.var("PROBE_USER", f"job-{probe_cls}")
     b.var("PROBE_UID", s.uid_min + 1)
@@ -480,6 +485,7 @@ for f in "${TMPFILES[@]}"; do install_payload "$f"; done
 # the operator's queue folder comes from tmpfiles: recorded before it is made, like a folder this run made (#19);
 # the undo removes it only when empty, and uninstall --purge never empties it (its requests are the operator's)
 if [[ -n "$OPERATOR_QUEUE_LINE" && ! -e "$ROOT/srv/queue/$OPERATOR" ]]; then rec "dir /srv/queue/$OPERATOR/"; fi
+for d in "${RUN_DIRS[@]}"; do [[ -e "$ROOT$d" ]] || rec "dir $d/"; done
 if [[ "${#TMPFILES[@]}" -gt 0 ]]; then root_cmd systemd-tmpfiles --create "${TMPFILES[@]}"; fi
 
 info "c. framework $FW_VERSION -> $FW_DIR"
@@ -694,6 +700,9 @@ else
 	echo "      created (${MADE_USERS[*]:-none}), then reload and restart the core units. The framework stays installed."
 fi
 confirm
+if grep -qxF "new /etc/systemd/system/$PREFIX-scripts.service" "$RUNREC"; then
+	root_cmd systemctl disable --now "$PREFIX-scripts.service" "$PREFIX-run-local.socket" || true
+fi
 if ((FIRST == 1)); then
 	root_cmd systemctl stop "$PREFIX-adapt.socket" || true # the trigger first: no "triggering units are still active"
 	root_cmd systemctl disable --now "${UNITS[@]}" || true
@@ -765,11 +774,12 @@ def build_uninstall(s: "config.Site", purge: bool = False) -> Bundle:
     b.var("UID_HI", s.uid_max)
     b.array("UNITS", core_units(s))
     # the accounts uninstall may remove, and only those install-core recorded as created
-    b.array("SERVICE_USERS", service_users(s))
+    b.array("SERVICE_USERS", service_users(s) + ([] if s.v("scripts", "enabled") else [f"{p}-scripts", f"{p}-run-plan"]))
     # the framework's own state; /srv/pub and /srv/queue are shared host folders: only what install-core created
     # there, and folders a class of this site's uid block left, are purged (PURGE_SRV, found by the checks)
     b.array("PURGE_PATHS", [f"/var/lib/{p}-mint", etc, f"/etc/credstore.encrypted/{p}-agw",
                             f"/etc/credstore.encrypted/{p}-alert-bot", f"{s.fw_lib}.d", state_dir(s)])
+    b.array("RUN_STATE_DIRS", [f"/var/lib/{p}-run", f"/var/lib/{p}-scripts"])
     b.var("OPERATOR", s.operator)
     b.checks = r"""RECORD="$STATE/install-core.files"
 check "not a Trailcam native install" test ! -e "$ROOT$ETC/native-owner" -a ! -L "$ROOT$ETC/native-owner"
@@ -821,6 +831,9 @@ RECORD_COPY="$(mktemp)"
 cp "$RECORD" "$RECORD_COPY"
 root_cmd systemctl stop "$PREFIX-adapt.socket" || true # the trigger first: no "triggering units are still active"
 root_cmd systemctl disable --now "${UNITS[@]}" || true
+if grep -qxF "file /etc/systemd/system/$PREFIX-scripts.service" "$RECORD_COPY"; then
+	root_cmd systemctl disable --now "$PREFIX-scripts.service" "$PREFIX-run-local.socket" || true
+fi
 root_cmd systemctl disable --now "$PREFIX-job-gw-probe.timer" 2>/dev/null || true
 n=0
 while IFS=' ' read -r kind path; do
@@ -835,6 +848,9 @@ info "removed $n recorded file(s) and version folder(s)"
 rm -f "$ROOT$ETC/stage1-signoff"
 if [[ "$PURGE" == 1 ]]; then
 	for d in "${PURGE_SRV[@]}"; do if [[ "$d" == /srv/*/?* ]]; then rm -rf -- "$ROOT$d"; info "purged $d"; fi; done
+	if grep -qxF "file /etc/systemd/system/$PREFIX-scripts.service" "$RECORD_COPY"; then
+		PURGE_PATHS+=("${RUN_STATE_DIRS[@]}")
+	fi
 	for d in "${PURGE_PATHS[@]}"; do if [[ "$d" == /?* ]]; then rm -rf -- "$ROOT$d"; info "purged $d"; fi; done
 fi
 # folders install-core created, deepest first, each only if it is empty now

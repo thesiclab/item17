@@ -97,6 +97,20 @@ def table(s: "config.Site | None" = None) -> dict:
         "JOBS_REVIEW_PRIVATE_OUT": "/var/lib/script-review/state/jobs-private",
         "JOBS_RELEASE_SPOOL": "/var/lib/jobs-release/state",
         "INSTALL_LOCK": f"/run/{p}-lock/install.lock",
+        "RUN_STATE": f"/var/lib/{p}-run",
+        "RUN_LOCAL_SOCKET": f"/run/{p}-run/exec.sock",
+        "RUN_PEER_USER": f"{p}-scripts",
+        "RUN_PLAN_USER": f"{p}-run-plan",
+        "RUN_PUB": f"/srv/pub/{p}-scripts",
+        "RUN_INBOX": f"/srv/queue/{p}-scripts",
+        "RUN_REVIEW_PUB": f"/srv/pub/{s.v('scripts', 'review_class')}",
+        "RUN_REVIEW_QUEUE": "/srv/queue/" + s.v("classes", "queue_names").get(
+            s.v("scripts", "review_class"), s.v("scripts", "review_class")),
+        "RUN_REVIEW_USER": f"job-{s.v('scripts', 'review_class')}",
+        "RUN_JOBS_REVIEW_QUEUE": f"/srv/queue/{p}-jobs-install-review",
+        "RUN_INSTALL_DIR": f"/usr/local/lib/{p}-fw-install",
+        "RUN_ETC": f"{s.etc}/scripts",
+        "RUN_REQUESTS": f"/srv/pub/{p}-scripts/requests",
     }
 
 

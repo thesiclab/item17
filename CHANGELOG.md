@@ -9,6 +9,8 @@ change only with a migration note.
 - Add the optional [upgrade adapter](docs/upgrade.md): one Touch for a checked batch, with per-host keys and run records.
 - Add the optional [remote door](docs/remote-door.md) for approved systemd, Docker, Compose and Kubernetes changes.
 - The optional [job code store](docs/jobs-store.md) installs verified releases after approval and candidate TESTs, with one rollback.
+- [Approve to run](docs/approve-to-run.md): one touch runs a reviewed root-script bundle in a restricted unit. The executor checks what changed and can plan the saved undo.
+- The [script-review class](docs/script-review.md) snapshots and lints submissions, then publishes a Claude attestation for the exact bundle.
 - The YubiKey connector ([docs/approve.md](docs/approve.md#the-yubikey-connector),
   [#164](https://github.com/thesiclab/item17/issues/164)): the desk key can stay plugged into the operator's own
   computer; a tap-only connector there (`connector/trailcam_connector.py`) signs through the approval page, and the

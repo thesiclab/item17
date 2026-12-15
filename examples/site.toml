@@ -120,6 +120,13 @@ enabled = false                  # set true after installing the isolated door a
 # watch_classes = []             # e.g. ["weekly-report"]; these changes always need a touch
 # private_parts = []             # e.g. ["private-report"]; one group-readable store per named class
 # review = false                 # wait for the separate script-review class when enabled
+[scripts]                        # optional: local, reviewed root scripts (docs/approve-to-run.md)
+enabled = false
+review_class = "script-review"   # a class name (example: "script-review")
+max_run_s = 3600                 # maximum execution seconds
+wait_human_s = 900               # maximum additional seconds for an operator action; 0 disables waiting
+test_credentials = []           # allow names from the root-owned scripts/test_credentials.json
+# test_credentials = ["example-test-token"]
 
 [slack_socket]                   # optional: the Slack Socket Mode door (docs/slack-socket.md); on with [ports] slack_socket
 class = ""                       # the one class whose queue gets the events (example: "chat-bot"); empty = off
