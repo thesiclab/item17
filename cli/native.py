@@ -168,6 +168,8 @@ def framework_files(repo):
                     "alert", "keysweep"):
         yield from sorted((repo / dirname).glob("*.py"))
     yield repo / "adapt/telegram_shim.py"
+    yield repo / "heal/__init__.py"
+    yield repo / "heal/names.py"      # manifest/schema.py: the heal-agent class name
     for name in ("approve_connector", "approve_gate", "approve_exec", "approve_gate_exec", "approve_operator_wire",
                  "approve_touch", "approve_web", "door_wire", "sas_exec", "vault_door", "vault_front", "vault_policy",
                  "vault_providers", "vault_types"):
