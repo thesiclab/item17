@@ -7,10 +7,10 @@ schema = 1
 class = "backup"
 uid = 20002
 description = "Nightly restic backup to an append-only rest-server"
-command = ["/usr/bin/python3", "-I", "/usr/local/lib/i17-fw/backup/run.py"]
+command = ["@PY@", "-I", "@FW_LIB@/backup/run.py"]
 
 [helpers]
-test = ["/usr/bin/python3", "-I", "/usr/local/lib/i17-fw/backup/run.py", "--dry-run"]
+test = ["@PY@", "-I", "@FW_LIB@/backup/run.py", "--dry-run"]
 
 [schedule]
 on_calendar = ["*-*-* 03:00:00"]

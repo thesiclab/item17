@@ -9,6 +9,7 @@ import unittest
 from common import config
 from install import hardening_plan as HP
 from install import read_sweep as RS
+from install import render
 from manifest import generate as g
 from manifest.newjob import System, check
 from manifest.schema import HARDENING_OPT_OUTS, ManifestError, parse
@@ -123,8 +124,7 @@ class OptOuts(unittest.TestCase):
                     text = f.read()
                 if "[routes.anthropic]" in text:
                     with self.subTest(p=p):
-                        # The public example uses the example prefix; this test runs at the testbox site.
-                        data = tomllib.loads(text.replace("/usr/local/lib/i17-fw/", config.site().fw_lib + "/"))
+                        data = tomllib.loads(render.fill(text, config.site(), p))
                         self.assertIn("MemoryDenyWriteExecute", parse(data).hardening_opt_out)
 
     def test_check_reports_opt_outs(self):
@@ -442,8 +442,7 @@ class ReviewR1Sweep(Sweep):
 
     def backup(self):
         with open(os.path.join(REPO, "examples/classes/backup/job.toml")) as f:
-            t = f.read()
-        t = t.replace("/usr/local/lib/i17-fw/", f"/usr/local/lib/{config.site().prefix}-fw/")
+            t = render.fill(f.read(), config.site(), f.name)
         t = "\n".join("uid = 20904" if x.startswith("uid = ") else x for x in t.splitlines()) + "\n"
         with open(os.path.join(self.man, "backup.toml"), "w") as f:
             f.write(t)

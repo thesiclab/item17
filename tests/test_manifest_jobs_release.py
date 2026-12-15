@@ -6,6 +6,7 @@ import unittest
 from unittest import mock
 
 from common import config, paths, registry
+from install import render
 from manifest import generate, schema
 from manifest.plugin import Plugin
 from tests import TESTBOX_SITE
@@ -169,7 +170,7 @@ class JobsReleaseManifest(unittest.TestCase):
 
     def test_agent_brief_can_come_from_its_declared_code_root(self):
         example = Path(__file__).resolve().parents[1] / "examples/classes/agent-weekly/job.toml"
-        text = example.read_text(encoding="utf-8").replace("/i17-fw/", f"/{config.site().prefix}-fw/")
+        text = render.fill(example.read_text(encoding="utf-8"), config.site(), str(example))
         manifest = tomllib.loads(text)
         manifest["sandbox"] = {"code_roots": ["reports"],
                                "hardening_opt_out": manifest["sandbox"]["hardening_opt_out"]}

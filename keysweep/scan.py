@@ -43,7 +43,9 @@ import subprocess
 import sys
 import tomllib
 
-CONFIG = "/etc/i17/key-sweep.toml"
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from common import config, paths  # noqa: E402
+
 REASON_MIN = 20
 DEFAULTS = {
     "user": "operator",
@@ -351,12 +353,14 @@ def run(c: dict, test: bool, out) -> int:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="Key sweep scan (run as the operator's user, read-only, no network)")
-    ap.add_argument("--config", default=CONFIG)
+    ap.add_argument("--site", help="site.toml used for the default config path")
+    ap.add_argument("--config", help="key-sweep.toml (default: [paths] key_sweep_config)")
     ap.add_argument("--test", action="store_true", help="checks and one scan of a generated key; no sweep")
     a = ap.parse_args(argv)
     try:
-        c = load_config(a.config)
-    except ConfigError as e:
+        s = config.load(a.site) if a.site else None
+        c = load_config(a.config if a.config is not None else paths.table(s)["KEY_SWEEP_CONFIG"])
+    except (ConfigError, config.SiteError) as e:
         print(f"key-sweep: config: {e}", file=sys.stderr)
         return 2
     rc = run(c, a.test, sys.stdout)

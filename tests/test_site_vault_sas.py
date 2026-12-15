@@ -19,11 +19,15 @@ class VaultSasConfig(unittest.TestCase):
     def test_defaults_are_no_vault_and_root_only_sas(self):
         s = load("")
         self.assertEqual(s.v("vault", "vaults"), {})
+        self.assertEqual(s.v("vault", "default"), "")
+        self.assertEqual(s.v("sas", "vaults"), [])
         self.assertEqual(s.v("sas", "vault_provider"), "")
 
     def test_a_broker_vault_of_the_provider(self):
         s = load(f'[vault]\nvaults = {{ personal = "pass:AbC-1=", work = "op:xyz" }}\ndefault = "work"\n'
                  f'[sas]\nvault_provider = "pass"\nvaults = ["personal"]\nprovider_sha256 = "{SHA}"\n')
+        self.assertEqual(s.v("vault", "vaults"), {"personal": "pass:AbC-1=", "work": "op:xyz"})
+        self.assertEqual(s.v("vault", "default"), "work")
         self.assertEqual(s.v("sas", "vaults"), ["personal"])
 
     def test_refusals(self):

@@ -7,11 +7,11 @@ schema = 1
 class = "wallet-subs"
 uid = 20080
 description = "Wallet subscriptions: pay what is due once a day, one Telegram receipt each"
-command = ["/usr/bin/python3", "-I", "/usr/local/lib/i17-fw/jobs/wallet_subs/pay.py"]
+command = ["@PY@", "-I", "@FW_LIB@/jobs/wallet_subs/pay.py"]
 
 [helpers]
 # lists the subscriptions through the route and posts the counts; pays nothing
-test = ["/usr/bin/python3", "-I", "/usr/local/lib/i17-fw/jobs/wallet_subs/pay.py", "--test"]
+test = ["@PY@", "-I", "@FW_LIB@/jobs/wallet_subs/pay.py", "--test"]
 
 [schedule]
 on_calendar = ["*-*-* 09:05:00"]

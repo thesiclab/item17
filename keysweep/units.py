@@ -19,6 +19,7 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from common import config, paths  # noqa: E402
 from keysweep.scan import ConfigError, load_config  # noqa: E402
 
 RUNTIME_MAX_SEC = 4 * 3600
@@ -100,15 +101,22 @@ def render(config_path: str, prefix: str, lib: str, python: str = "/usr/bin/pyth
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="Render the key sweep's scan units")
-    ap.add_argument("--config", required=True)
-    ap.add_argument("--prefix", required=True)
-    ap.add_argument("--lib", required=True, help="the folder holding keysweep/ (root-owned)")
-    ap.add_argument("--python", default="/usr/bin/python3")
+    ap.add_argument("--site", help="site.toml used for defaults")
+    ap.add_argument("--config", help="default: [paths] key_sweep_config")
+    ap.add_argument("--prefix", help="default: [site] prefix")
+    ap.add_argument("--lib", help="the folder holding keysweep/ (root-owned; default: installed framework)")
+    ap.add_argument("--python", help="default: [python] bin")
     ap.add_argument("--out", required=True)
     a = ap.parse_args(argv)
     try:
-        files = render(a.config, a.prefix, a.lib, a.python)
-    except ConfigError as e:
+        if a.site or not all((a.config, a.prefix, a.lib)):
+            s = config.load(a.site) if a.site else config.site()
+            a.config = a.config or paths.table(s)["KEY_SWEEP_CONFIG"]
+            a.prefix = a.prefix or s.prefix
+            a.lib = a.lib or s.fw_lib
+            a.python = a.python or s.python
+        files = render(a.config, a.prefix, a.lib, a.python) if a.python else render(a.config, a.prefix, a.lib)
+    except (ConfigError, config.SiteError) as e:
         print(f"key-sweep: config: {e}", file=sys.stderr)
         return 2
     for name, text in files.items():

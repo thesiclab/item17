@@ -56,16 +56,18 @@ As root on the box, from the installed framework (`/usr/local/lib/<prefix>-fw`):
 
 1. Add `wallet = 15140` (any free port) to `[ports]` in `site.toml` and run the core install: it renders and installs
    `<prefix>-wallet.service` and its user.
-2. Write `/etc/<prefix>/wallet.toml` (keys below; for a first run `chain_id = 84532`, Base Sepolia).
-3. `tools/item17-wallet init --credstore /etc/credstore.encrypted/<prefix>-wallet` mints the door key, seals it and
+2. Write `/etc/<prefix>/wallet.toml` (keys below; for a first run `chain_id = 84532`, Base Sepolia). The
+   `[paths] wallet_config` and `wallet_credstore` settings override the config and sealed-credential paths.
+3. `tools/item17-wallet init` mints the door key, seals it and
    the door's bearer secret, and prints the door key's address.
 4. Send the door key a little ETH on the wallet's chain (it pays for the setup and for every Free payment).
 5. Plug in the hardware wallet, open its Ethereum app, read its address (`cast wallet address --ledger`), then run
    setup with the sealed key opened for this one command:
+   Set `wallet_credstore` to the configured path or its default. Run the commands from the installed framework.
 
    ```sh
-   systemd-run --pipe --wait -p LoadCredentialEncrypted=wallet-key:/etc/credstore.encrypted/<prefix>-wallet/wallet-key \
-     /usr/local/lib/<prefix>-fw/tools/item17-wallet --conf /etc/<prefix>/wallet.toml --state /var/lib/<prefix>-wallet \
+   systemd-run --pipe --wait -p "LoadCredentialEncrypted=wallet-key:$wallet_credstore/wallet-key" \
+     "$PWD/tools/item17-wallet" \
      setup --owner 0xYOUR_LEDGER_ADDRESS
    ```
 
@@ -80,7 +82,7 @@ As root on the box, from the installed framework (`/usr/local/lib/<prefix>-fw`):
 9. Add the door, piping the sealed bearer secret, never printing it:
 
    ```sh
-   systemd-creds decrypt --name=wallet-door-secret /etc/credstore.encrypted/<prefix>-wallet/wallet-door-secret - \
+   systemd-creds decrypt --name=wallet-door-secret "$wallet_credstore/wallet-door-secret" - \
      | tools/item17-native door add examples/wallet/wallet.json
    systemctl enable --now <prefix>-wallet.service
    ```
@@ -157,6 +159,7 @@ day it calls route `wallet-subs` (`POST /wallet-subs/pay-due`), the signer pays 
 the job posts one Telegram line per payment (name, amount, payee, transaction) or failure. Route `wallet-subs` has
 two fixed calls (`list`, `pay-due`) and no parameters; agentgateway adds the wallet door's sealed bearer, so the class
 needs the door installed and `[ports] wallet`. The class can reach nothing else on the signer.
+[Render the example manifest](site-settings.md#render-an-example) with the site file before installing the class.
 
 Skip and pause need no signature (they only take power away): `item17-wallet sub skip|pause|resume <name>`, or the
 door's `/subs/...` calls.

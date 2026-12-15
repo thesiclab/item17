@@ -90,6 +90,8 @@ are clean-up and undo gaps, mostly on the existing-setup (migrate) path.
 - **Rotating credentials**: [docs/rotating-credentials.md](docs/rotating-credentials.md). Re-seal a CLI session after a job refreshes it.
 - **Failure triage**: [docs/heal.md](docs/heal.md#heal-cases-and-the-heal-agent). The optional heal agent asks Claude
   about a failed unit and leaves a bounded verdict for the healer.
+- **Site settings**: [docs/site-settings.md](docs/site-settings.md). Set the install prefix, configure vault IDs,
+  and render examples for your site.
 
 Every root subcommand writes a script, prints its plan, asks `Go ahead? [y/N]`, writes its undo first and verifies
 after. `--simulate --root DIR` runs the same script against a temp root.

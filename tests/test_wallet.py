@@ -6,21 +6,42 @@ import json
 import os
 import tempfile
 import threading
+import tomllib
 import unittest
 import urllib.error
 import urllib.request
+from unittest.mock import patch
+from pathlib import Path
 
 from agentgateway import gen
 from common import config, doors
 from common.httpmini import Request
 from gate import verbs
-from manifest.schema import load
+from install import render
+from manifest.schema import parse
+from tools import wallet as wallet_cli
 from wallet import conf, evm, safe as S, server, x402
 from wallet.core import Wallet
 
 A1 = "0x1111111111111111111111111111111111111111"
 A2 = "0x2222222222222222222222222222222222222222"
 FW = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+class CliPaths(unittest.TestCase):
+    def test_site_paths_and_explicit_overrides(self):
+        s = config.loads('schema = 1\n[site]\nname = "box"\nprefix = "lab"\n[paths]\n'
+                         'wallet_config = "/etc/lab/custom.toml"\nwallet_credstore = "/etc/credstore.encrypted/lab-keys"')
+        with config.using(s), patch.object(wallet_cli, "cmd_simple", return_value=0) as command:
+            self.assertEqual(wallet_cli.main(["status"]), 0)
+            a = command.call_args.args[0]
+            self.assertEqual((a.conf, a.state), ("/etc/lab/custom.toml", "/var/lib/lab-wallet"))
+            self.assertEqual(wallet_cli.main(["--conf", "/tmp/wallet.toml", "--state", "/tmp/wallet", "status"]), 0)
+            a = command.call_args.args[0]
+            self.assertEqual((a.conf, a.state), ("/tmp/wallet.toml", "/tmp/wallet"))
+        with config.using(s), patch.object(wallet_cli, "cmd_init", return_value=0) as init:
+            self.assertEqual(wallet_cli.main(["init"]), 0)
+            self.assertEqual(init.call_args.args[0].credstore, "/etc/credstore.encrypted/lab-keys")
 
 
 class Primitives(unittest.TestCase):
@@ -228,7 +249,8 @@ class SubsRoute(unittest.TestCase):
 
     def test_gateway_routes_carry_the_door_secret_to_the_signer(self):
         with config.using(self.site()):
-            m = load(os.path.join(FW, "examples", "classes", "wallet-subs", "job.toml"))
+            src = Path(FW) / "examples/classes/wallet-subs/job.toml"
+            m = parse(tomllib.loads(render.fill(src.read_text(), config.site(), str(src))), source=str(src))
             routes = {r["name"]: r for r in gen.generate({m.job_class: m}, creds_dir="/run/c")["routes"]}
             self.assertEqual(gen.required_credentials({m.job_class: m})["wallet"]["routes"], ["wallet-subs"])
         for name, method, path in (("wallet-subs-list", "GET", "/subs"),

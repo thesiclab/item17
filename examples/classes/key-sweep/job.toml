@@ -8,13 +8,13 @@ schema = 1
 class = "key-sweep"
 uid = 20050
 description = "Key sweep report: credentials the operator can read outside the doors"
-command = ["/usr/bin/python3", "-I", "/usr/local/lib/i17-fw/keysweep/report.py",
+command = ["@PY@", "-I", "@FW_LIB@/keysweep/report.py",
            "--findings", "/var/lib/key-sweep/scan/findings.jsonl", "--out", "/srv/pub/key-sweep",
-           "--scan-unit", "i17-key-sweep-scan.service"]
+           "--scan-unit", "@PREFIX@-key-sweep-scan.service"]
 
 [helpers]
-# TEST: reads the scan unit's self test (i17-key-sweep-scan-test.service) and sends one line; writes no report
-test = ["/usr/bin/python3", "-I", "/usr/local/lib/i17-fw/keysweep/report.py",
+# TEST: reads the scan unit's self test and sends one line; writes no report.
+test = ["@PY@", "-I", "@FW_LIB@/keysweep/report.py",
         "--findings", "/var/lib/key-sweep/scan/test.jsonl", "--out", "/srv/pub/key-sweep", "--test"]
 
 [token]
@@ -26,7 +26,7 @@ runtime_max_sec = 600
 
 [io]
 publishes = true
-pub_readers = ["operator"]
+pub_readers = ["@OPERATOR@"]
 
 [routes.telegram]
 chat_id = "-1001234567890"

@@ -4,7 +4,7 @@
 # a job class must not depend on anything outside its sandbox.
 PREFIX = "i17"
 BRIDGE_PORT = 8088
-FW_LIB = "/usr/local/lib/i17-fw"
-CLAUDE_BIN = "/usr/local/lib/i17-claude/current/claude"
+FW_LIB = f"/usr/local/lib/{PREFIX}-fw"
+CLAUDE_BIN = f"/usr/local/lib/{PREFIX}-claude/current/claude"
 ADAPTER_ROUTES = ()
 SECRET_SHAPES = ()

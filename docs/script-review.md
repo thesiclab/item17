@@ -4,7 +4,7 @@ The script-review class reads a bundle, lints its shell scripts, and asks Claude
 
 ## Install the class
 
-Start from `examples/classes/script-review/job.toml`. Set your Python and framework paths, a free class UID, and the site's publication readers. Give the operator write access to the class queue group (`q-<queue>`). The operator and `<prefix>-scripts` need read access to the class's publications; do not make them public to all users. Allow `claude-token` in the site's `[credentials] raw` list and seal a token for this class with `item17 seal claude-token --for class:script-review`. Follow [Agent jobs](agent-jobs.md) for the Claude binary, gateway route, and `item17 install-class`. The class uses `[scripts] review_class` and the site limits described in [Approve to run](approve-to-run.md).
+[Render](site-settings.md#render-an-example) `examples/classes/script-review/job.toml` and assign a free class UID. Give the operator write access to the class queue group (`q-<queue>`). The operator and `<prefix>-scripts` need read access to the class's publications; do not make them public to all users. Allow `claude-token` in the site's `[credentials] raw` list and seal a token for this class with `item17 seal claude-token --for class:script-review`. Follow [Agent jobs](agent-jobs.md) for the Claude binary, gateway route, and `item17 install-class`. The class uses `[scripts] review_class` and the site limits described in [Approve to run](approve-to-run.md).
 
 If the jobs-install door is present, grant this class read and traverse access to its review inputs in `/srv/queue/<prefix>-jobs-install-review`. A jobs-diff review has its own prompt and output. It cannot be used to approve a root script.
 

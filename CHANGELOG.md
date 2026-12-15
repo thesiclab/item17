@@ -6,6 +6,7 @@ change only with a migration note.
 
 ## Unreleased
 
+- [Site settings](docs/site-settings.md): wallet and key-sweep paths follow the site, and example files render with its prefix and install paths.
 - [Rotating job credentials](docs/rotating-credentials.md) can re-seal a refreshed CLI session after a run.
 - Add the optional [upgrade adapter](docs/upgrade.md): one Touch for a checked batch, with per-host keys and run records.
 - Add the optional [remote door](docs/remote-door.md) for approved systemd, Docker, Compose and Kubernetes changes.

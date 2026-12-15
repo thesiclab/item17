@@ -7,6 +7,7 @@ import json
 import os
 import re
 import shutil
+from pathlib import Path
 import socket
 import subprocess
 import tempfile
@@ -14,10 +15,13 @@ import threading
 import unittest
 import urllib.parse
 import datetime as dt
+from unittest.mock import patch
 
 from adapt import aws_ebs as ae
 from common import aws_sigv4, ebs_verbs as ev
+from common import config
 from common.log import Log
+from install import render
 from tests.helpers import ROOT
 from tools import ebs as ebs_cli
 
@@ -27,6 +31,17 @@ NS = "http://ec2.amazonaws.com/doc/2016-11-15/"
 SECRET = "SECRETxSECRETxSECRETxSECRETxSECRETx0000"
 TOKEN = "TOKENxTOKENxTOKENxTOKEN"
 T0 = 1893492000.0   # 2030-01-01T10:00:00Z, two hours before the example's one-off window
+
+
+def example_text():
+    return render.fill(Path(EXAMPLE).read_text(), config.site(), EXAMPLE)
+
+
+def load_example():
+    with tempfile.TemporaryDirectory() as d:
+        path = Path(d) / "config.json"
+        path.write_text(example_text())
+        return ae.load_config(str(path))
 
 
 def iso(t):
@@ -248,7 +263,7 @@ class Base(unittest.TestCase):
         for n in ("aws-ra-key", "host-ops-key"):
             with open(os.path.join(self.creds, n), "w") as f:
                 f.write("placeholder\n")
-        self.cfg = ae.load_config(EXAMPLE)
+        self.cfg = load_example()
         for k, name in (("signing_helper", "helper"), ("certificate", "identity.pem")):
             p = os.path.join(self.tmp, name)
             open(p, "w").close()
@@ -315,8 +330,7 @@ class TestSigV4(unittest.TestCase):
 
 class TestConfig(unittest.TestCase):
     def setUp(self):
-        with open(EXAMPLE) as f:
-            self.c = json.load(f)
+        self.c = json.loads(example_text())
 
     def bad(self, mut, word):
         c = json.loads(json.dumps(self.c))
@@ -330,7 +344,7 @@ class TestConfig(unittest.TestCase):
         self.assertIn(word, str(cm.exception))
 
     def test_example_loads(self):
-        cfg = ae.load_config(EXAMPLE)
+        cfg = load_example()
         self.assertEqual(cfg["volumes"]["data"]["max_gib"], 1024)
         self.assertNotIn("commands", cfg["hosts"]["db"])   # the adapter sends `df|resize <volume id>`
 
@@ -576,18 +590,18 @@ class TestCli(unittest.TestCase):
     def test_writes_need_yes(self):
         with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
             ebs_cli.build(["--socket", "/nonexistent.sock", "grow", "data", "2048"])
-        os.environ["AWS_EBS_SOCKET"] = "/nonexistent.sock"
-        self.addCleanup(os.environ.pop, "AWS_EBS_SOCKET", None)
-        self.assertEqual(ebs_cli.build(["grow", "data", "2048", "--yes"])[:2],
-                         ("ebs_grow", {"volume": "data", "size_gib": 2048}))
-        self.assertEqual(ebs_cli.build(["df", "db"])[:2], ("host_df", {"host": "db"}))
+        with patch.dict(os.environ, {f"{config.site().env_prefix}_AWS_EBS_SOCKET": "/nonexistent.sock"}):
+            self.assertEqual(ebs_cli.build(["grow", "data", "2048", "--yes"])[:2],
+                             ("ebs_grow", {"volume": "data", "size_gib": 2048}))
+            self.assertEqual(ebs_cli.build(["df", "db"])[:2], ("host_df", {"host": "db"}))
 
 
 class TestShipped(unittest.TestCase):
     def test_unit_and_gate(self):
-        with open(os.path.join(ROOT, "examples", "aws-ebs", "i17-aws-ebs.service")) as f:
-            u = f.read()
-        for line in ("User=i17-aws-ebs", "DeviceAllow=/dev/tpmrm0 rw", "DevicePolicy=closed", "ProtectHome=yes",
+        s = config.loads('schema = 1\n[site]\nname = "box"\nprefix = "lab"')
+        u = render.render(s)["aws-ebs/lab-aws-ebs.service"]
+        self.assertIn("--socket /run/lab-aws-ebs/agent.sock", u)
+        for line in ("User=lab-aws-ebs", "DeviceAllow=/dev/tpmrm0 rw", "DevicePolicy=closed", "ProtectHome=yes",
                      "SupplementaryGroups=tss", "NoNewPrivileges=yes", "CapabilityBoundingSet=\n", "LimitCORE=0\n"):
             self.assertIn(line, u)
         r = subprocess.run(["sh", "-n", os.path.join(ROOT, "examples", "aws-ebs", "host-gate.sh")])
@@ -720,8 +734,7 @@ class TestPerformanceFollowsSize(Base):
         self.assertEqual(self.do("ebs_grow", volume="data", size_gib=1024)["to_gib"], 1024)
 
     def test_config_flag_must_be_bool(self):
-        with open(EXAMPLE) as f:
-            c = json.load(f)
+        c = json.loads(example_text())
         c["volumes"][0]["allow_performance_change_with_size"] = "yes"
         p = os.path.join(self.tmp, "c.json")
         with open(p, "w") as f:
@@ -853,19 +866,13 @@ class TestCliDefaults(unittest.TestCase):
     """The command finds the shipped unit's door and survives an answer that is not an object."""
 
     def test_default_socket(self):
-        d = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, d)
-        old = ebs_cli.SOCKET_GLOB
-        self.addCleanup(setattr, ebs_cli, "SOCKET_GLOB", old)
-        ebs_cli.SOCKET_GLOB = os.path.join(d, "*-aws-ebs", "agent.sock")
-        os.environ.pop("AWS_EBS_SOCKET", None)
-        self.assertIsNone(ebs_cli.default_socket())
-        os.makedirs(os.path.join(d, "i17-aws-ebs"))
-        open(os.path.join(d, "i17-aws-ebs", "agent.sock"), "w").close()
-        self.assertEqual(ebs_cli.default_socket(), os.path.join(d, "i17-aws-ebs", "agent.sock"))
-        os.makedirs(os.path.join(d, "x-aws-ebs"))
-        open(os.path.join(d, "x-aws-ebs", "agent.sock"), "w").close()
-        self.assertIsNone(ebs_cli.default_socket(), "two doors: the caller must choose")
+        s = config.loads('schema = 1\n[site]\nname = "box"\nprefix = "lab"')
+        with config.using(s), patch.dict(os.environ, {"I17_AWS_EBS_SOCKET": "/run/other.sock"}, clear=True):
+            self.assertEqual(ebs_cli.build(["volumes"])[2].socket, "/run/lab-aws-ebs/agent.sock")
+            os.environ["LAB_AWS_EBS_SOCKET"] = "/run/custom.sock"
+            self.assertEqual(ebs_cli.build(["volumes"])[2].socket, "/run/custom.sock")
+            self.assertEqual(ebs_cli.build(["--socket", "/run/explicit.sock", "volumes"])[2].socket,
+                             "/run/explicit.sock")
 
     def test_non_object_answer(self):
         d = tempfile.mkdtemp()
@@ -891,8 +898,7 @@ class TestConfigTypes(unittest.TestCase):
     """Malformed values are a ConfigError, never a TypeError."""
 
     def test_unhashable_values(self):
-        with open(EXAMPLE) as f:
-            base = json.load(f)
+        base = json.loads(example_text())
         for mut in (lambda c: c.update(caller_uids=[[1000]]), lambda c: c["volumes"][0].update(host=["db"]),
                     lambda c: c["volumes"][0].update(host={"x": 1})):
             c = json.loads(json.dumps(base))
@@ -1111,8 +1117,7 @@ class TestVolumeIdCrossesSsh(Base):
         self.assertEqual(cmds(self.ssh), [f"df {VOL}", f"resize {VOL} 1024", f"df {VOL}"])
 
     def test_host_without_a_volume_refused_at_load(self):
-        with open(EXAMPLE) as f:
-            c = json.load(f)
+        c = json.loads(example_text())
         c["hosts"].append(dict(c["hosts"][0], name="spare"))
         p = os.path.join(self.tmp, "c.json")
         with open(p, "w") as f:

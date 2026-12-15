@@ -130,6 +130,12 @@ def table(s: "config.Site | None" = None) -> dict:
         "EGRESS_LOADER": f"{p}-{s.operator}-egress.service",
         "ROTATING_RUNTIME": f"/run/{p}-cred",
         "ROTATING_STATE": f"/run/{p}-reseal",
+        "KEY_SWEEP_CONFIG": s.v("paths", "key_sweep_config"),
+        "WALLET_CONFIG": s.v("paths", "wallet_config"),
+        "WALLET_CREDSTORE": s.v("paths", "wallet_credstore"),
+        "WALLET_STATE": f"/var/lib/{p}-wallet",
+        "HEAL_VERDICT_QUEUE_NAME": f"{p}-heal",
+        "AWS_EBS_SOCKET": f"/run/{p}-aws-ebs/agent.sock",
     }
 
 

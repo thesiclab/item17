@@ -165,6 +165,11 @@ SCHEMA: dict[str, dict[str, tuple[str, Any]]] = {
         "path": ("path", ""),
         "entry_points": ("table", {}),
     },
+    "paths": {
+        "key_sweep_config": ("path", "/etc/<prefix>/key-sweep.toml"),
+        "wallet_config": ("path", "/etc/<prefix>/wallet.toml"),
+        "wallet_credstore": ("path", "/etc/credstore.encrypted/<prefix>-wallet"),
+    },
     "jobs_store": {                             # reviewed releases for job classes (docs/jobs-store.md)
         "enabled": ("bool", False),
         "repository": ("str", ""),
@@ -387,6 +392,10 @@ def parse(doc: dict, source: str = "site.toml") -> "Site":
     home = op["home"]
     if not home.startswith("/"):
         raise SiteError(f"{source}: operator.home must be absolute")
+    for key, path in out["paths"].items():
+        if not path.startswith("/") or path.startswith("//") or path == "/" or "*" in path or "@" in path or \
+                os.path.normpath(path) != path:
+            raise SiteError(f"{source}: paths.{key}: use a normalized absolute path below / without globs or @")
     ops = out["ops"]
     for user, lane in ops["callers"].items():
         _check("user", user, f"{source}: ops.callers")

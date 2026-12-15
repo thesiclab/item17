@@ -1,13 +1,12 @@
-# Optional heal-agent class (docs/heal.md). Example paths and verdict queue use the default prefix.
-# Use your site's Python, framework path and prefix, and allocate a free job UID before installing.
+# Optional heal-agent class (docs/heal.md). Render for the site and allocate a free job UID before installing.
 schema = 1
 class = "heal-agent"
 uid = 20090
 description = "Triage failed units and leave verdicts for the healer"
-command = ["/usr/bin/python3", "-I", "/usr/local/lib/i17-fw/jobs/heal_agent/agent.py"]
+command = ["@PY@", "-I", "@FW_LIB@/jobs/heal_agent/agent.py"]
 
 [helpers]
-test = ["/usr/bin/python3", "-I", "/usr/local/lib/i17-fw/jobs/heal_agent/agent.py", "--test"]
+test = ["@PY@", "-I", "@FW_LIB@/jobs/heal_agent/agent.py", "--test"]
 
 [schedule]
 queue_trigger = "@main"
@@ -26,7 +25,7 @@ MemoryDenyWriteExecute = "The pinned Claude Code runtime requires writable and e
 
 [io]
 consumes_queue = true
-submits_to = ["i17-heal"]
+submits_to = ["@HEAL_VERDICT_QUEUE_NAME@"]
 # jread grants the healer's site scope to this class; no arbitrary units can be added here.
 
 [routes.anthropic]

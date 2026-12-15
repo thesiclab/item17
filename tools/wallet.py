@@ -26,6 +26,7 @@ import threading
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from common import config, paths  # noqa: E402
 from wallet import conf as confmod, core, evm, server, setup  # noqa: E402
 
 CRED_NAME = "wallet-key"
@@ -166,12 +167,13 @@ def cmd_serve(a) -> int:
 def main(argv=None) -> int:
     creds = os.environ.get("CREDENTIALS_DIRECTORY", "")
     p = argparse.ArgumentParser(prog="item17-wallet")
-    p.add_argument("--conf", default="/etc/i17/wallet.toml")
-    p.add_argument("--state", default="/var/lib/i17-wallet")
+    p.add_argument("--site", help="site.toml used for default paths")
+    p.add_argument("--conf", help="wallet config (default: [paths] wallet_config)")
+    p.add_argument("--state", help="wallet state (default: /var/lib/<prefix>-wallet)")
     p.add_argument("--key-file", default=os.path.join(creds, CRED_NAME) if creds else "")
     sub = p.add_subparsers(dest="cmd", required=True)
     i = sub.add_parser("init")
-    i.add_argument("--credstore", default="/etc/credstore.encrypted/i17-wallet")
+    i.add_argument("--credstore", help="sealed credentials (default: [paths] wallet_credstore)")
     i.add_argument("--plain", help=argparse.SUPPRESS)
     s = sub.add_parser("setup")
     s.add_argument("--owner", action="append", required=True)
@@ -196,6 +198,21 @@ def main(argv=None) -> int:
     x.add_argument("--secret-file", default=os.path.join(creds, SECRET_NAME) if creds else "")
     x.add_argument("--lockup", default="", help="Item 17's lockup.json: sweep after each lock up")
     a = p.parse_args(argv)
+    needs_site = ((a.cmd != "init" and (a.conf is None or a.state is None)) or
+                  (a.cmd == "init" and not a.plain and a.credstore is None))
+    if a.site or needs_site:
+        try:
+            n = paths.table(config.load(a.site) if a.site else config.site())
+        except config.SiteError as e:
+            p.error(str(e))
+        if a.cmd == "init":
+            if a.credstore is None:
+                a.credstore = n["WALLET_CREDSTORE"]
+        else:
+            if a.conf is None:
+                a.conf = n["WALLET_CONFIG"]
+            if a.state is None:
+                a.state = n["WALLET_STATE"]
     if a.cmd == "init":
         return cmd_init(a)
     if a.cmd == "setup":

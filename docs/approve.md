@@ -274,8 +274,9 @@ Phone alerts need the full install: native grants hold no raw credentials, so a 
   Authorization, TTL, Urgency and Topic. A phone the push service calls gone (404/410) is never pushed again.
 - The away reminder (Desk touch) stays the fallback.
 
-Setup, as root: set `[approve] push_class = "approve-push"`, add `vapid-key` to `[credentials] raw`, install the class
-(`item17 install-class`), then `tools/approve-push-key` (makes the subscriptions folder, a new VAPID key sealed for the
+Setup, as root: set `[approve] push_class = "approve-push"`, add `vapid-key` to `[credentials] raw`,
+[render the example manifest](site-settings.md#render-an-example) and install the class (`item17 install-class`).
+Then run `tools/approve-push-key` (makes the subscriptions folder, a new VAPID key sealed for the
 class, and `/etc/<prefix>/approve/push.json` with its public half; replacing the key means every phone opts in
 again). Restart the approval service and the class, then turn on Phone alerts on the page.
 

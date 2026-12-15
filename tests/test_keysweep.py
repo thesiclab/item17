@@ -13,6 +13,8 @@ import unittest
 from contextlib import redirect_stdout
 from unittest import mock
 
+from common import config
+from install import render
 from keysweep import report, scan, units
 from tests.helpers import ROOT
 
@@ -40,13 +42,28 @@ class Base(unittest.TestCase):
 class Config(Base):
     def test_example_config_loads(self):
         with open(os.path.join(ROOT, "examples", "classes", "key-sweep", "key-sweep.toml"), encoding="utf-8") as f:
-            text = f.read().replace('user = "operator"', f'user = "{ME.pw_name}"')
+            s = config.loads(f'schema = 1\n[site]\nname = "box"\n[operator]\nuser = "{ME.pw_name}"')
+            text = render.fill(f.read(), s, f.name)
         p = os.path.join(self.d, "example.toml")
         with open(p, "w", encoding="utf-8") as f:
             f.write(text)
         c = scan.load_config(p)
         self.assertEqual(c["allow"][0]["path"], os.path.join(ME.pw_dir, ".kube/config"))
         self.assertEqual(c["schedule"], ["Sun *-*-* 08:00:00"])
+
+    def test_scan_and_unit_renderer_use_the_same_config(self):
+        p = self.config('paths = ["/srv/example-data"]\n')
+        sf = os.path.join(self.d, "site.toml")
+        with open(sf, "w", encoding="utf-8") as f:
+            f.write(f'schema = 1\n[site]\nname = "box"\nprefix = "lab"\n'
+                    f'[paths]\nkey_sweep_config = "{p}"\n[python]\nbin = "/opt/example/bin/python3"\n')
+        with mock.patch.object(scan, "run", return_value=0) as run:
+            self.assertEqual(scan.main(["--site", sf, "--test"]), 0)
+        self.assertEqual(run.call_args.args[0]["paths"], ["/srv/example-data"])
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(units.main(["--site", sf, "--out", self.d]), 0)
+        unit = read(os.path.join(self.d, "lab-key-sweep-scan.service"))
+        self.assertIn(f"ExecStart=/opt/example/bin/python3 -I /usr/local/lib/lab-fw/keysweep/scan.py --config {p}\n", unit)
 
     def test_refusals(self):
         bad = {

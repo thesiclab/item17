@@ -16,4 +16,4 @@ bind_read_only = ["/srv/jobs/publish-report"]
 
 [io]
 publishes = true
-pub_readers = ["operator"]
+pub_readers = ["@OPERATOR@"]
