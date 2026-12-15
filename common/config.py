@@ -176,6 +176,12 @@ SCHEMA: dict[str, dict[str, tuple[str, Any]]] = {
         "wait_human_s": ("int", 900),
         "test_credentials": ("strlist", []),
     },
+    "egress": {
+        "proxy": ("str", ""),
+        "allow_dns": ("bool", False),
+        "docker": ("bool", False),
+        "docker_archive_url": ("str", ""),
+    },
     "slack_socket": {                           # the Slack Socket Mode door (docs/slack-socket.md); on with [ports] slack_socket
         "class": ("str", ""),                   # the one job class whose queue gets the events; empty = off
         "events": ("wordlist", ["app_mention"]),   # Events API event types written to the queue; the rest are acked and dropped
@@ -412,6 +418,25 @@ def parse(doc: dict, source: str = "site.toml") -> "Site":
             raise SiteError(f"{source}: scripts.{name}: must be {lo}..{hi}")
     if any(not CRED_RE.fullmatch(n) or n in (".", "..") for n in scripts["test_credentials"]):
         raise SiteError(f"{source}: scripts.test_credentials: must contain credential names")
+    egress = out["egress"]
+    if egress["proxy"]:
+        proxy = egress["proxy"]
+        host, _, port = proxy.partition(":")
+        try:
+            valid = HOSTPORT_RE.fullmatch(proxy) and ipaddress.IPv4Address(host).is_loopback and 0 < int(port) <= 65535
+        except ValueError:
+            valid = False
+        if not valid:
+            raise SiteError(f"{source}: egress.proxy must be an IPv4 loopback address and port, or empty")
+        egress["proxy"] = f"{host}:{int(port)}"
+    if egress["docker"] and not egress["proxy"]:
+        raise SiteError(f"{source}: egress.docker needs egress.proxy")
+    if archive_url := egress["docker_archive_url"]:
+        where = f"{source}: egress.docker_archive_url"
+        _oauth_url(archive_url, where)
+        if "?" in archive_url:
+            raise SiteError(f"{where}: the archive directory URL must not have a query")
+        egress["docker_archive_url"] = archive_url.rstrip("/")
     mcp = doc.get("mcp", {})
     if not isinstance(mcp, dict) or set(mcp) - {"servers"}:
         raise SiteError(f"{source}: [mcp] holds only [mcp.servers.<name>]")

@@ -119,6 +119,15 @@ def table(s: "config.Site | None" = None) -> dict:
         "HEAL_CASE_QUEUE": "/srv/queue/" + s.v("classes", "queue_names").get("heal-agent", "heal-agent"),
         "HEAL_VERDICT_QUEUE": f"/srv/queue/{p}-heal",
         "HEAL_CASES_LOG": f"/srv/pub/{p}-heal/cases.jsonl",
+        "DOCKER_UNIT": f"{p}-rootless-docker.service",
+        "DOCKER_SLICE": f"{p}docker.slice",
+        "DOCKER_RUNTIME_DIR": f"/run/{p}-rootless-docker",
+        "DOCKER_LIB": f"/usr/local/lib/{p}-rootless-docker",
+        "DOCKER_ETC": f"{s.etc}-rootless-docker",
+        "DOCKER_DATA": f"/var/lib/{p}-rootless-docker",
+        "DOCKER_UNIT_FILE": f"/etc/systemd/system/{p}-rootless-docker.service",
+        "DOCKER_SLICE_FILE": f"/etc/systemd/system/{p}docker.slice",
+        "EGRESS_LOADER": f"{p}-{s.operator}-egress.service",
     }
 
 

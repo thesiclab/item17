@@ -89,6 +89,29 @@ class Validation(unittest.TestCase):
         self.assertEqual(s.v("operator", "host_label"), "box")
         self.assertNotIn("fetch", s.v("fetch", "user_agent").lower())
 
+    def test_egress_proxy_is_optional_and_must_be_ipv4_loopback(self):
+        s = config.loads(minimal())
+        self.assertEqual(s.data["egress"], {"proxy": "", "allow_dns": False, "docker": False, "docker_archive_url": ""})
+        for invalid in ("192.0.2.1:8080", "localhost:8080", "[::1]:8080", "127.0.0.1", "127.0.0.1:0",
+                        "127.0.0.1:65536", "127.0.0.1:-1", "127.0.0.1:１２３", "http://127.0.0.1:8080"):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(config.SiteError, r"egress\.proxy"):
+                config.loads(minimal(f'[egress]\nproxy = "{invalid}"'))
+        with self.assertRaisesRegex(config.SiteError, r"egress\.docker needs egress\.proxy"):
+            config.loads(minimal('[egress]\ndocker = true'))
+        for key in ("docker", "allow_dns", "proxy", "docker_archive_url"):
+            with self.subTest(key=key), self.assertRaisesRegex(config.SiteError, f"egress.{key}"):
+                config.loads(minimal(f'[egress]\n{key} = 1'))
+        s = config.loads(minimal('[egress]\nproxy = "127.0.0.2:08080"\ndocker = true\nallow_dns = true\n'
+                                 'docker_archive_url = "https://example.com/docker/"'))
+        self.assertEqual(s.data["egress"], {"proxy": "127.0.0.2:8080", "allow_dns": True, "docker": True,
+                                           "docker_archive_url": "https://example.com/docker"})
+
+    def test_archive_directory_must_be_an_https_url_without_credentials_or_query(self):
+        for value in ("http://example.com/docker", "https://operator@example.com/", "https://example.com/x?y",
+                      "https://example.com/x#y"):
+            with self.subTest(value=value), self.assertRaisesRegex(config.SiteError, r"egress\.docker_archive_url"):
+                config.loads(minimal(f'[egress]\ndocker_archive_url = "{value}"'))
+
     def test_default_secret_paths_cover_the_usual_credentials_of_no_one_vendor(self):
         s = config.loads(minimal())
         sp = s.v("operator", "secret_paths")

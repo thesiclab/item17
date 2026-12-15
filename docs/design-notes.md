@@ -134,6 +134,14 @@ included. The interactive session's scopes do not match and go out as before. A 
 starts those slices, loads the table in one transaction and reads it back. A timer checks every 15 minutes that each
 rule still names its live cgroup, and reloads the table when one does not.
 
+#### Docker's egress proxy
+
+Set `[egress] proxy` to the IPv4 loopback address and port of an existing HTTP proxy. Leave it empty when not
+using a proxy. This does not open network access for other operator units. If `[egress] docker = true`, the lock
+checks Docker's dedicated slice before any UID exemption. It allows loopback replies and TCP to that proxy only.
+Set `[egress] allow_dns = true` to also allow TCP and UDP port 53 to the local DNS stub. Both switches default to
+false. See [Rootless Docker](docker.md) for setup and limits.
+
 ## Threat model
 
 The attacker is text from outside that reaches a job: a prompt injection in a page, a mail, a pull request or a chat
