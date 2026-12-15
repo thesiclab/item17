@@ -49,7 +49,7 @@ class BrokerReviewTests(unittest.TestCase):
 
         records = []
         broker = Broker(None, SimpleNamespace(record=records.append), None,
-                        activation_id='fixture', uid=1234, vaults={}, default='', deadline=1)
+                        activation_id='fixture', uid=20001, vaults={}, default='', deadline=1)
         gate = Mock(peer=SimpleNamespace(unit='fixture.scope'))
         broker._read(gate, None, 'plain test marker', 'purpose', 'field', 'unknown', None)
         gate.send.assert_called_once_with(None, read_wire.ERROR_TAG, b'unknown_vault')
