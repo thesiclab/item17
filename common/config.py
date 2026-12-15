@@ -31,6 +31,9 @@ SITE_POINTER = os.path.join(FW_ROOT, "SITE")
 ENV = "ITEM17_SITE"
 SCHEMA_VERSION = 1
 
+UNIT_CREDENTIAL_BYTES = 1 << 20  # systemd's aggregate plaintext budget per unit
+RUN_TOKEN_BYTES = 32 << 10  # reserve for a fresh token, not just this invocation's token
+
 PREFIX_RE = re.compile(r"^[a-z][a-z0-9]{0,14}$")
 NAME_RE = re.compile(r"^[a-z][a-z0-9-]{0,30}[a-z0-9]$|^[a-z]$")
 USER_RE = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")

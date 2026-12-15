@@ -1,5 +1,6 @@
 """Offline behavior of the data and job credential operations."""
 import base64
+import fcntl
 import hashlib
 import os
 import stat
@@ -292,6 +293,19 @@ raw = ["sample"]
         self.assertNotEqual(plan.execute()[0], 0)
         self.assertEqual(self.seal.read_bytes(), concurrent)
         self.assertEqual(list(self.seal.parent.iterdir()), [self.seal])
+
+    def test_credential_writer_holds_the_class_store_lock_during_encryption(self):
+        def runner(argv, **kw):
+            fd = os.open(self.seal.parent, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                with self.assertRaises(BlockingIOError):
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            finally:
+                os.close(fd)
+            return 0, self.envelope(b'ciphertext'), b''
+
+        self.ctx.run.side_effect = runner
+        self.assertEqual(self.cred('cred-seal', payload=b'value').execute()[0], 0)
 
 
 if __name__ == '__main__':

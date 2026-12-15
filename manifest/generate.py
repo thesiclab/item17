@@ -419,12 +419,18 @@ def _service(m: Manifest, helper: str | None, *, test_release: bool, shell: bool
     if rd:
         L += [f"RuntimeDirectory={rd.removeprefix('/run/')}", "RuntimeDirectoryMode=0700",
               f"Environment={_env()}_ROTATING_DIR={rd}"]
+        hook = ["/usr/bin/env", "-i", _py(), "-I", f"{_fw()}/install/reseal_credential.py",
+                "--class", m.job_class, "--name", rotating, "--dir", rd]
+        # Let systemd expand its invocation ID before env -i clears the environment.
+        hook_args = " --invocation ${INVOCATION_ID}"
+        L.append("ExecStartPre=+" + _q(hook) + hook_args + " --capture %d")
     L.append(f"ExecStart={exec_start(m, command, helper)}")
     if m.stop_post and not helper:
         L.append(f"ExecStopPost={exec_start(m, m.stop_post)}")
     if rd:
-        L.append("ExecStopPost=+" + _q(["/usr/bin/env", "-i", _py(), "-I", f"{_fw()}/install/reseal_credential.py",
-                                         "--class", m.job_class, "--name", rotating, "--dir", rd]))
+        L.append("ExecStopPost=+" + _q(hook) + hook_args +
+                 (" --other " + _q([c for c in m.raw_credentials if c != rotating])
+                  if len(m.raw_credentials) > 1 else ""))
     if svc:
         # always on: restarted in place (RestartMode=direct: no pass through "failed", so OnFailure= fires only when
         # the start limit gives up, i.e. a real crash loop); the bridge recycles it before the token chain ends
@@ -654,9 +660,10 @@ def files_for(m: Manifest) -> dict[str, str]:
 
 def unit_properties(m: Manifest) -> list[str]:
     """[Service] lines usable as `systemd-run -p` properties (for jobctl shell)."""
-    props = []
-    skip = ("Type=", "ExecStart=", "ExecStopPost=", "RuntimeMaxSec=", "Restart=", "RestartSec=", "RestartMode=",
-            "TimeoutStopSec=", "WantedBy=")
+    units = " ".join(m.units) if m.rotating_credential else ""
+    props = [f"Conflicts={units}", f"After={units}"] if units else []
+    skip = ("Type=", "ExecStart=", "ExecStartPre=", "ExecStopPost=", "RuntimeMaxSec=", "Restart=", "RestartSec=",
+            "RestartMode=", "TimeoutStopSec=", "WantedBy=")
     in_service = False
     # a plugin may name the helper whose lines a shell gets (e.g. its TEST unit's, never the tty or the grant)
     helper = next((h for h in (e.shell_helper(m) for e in _exts()) if h), None)

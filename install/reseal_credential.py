@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import errno
 import fcntl
+import hashlib
 import json
 import os
 import pwd
 import re
 import resource
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -21,8 +24,16 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
 from common import config, paths  # noqa: E402
 
 CREDS = "/usr/bin/systemd-creds"
-MAX_VALUE = 1024 * 1024  # systemd's plaintext credential limit
+MAX_VALUE = config.UNIT_CREDENTIAL_BYTES
 OPEN_DIR = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+# Base64 (with line breaks) for the fixed headers and systemd's bounded TPM blob and policy hash.
+POLICY_PREFIX = 48 << 10
+# systemd 255 fixed-policy envelope IDs. Unknown and signed-policy formats are not rewritten.
+KEY_MODES = {
+    bytes.fromhex("5a1c6a86df9d4096b1d5a65e0862f19a"): "host",
+    bytes.fromhex("0c7cc07b117645919c4b0bea08bc20fe"): "tpm2",
+    bytes.fromhex("93a894094874449090caf2fc93cab553"): "host+tpm2",
+}
 
 
 class Refused(Exception):
@@ -114,23 +125,105 @@ def _decrypt(name, file):
     return result.stdout
 
 
-def _replace_seal(store, name, value, loaded):
+def _seal_policy(envelope):
+    # The caller authenticates the envelope through systemd-creds before using this header.
+    try:
+        encoded = b"".join(envelope[:POLICY_PREFIX].split())
+        raw = base64.b64decode(encoded[:len(encoded) & ~3], validate=True)
+        key = KEY_MODES[raw[:16]]
+        key_size, block, iv, tag = struct.unpack_from("<IIII", raw, 16)
+        if (key_size, block, iv, tag) != (32, 1, 12, 16):
+            raise ValueError
+        if key == "host":
+            return key, None
+        offset = (32 + iv + 7) & ~7
+        mask, bank, _, blob_size, hash_size = struct.unpack_from("<QHHII", raw, offset)
+        if mask >= 1 << 24 or bank not in (4, 11, 12, 13) or blob_size > 16 << 10 or not 0 < hash_size <= 64:
+            raise ValueError
+        start = offset + 20 + blob_size
+        policy_hash = raw[start:start + hash_size]
+        if len(policy_hash) != hash_size:
+            raise ValueError
+        return key, (mask, bank, policy_hash)
+    except (KeyError, ValueError, struct.error):
+        raise Refused from None
+
+
+def _capture(store, name, uid, credentials, state, leaf, invocation):
+    # These bytes come from the manager's read-only credential mount, before job code runs.
+    folder = _open(credentials, OPEN_DIR, None)
+    try:
+        # systemd may grant access via ACLs or by setting the job as the file owner.
+        st = os.stat(name, dir_fd=folder, follow_symlinks=False)
+        if st.st_uid not in (0, uid) or st.st_mode & 0o222:
+            raise Refused
+        loaded = _read_value(folder, name, st.st_uid)
+    finally:
+        os.close(folder)
+    owner = os.geteuid()
+    with _private_dir(store, owner) as directory:
+        fcntl.flock(directory, fcntl.LOCK_SH)
+        with _regular_file(directory, name, owner, private=True) as f:
+            if _decrypt(name, f) != loaded:
+                raise Refused
+            f.seek(0)
+            seal_digest = hashlib.file_digest(f, "sha256").digest()
+    os.makedirs(state, mode=0o700, exist_ok=True)
+    with _private_dir(state, owner) as directory:
+        try:
+            os.unlink(leaf, dir_fd=directory)
+        except FileNotFoundError:
+            pass
+        fd = os.open(leaf, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=directory)
+        with os.fdopen(fd, "wb") as f:
+            f.write(invocation + hashlib.sha256(loaded).digest() + seal_digest)
+    return "captured"
+
+
+def _take_baseline(state, leaf, invocation, owner):
+    try:
+        with _private_dir(state, owner) as directory:
+            with _regular_file(directory, leaf, owner, private=True) as f:
+                data = f.read(81)
+            if len(data) == 80 and data[:16] == invocation:
+                os.unlink(leaf, dir_fd=directory)
+                return data[16:48], data[48:]
+    except FileNotFoundError:
+        pass
+    return None
+
+
+def _replace_seal(store, name, value, baseline, others=()):
     uid = os.geteuid()
     with _private_dir(store, uid) as directory:
         fcntl.flock(directory, fcntl.LOCK_EX)
         try:
             with _regular_file(directory, name, uid, private=True) as f:
+                if hashlib.file_digest(f, "sha256").digest() != baseline:
+                    raise Refused
+                f.seek(0)
                 current = _decrypt(name, f)
+                f.seek(0)
+                key, pcr_policy = _seal_policy(f.read(POLICY_PREFIX))
         except FileNotFoundError:
-            current = None
+            raise Refused from None
         if current == value:
             return "unchanged"
-        if loaded is not None and current is not None and current != loaded:
-            raise Refused
 
-        tpm = _systemd_creds("has-tpm2", stdin=subprocess.DEVNULL).returncode == 0
-        key = "host+tpm2" if tpm else "host"
-        result = _systemd_creds("encrypt", f"--with-key={key}", f"--name={name}", "-", "-", input=value)
+        remaining = config.UNIT_CREDENTIAL_BYTES - config.RUN_TOKEN_BYTES - len(value)
+        if remaining < 0:
+            raise Refused
+        for other in dict.fromkeys(others):
+            with _regular_file(directory, other, uid, private=True) as f:
+                remaining -= len(_decrypt(other, f))
+            if remaining < 0:
+                raise Refused
+
+        pcr_args = []
+        if pcr_policy is not None:
+            mask = pcr_policy[0]
+            pcr_args.append("--tpm2-pcrs=" + "+".join(str(i) for i in range(24) if mask & (1 << i)))
+        result = _systemd_creds("encrypt", f"--with-key={key}", *pcr_args, f"--name={name}", "-", "-", input=value)
         if result.returncode or not result.stdout:
             raise SealError
 
@@ -143,6 +236,8 @@ def _replace_seal(store, name, value, loaded):
                 f.seek(0)
                 if _decrypt(name, f) != value:
                     raise SealError
+                if _seal_policy(result.stdout) != (key, pcr_policy):
+                    raise SealError
                 os.fsync(f.fileno())
             os.replace(tmp_name, name, src_dir_fd=directory, dst_dir_fd=directory)
             os.fsync(directory)
@@ -154,19 +249,18 @@ def _replace_seal(store, name, value, loaded):
         return "resealed"
 
 
-def _reseal(runtime, store, name, uid):
+def _reseal(runtime, store, name, uid, baseline, others):
     try:
         with _private_dir(runtime, uid) as directory, _private_dir("session", uid, parent=directory) as session:
             value = _read_value(session, "auth-session.json", uid)
             _validate_session(value)
-            try:
-                loaded = _read_value(directory, "loaded", uid)
-            except FileNotFoundError:
-                loaded = None
-            if value == loaded:
+            if baseline is None:
+                raise Refused
+            loaded, ciphertext = baseline
+            if hashlib.sha256(value).digest() == loaded:
                 event = "unchanged"
             else:
-                event = _replace_seal(store, name, value, loaded)
+                event = _replace_seal(store, name, value, ciphertext, others)
             os.unlink("auth-session.json", dir_fd=session)
             return event
     except FileNotFoundError as e:
@@ -176,7 +270,8 @@ def _reseal(runtime, store, name, uid):
 
 
 def _run(args):
-    if os.geteuid() != 0:
+    owner = os.geteuid()
+    if owner != 0:
         raise Refused
     # Ignore environment overrides in the privileged hook. The framework install wrote this pointer.
     site_file = config.pointer_path()
@@ -194,7 +289,21 @@ def _run(args):
     if uid == 0:
         raise Refused
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
-    return _reseal(args.dir, f"{layout['CREDSTORE']}/job-{args.job_class}", args.name, uid)
+    if not re.fullmatch(r"[0-9a-f]{32}", args.invocation):
+        raise Refused
+    invocation = bytes.fromhex(args.invocation)
+    store = f"{layout['CREDSTORE']}/job-{args.job_class}"
+    state = layout["ROTATING_STATE"]
+    leaf = os.path.basename(args.dir)
+    if args.capture is not None:
+        expected = f"/run/credentials/{site.prefix}-job-{args.job_class}{suffix}.service"
+        if args.capture != expected:
+            raise Refused
+        return _capture(store, args.name, uid, args.capture, state, leaf, invocation)
+    if any(c in (".", "..", args.name) or c not in site.v("credentials", "raw") for c in args.other):
+        raise Refused
+    baseline = _take_baseline(state, leaf, invocation, owner)
+    return _reseal(args.dir, store, args.name, uid, baseline, args.other)
 
 
 def main(argv=None):
@@ -202,6 +311,9 @@ def main(argv=None):
     parser.add_argument("--class", required=True, dest="job_class")
     parser.add_argument("--name", required=True)
     parser.add_argument("--dir", required=True)
+    parser.add_argument("--invocation", required=True)
+    parser.add_argument("--capture", metavar="CREDENTIALS_DIRECTORY")
+    parser.add_argument("--other", nargs="+", default=[])
     args = parser.parse_args(argv)
     try:
         event = _run(args)

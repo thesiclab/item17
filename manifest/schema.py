@@ -1220,7 +1220,7 @@ def parse(data: dict, source: str = "") -> Manifest:
                  "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "NODE_OPTIONS") or k.startswith("XDG_"):
             raise ManifestError(f"{w}.environment: {k} is set by the generator or forbidden")
         if rotating and (k == f"{ep}_ROTATING_DIR" or k.startswith("LD_") or
-                         k in ("GLIBC_TUNABLES", "GCONV_PATH", "LOCPATH")):
+                         k in ("GLIBC_TUNABLES", "GCONV_PATH", "LOCPATH", "INVOCATION_ID")):
             raise ManifestError(f"{w}.environment: {k} is reserved for a class with a root stop hook")
         if agent and (k.startswith(f"{ep}_AGENT_") or k in {
             f"{ep}_{suffix}" for suffix in ("CLASS", "PUB_DIR", "CLAUDE_BIN", "CLAUDE_SETTINGS", "CODEX_BIN")

@@ -9,8 +9,9 @@ import socket
 import threading
 import time
 import unittest
+from unittest.mock import patch
 
-from common import tokens
+from common import config, tokens
 from common.peer import PeerInspector, parse_systemd_address, unit_from_cgroup, PeerError
 from manifest.schema import ManifestIndex
 from mint.server import Mint, RefreshAdmission, Refused, serve
@@ -153,6 +154,15 @@ class TestMintRefusals(unittest.TestCase):
 
 
 class TestMintHappy(unittest.TestCase):
+    def test_rotating_units_reserve_space_for_the_largest_issued_token(self):
+        for size, allowed in ((config.RUN_TOKEN_BYTES, True), (config.RUN_TOKEN_BYTES + 1, False)):
+            with self.subTest(size=size):
+                m = make_mint(FakeInspector(uid=0))
+                job = m.index.for_unit("tbx-job-scores.service")
+                with (patch.object(job, "rotating_credential", "sample"),
+                      patch.object(m, "mint_for", return_value="a" * size)):
+                    self.assertEqual(m.handle_credential(None, addr()) is not None, allowed)
+
     def test_token_claims(self):
         m = make_mint(FakeInspector(uid=0))
         tok = m.handle_credential(None, addr())

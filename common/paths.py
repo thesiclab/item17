@@ -129,6 +129,7 @@ def table(s: "config.Site | None" = None) -> dict:
         "DOCKER_SLICE_FILE": f"/etc/systemd/system/{p}docker.slice",
         "EGRESS_LOADER": f"{p}-{s.operator}-egress.service",
         "ROTATING_RUNTIME": f"/run/{p}-cred",
+        "ROTATING_STATE": f"/run/{p}-reseal",
     }
 
 
