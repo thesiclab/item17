@@ -152,7 +152,7 @@ tree_ok() { # a tree removed whole: a framework version folder or a pinned Claud
 dir_ok() { # a folder install-core created; removed only when empty
 	case "$1" in
 	/srv/ | /srv/pub/ | /srv/queue/ | /srv/pub/?*/ | /srv/queue/?*/) [[ "$1" != */../* ]] ;;
-	"$ETC"/ | /etc/sysusers.d/ | /etc/tmpfiles.d/) return 0 ;;   # recorded as created by this run, removed only empty
+	"$ETC"/ | /etc/sysusers.d/ | /etc/tmpfiles.d/ | /etc/systemd/system/nftables.service.d/) return 0 ;;   # recorded as created by this run, removed only empty
 	*) recorded_ok "${1%/}" ;;
 	esac
 }
