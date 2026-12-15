@@ -88,6 +88,7 @@ are clean-up and undo gaps, mostly on the existing-setup (migrate) path.
   the job publishes a report and can notify a Telegram topic.
 - **Job code store**: [docs/jobs-store.md](docs/jobs-store.md). Verify, approve, test and roll back releases of job code.
 - **Rotating credentials**: [docs/rotating-credentials.md](docs/rotating-credentials.md). Re-seal a CLI session after a job refreshes it.
+- **Site settings**: [Telegram destinations and the egress proxy](docs/site-settings.md).
 - **Failure triage**: [docs/heal.md](docs/heal.md#heal-cases-and-the-heal-agent). The optional heal agent asks Claude
   about a failed unit and leaves a bounded verdict for the healer.
 
@@ -96,30 +97,7 @@ after. `--simulate --root DIR` runs the same script against a temp root.
 
 ### Optional credential indicator for Trailcam or omp
 
-On a systemd host with a credential-mode authority, build `tools/item17 install-credential-status
---site site.toml --provider /path/to/provider.py --client-gid "$(id -g operator)"` (use the login from
-`[operator].user`). Before executing the generated `run.sh` as root, stage the reviewed bundle in a root-only
-directory with trusted ancestors, and verify its digest there against the reviewed artifact. Do not run a
-root script from a writable checkout. The installer refuses to replace existing files, writes an undo first,
-and tests the socket as the client user. The verifier samples the provider under a separate unprivileged identity.
-Use `--simulate --root DIR` to exercise the same installer in an empty temporary directory.
-
-Without a mode authority, omit `--provider`. The receive-only socket returns no data and the footer says **Status unavailable**. To attach an authority later, install the reviewed provider as `/usr/local/lib/item17-credential-status/provider.py` (root-owned, mode 0644), then restart `trailcam-credential-status.service`. If the file was added after setup, remove it separately before running the indicator's undo.
-
-The site provider is trusted Python code, installed read-only and run without privileges. Its
-`read_observation()` must sample the local authority on **each call**, never read client input, and never
-grant or extend access. Return `None` for unknown (including stale or unverified state). For a verified state
-return a dictionary: `mode` (`locked` or `active`), `seconds_left` (`None` or a positive integer up to 86400),
-and `valid_for_ms` (positive integer bounded by the authority's freshness and, if active, its actual expiry).
-The native Trailcam installer ships a site adapter that reads the local Sas lease. For that authority, only a
-verified, fresh lease means Sas is active. Other authorities can supply their own adapter with `--provider`.
-If your broker removes a record on teardown, use an independent check that it has stopped before reporting
-`locked`. A missing record alone is not a general proof that the broker has stopped.
-
-Clients connect to `/run/trailcam-credential-status/status.sock`, send nothing and read one JSON object to EOF.
-An empty response is unknown, not locked. The endpoint belongs to root and the client's primary group, mode
-`0660`. The responder runs as a separate systemd dynamic user with no capabilities. It cannot create sockets
-or connect to an authorization service. An indicator is not proof that a particular caller can use a credential.
+See [Credential status](docs/credential-status.md) for setup, the site adapter interface and the built-in Sas provider.
 
 ## What is in the repository
 

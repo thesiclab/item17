@@ -169,6 +169,9 @@ SCHEMA: dict[str, dict[str, tuple[str, Any]]] = {
         "identities": ("path", ""),            # root-owned GitHub grant file; empty = off
         "git_port": ("port", 15181),
     },
+    "telegram": {                              # named destinations for job-class routes (docs/site-settings.md)
+        "targets": ("table", {}),
+    },
     "jobs_store": {                             # reviewed releases for job classes (docs/jobs-store.md)
         "enabled": ("bool", False),
         "repository": ("str", ""),
@@ -187,6 +190,7 @@ SCHEMA: dict[str, dict[str, tuple[str, Any]]] = {
     "egress": {
         "proxy": ("str", ""),
         "allow_dns": ("bool", False),
+        "dns_address": ("str", "127.0.0.53"),   # local stub used only with allow_dns
         "docker": ("bool", False),
         "docker_archive_url": ("str", ""),
     },
@@ -387,6 +391,16 @@ def parse(doc: dict, source: str = "site.toml") -> "Site":
                          topics=True)
     if out["probe"]["telegram"]:
         _telegram_target(out["probe"]["telegram"], f"{source}: probe.telegram", "when given")
+    for name, target in out["telegram"]["targets"].items():
+        where = f"{source}: telegram.targets.{name}"
+        _check("name", name, where)
+        if not isinstance(target, dict):
+            raise SiteError(f"{where}: must be a table")
+        if set(target) - {"chat_id", "topic"}:
+            raise SiteError(f"{where}: only chat_id and topic are allowed")
+        _telegram_target(target, where, "for a named target")
+        if target.get("topic", 0) >= 2 ** 31:
+            raise SiteError(f"{where}.topic: must be below {2 ** 31}")
     op = out["operator"]
     home = op["home"]
     if not home.startswith("/"):
@@ -451,6 +465,13 @@ def parse(doc: dict, source: str = "site.toml") -> "Site":
         egress["proxy"] = f"{host}:{int(port)}"
     if egress["docker"] and not egress["proxy"]:
         raise SiteError(f"{source}: egress.docker needs egress.proxy")
+    where = f"{source}: egress.dns_address must be an IPv4 loopback address"
+    try:
+        dns = ipaddress.IPv4Address(egress["dns_address"])
+    except ValueError as e:
+        raise SiteError(where) from e
+    if not dns.is_loopback:
+        raise SiteError(where)
     if archive_url := egress["docker_archive_url"]:
         where = f"{source}: egress.docker_archive_url"
         _oauth_url(archive_url, where)

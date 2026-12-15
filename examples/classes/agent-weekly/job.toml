@@ -32,8 +32,7 @@ pub_readers = ["operator"]
 betas = ["@claude-code"]
 
 [routes.telegram]
-chat_id = "-1001234567890"
-topic = 103
+target = "agent-weekly"                 # configure [telegram.targets] in site.toml
 verbs = ["sendMessage"]
 max_bytes = 4000
 content = "text"

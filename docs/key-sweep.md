@@ -106,8 +106,19 @@ reviewed every week.
 
 ## Install
 
-The class is a normal class (`examples/classes/key-sweep/job.toml`): install it first, like any other (its TEST
-sends one line; until the scan's self test has run it says so). Then the scan's units, rendered from the site config:
+Before installing `examples/classes/key-sweep/job.toml`, configure its `key-sweep` destination in `./site.toml`:
+
+```toml
+[telegram.targets]
+key-sweep = { chat_id = "-1001234567890", topic = 106 }
+```
+
+Use your own numeric chat ID and omit `topic` if you don't use a thread. If `[telegram.targets]` already exists,
+add the `key-sweep` entry to that table. Use the same site settings for the core and class installs, and seal
+the gateway's `telegram-bot-token` credential before installing the class. See [Telegram destinations](site-settings.md#telegram).
+
+Install the class first (its TEST sends one line; until the scan's self test has run it says so). Then install
+the scan's units, rendered from the site config:
 
 ```sh
 sudo tools/item17 install-class examples/classes/key-sweep/job.toml --site ./site.toml --run

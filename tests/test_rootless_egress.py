@@ -57,7 +57,7 @@ def cgroup(level, path):
     return match({"socket": {"key": "cgroupv2", "level": level}}, path)
 
 
-def listing(*, docker=True, ranges=True, dns=False, proxy="127.0.0.1"):
+def listing(*, docker=True, ranges=True, dns=False, proxy="127.0.0.1", dns_address="127.0.0.53"):
     """An nft JSON fixture with manager rules listed before output; rule order within each chain is unchanged."""
     tab = {"family": "inet", "table": "host1_operator_egress"}
 
@@ -91,7 +91,7 @@ def listing(*, docker=True, ranges=True, dns=False, proxy="127.0.0.1"):
                       rule("operator_docker", lo, payload("ip", "daddr", proxy),
                            payload("tcp", "dport", 8765), {"accept": None})])
         if dns:
-            items.append(rule("operator_docker", lo, payload("ip", "daddr", "127.0.0.53"),
+            items.append(rule("operator_docker", lo, payload("ip", "daddr", dns_address),
                               meta("l4proto", {"set": [17, "tcp"]}), payload("th", "dport", 53), {"accept": None}))
         items.extend([rule("operator_docker", {"goto": {"target": "refuse_docker"}}),
                       chain("refuse_docker"), *refuse("refuse_docker", "docker: ")])
@@ -197,9 +197,9 @@ class RootlessEgress(unittest.TestCase):
         self.events.parent.mkdir(parents=True, exist_ok=True)
         self.events.write_text(value)
 
-    def egress(self, *, docker=True, dns=False, proxy="127.0.0.1"):
+    def egress(self, *, docker=True, dns=False, proxy="127.0.0.1", dns_address="127.0.0.53"):
         document = {"schema": 1, "site": {"name": "host1", "prefix": "host1"}, "operator": {"user": "operator"},
-                    "egress": {"docker": docker, "proxy": f"{proxy}:8765", "allow_dns": dns}}
+                    "egress": {"docker": docker, "proxy": f"{proxy}:8765", "allow_dns": dns, "dns_address": dns_address}}
         return eg.Egress(s=config.parse(document), uid=UID, root=self.root)
 
     def load(self, host, *, e=None, **kwargs):
@@ -247,6 +247,14 @@ class RootlessEgress(unittest.TestCase):
         self.assertNotIn(dns, text)
         self.assertIn(dns, self.egress(dns=True).render())
         self.assertNotIn("host1docker.slice", self.egress().base().render())
+
+    def test_nft_readback_requires_the_configured_dns_address(self):
+        address = "127.0.0.54"
+        e = self.egress(dns=True, dns_address=address)
+        self.assertIn(f'oif "lo" ip daddr {address} meta l4proto {{ tcp, udp }} th dport 53 accept', e.render())
+        self.assertEqual(eg.table_diffs(e, json.dumps(listing(dns=True, dns_address=address))), [])
+        self.assertTrue(eg.table_diffs(e, json.dumps(listing(dns=True))))
+        self.assertNotIn(address, self.egress(dns_address=address).render())
 
     def test_proxy_alias_translation_is_confined_to_the_same_slice_address_and_port(self):
         proxy = "127.0.0.2"
