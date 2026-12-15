@@ -14,7 +14,7 @@ import tomllib
 from dataclasses import dataclass, field
 from typing import Any
 
-from common import config
+from common import config, paths
 
 
 
@@ -86,6 +86,8 @@ HOST_RE = re.compile(r"^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z
 WORD_RE = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,40}$")
 ONCAL_RE = re.compile(r"^[A-Za-z0-9*:,./ ~-]{1,80}$")
 ABS_PATH_RE = re.compile(r"^/[A-Za-z0-9._/@+-]*$")
+CODE_ROOT_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*(?:/[A-Za-z0-9_][A-Za-z0-9._-]*)*")
+CODE_ROOTS_MAX = 16
 SPAN_RE = re.compile(r"^[0-9]{1,6}(ms|s|min|h|d)$")   # systemd time span, one unit (AccuracySec=)
 READER_RE = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
 # a unit the class may read the journal of through i17-jread (jread/jread.py UNIT_RE, no glob)
@@ -326,6 +328,8 @@ class Manifest:
     agent: dict | None = None   # [agent]: headless model runner for a one-shot job
     source: str = ""
     raw: dict = field(default_factory=dict, repr=False)
+    code_roots: list[str] = field(default_factory=list)   # release-relative files and directories
+    private_code: str = ""   # the class's configured private part, if a code root uses it
 
     # ---- derived names
     @property
@@ -623,7 +627,7 @@ TOP_KEYS = {"schema", "class", "uid", "description", "command", "helpers", "enab
             "sandbox", "io", "routes", "adapters", "quota", "credentials", "environment", "stop_post", "service",
             "after_run", "agent"}
 SANDBOX_KEYS = {"private_network", "ip_address_allow", "bind_read_only", "bind_read_write", "runtime_max_sec",
-                "read_everything", "idle_priority", "forward", "hardening_opt_out"}
+                "read_everything", "idle_priority", "forward", "hardening_opt_out", "code_roots"}
 # The default hardening a manifest may drop, each only with a reason ([sandbox.hardening_opt_out]); the generator's
 # base list (generate.HARDENING) can never be dropped. Kept equal to generate.EXTRA_HARDENING (a test).
 HARDENING_OPT_OUTS = ("PrivateIPC", "MemoryDenyWriteExecute", "SystemCallFilterPrivileged", "SystemCallFilterResources",
@@ -816,6 +820,91 @@ def _agent(d, w: str, *, command, binds_ro, rms, routes, publishes) -> dict:
     return {"engine": engine, "brief": brief, "time_limit_sec": limit, "model": model, "notify": notify}
 
 
+def _within(path: str, root: str) -> bool:
+    return path == root or path.startswith(root + "/")
+
+
+def _release_path(value: str, where: str, roots: list[str], store: str, run: str, private_store: str) -> str | None:
+    if not value.startswith("/"):
+        return None
+    # Check both spellings so //, /./ and .. cannot bypass the release path rules.
+    normal = os.path.normpath("/" + value.lstrip("/"))
+    if not any(_within(p, base) for p in (value, normal) for base in (store, private_store)):
+        return normal
+    if normal != value:
+        raise ManifestError(f"{where}: release path {value!r} is not normalized")
+    if not _within(value, run):
+        raise ManifestError(f"{where}: use the stable release path {run}, not a store path")
+    rel = value[len(run) + 1:]
+    if not CODE_ROOT_RE.fullmatch(rel) or not any(_within(rel, root) for root in roots):
+        raise ManifestError(f"{where}: {value!r} is not a path inside sandbox.code_roots")
+    return normal
+
+
+def _check_release_paths(m: Manifest, w: str, custom_unit: bool) -> None:
+    s = config.site()
+    layout = paths.table(s)
+    store, run, private_store = (layout[key] for key in ("JOBS_STORE", "JOBS_RUN", "JOBS_PRIVATE_STORE"))
+    enabled = s.v("jobs_store", "enabled")
+    if m.code_roots:
+        if not enabled:
+            raise ManifestError(f"{w}.sandbox.code_roots: requires [jobs_store] enabled = true")
+        if m.read_everything or custom_unit:
+            raise ManifestError(f"{w}.sandbox.code_roots: requires a standard job sandbox without read_everything")
+        if "test" not in m.helpers:
+            raise ManifestError(f"{w}.sandbox.code_roots: requires an explicit helpers.test command")
+        private_parts = s.v("jobs_store", "private_parts")
+        for root in m.code_roots:
+            part = root.partition("/")[0]
+            if part in private_parts:
+                if part != m.job_class:
+                    raise ManifestError(f"{w}.sandbox.code_roots: private part {part!r} belongs to another class")
+                m.private_code = part
+
+    home = s.operator_home.rstrip("/")
+    legacy = ()
+    if m.code_roots:
+        legacy = (home + "/jobs", *(p.rstrip("/") for p in s.v("operator", "job_code_dirs") if p.rstrip("/") != home))
+    for bind in (*m.bind_read_only, *m.bind_read_write):
+        path = bind.rstrip("/")
+        if any(_within(path, base) or (enabled and _within(base, path)) for base in (store, private_store)):
+            raise ManifestError(f"{w}.sandbox: {bind}: the release store is bound by the generator, never by a manifest")
+        if any(_within(path, base) or _within(base, path) for base in legacy):
+            raise ManifestError(f"{w}.sandbox: {bind}: a job with code_roots cannot bind legacy job code")
+
+    commands = [("command", m.command), *((f"helpers.{name}", argv) for name, argv in m.helpers.items())]
+    if m.stop_post:
+        commands.append(("stop_post", m.stop_post))
+    for field, argv in commands:
+        where = f"{w}.{field}"
+        for value in argv:
+            normal = _release_path(value, where, m.code_roots, store, run, private_store)
+            if normal is not None and any(_within(normal, base) for base in legacy):
+                raise ManifestError(f"{where}: {value}: a job with code_roots cannot use legacy job code")
+        if m.code_roots and any(a.startswith("/") and _within(os.path.normpath("/" + a.lstrip("/")), home)
+                                for a in entry_point(argv)):
+            raise ManifestError(f"{where}: a job with code_roots cannot run code from the operator's home")
+    if m.agent:
+        where = f"{w}.agent.brief"
+        brief = m.agent["brief"]
+        _release_path(brief, where, m.code_roots, store, run, private_store)
+        if any(_within(brief, base) for base in legacy):
+            raise ManifestError(f"{where}: a job with code_roots cannot use legacy job code")
+    current = layout["JOBS_CURRENT"] + "/"
+    for key, value in m.environment.items():
+        where = f"{w}.environment.{key}"
+        if value.startswith(current):
+            rel = value[len(current):]
+            if not enabled or custom_unit:
+                raise ManifestError(f"{where}: release data requires an enabled jobs store and a standard job sandbox")
+            if "test" not in m.helpers:
+                raise ManifestError(f"{where}: release data requires an explicit helpers.test command")
+            if not CODE_ROOT_RE.fullmatch(rel) or rel.partition("/")[0] in s.v("jobs_store", "private_parts"):
+                raise ManifestError(f"{where}: expected a normalized public release data path")
+        else:
+            _release_path(value, where, m.code_roots, store, run, private_store)
+
+
 # helper names that would collide with a unit the framework makes itself: <prefix>-job-<class>-shell.service is the
 # transient unit `jobctl shell` creates (the mint accepts it). "test" stays a helper name: it is the TEST unit.
 RESERVED_HELPERS = frozenset({"shell"})
@@ -903,6 +992,9 @@ def parse(data: dict, source: str = "") -> Manifest:
 
     sb = data.get("sandbox", {})
     _check_keys(sb, SANDBOX_KEYS.union(*[set(getattr(e, "sandbox_keys", ())) for e in exts]), f"{w}.sandbox")
+    code_roots = _strlist(sb, "code_roots", f"{w}.sandbox", CODE_ROOT_RE)
+    if len(code_roots) > CODE_ROOTS_MAX:
+        raise ManifestError(f"{w}.sandbox.code_roots: at most {CODE_ROOTS_MAX} paths")
     opt_in = sb.get("hardening_opt_out", {})
     if not isinstance(opt_in, dict):
         raise ManifestError(f"{w}.sandbox.hardening_opt_out: a table of name = \"reason\"")
@@ -1136,9 +1228,11 @@ def parse(data: dict, source: str = "") -> Manifest:
         environment=dict(env), stop_post=list(stop_post), service=service, forward=forward, source=source, raw=data,
         ext=ext, path_changed=path_changed, test_without=list(test_without),
         queue_trigger=queue_trigger, after_run=after_run, hardening_opt_out=hardening_opt_out,
-        agent=agent,
+        agent=agent, code_roots=code_roots,
     )
-    if not own_unit(m):
+    custom_unit = own_unit(m)
+    _check_release_paths(m, w, custom_unit)
+    if not custom_unit:
         _check_entry_points(m, w)
     return m
 

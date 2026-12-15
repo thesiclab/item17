@@ -86,6 +86,7 @@ are clean-up and undo gaps, mostly on the existing-setup (migrate) path.
   reader with `tools/item17-native`, then optionally enroll a Telegram notifier for one chat and topic.
 - **Scheduled agent jobs**: [docs/agent-jobs.md](docs/agent-jobs.md). Give Claude or Codex a brief and a timer;
   the job publishes a report and can notify a Telegram topic.
+- **Job code store**: [docs/jobs-store.md](docs/jobs-store.md). Verify, approve, test and roll back releases of job code.
 
 Every root subcommand writes a script, prints its plan, asks `Go ahead? [y/N]`, writes its undo first and verifies
 after. `--simulate --root DIR` runs the same script against a temp root.

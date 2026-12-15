@@ -82,5 +82,14 @@
   "tier": "touch", "set_by": "answers", "count_14d": null},
  {"id": "k8s-apply-edit", "area": "remote", "action": "Apply a checked Kubernetes manifest",
   "what": "Applies the reviewed blob from the configured branch and mirror.",
-  "tier": "touch", "set_by": "answers", "count_14d": null}
+  "tier": "touch", "set_by": "answers", "count_14d": null},
+ {"id": "jobs-install", "area": "jobs", "action": "Install job code",
+  "what": "Tests and activates a verified release of the site's job code.",
+  "tier": "window", "set_by": "answers", "count_14d": null},
+ {"id": "jobs-install-watch", "area": "jobs", "action": "Change watched job code",
+  "what": "Tests and switches job code affecting watched classes or shared code.",
+  "tier": "touch", "set_by": "answers", "count_14d": null},
+ {"id": "jobs-rollback", "area": "jobs", "action": "Roll back job code",
+  "what": "Tests and restores the release replaced by the most recent install.",
+  "tier": "window", "set_by": "answers", "count_14d": null}
 ]

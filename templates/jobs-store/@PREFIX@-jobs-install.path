@@ -1,0 +1,13 @@
+[Unit]
+Description=Watch the job-code install queue
+
+[Path]
+PathExistsGlob=/srv/queue/@PREFIX@-jobs-install/*.objs
+PathExistsGlob=/srv/queue/@PREFIX@-jobs-install/*.request
+PathExistsGlob=/srv/queue/@PREFIX@-jobs-install/*.retry
+Unit=@PREFIX@-jobs-install.service
+TriggerLimitIntervalSec=60
+TriggerLimitBurst=10
+
+[Install]
+WantedBy=paths.target

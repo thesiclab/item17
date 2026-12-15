@@ -161,6 +161,14 @@ SCHEMA: dict[str, dict[str, tuple[str, Any]]] = {
         "path": ("path", ""),
         "entry_points": ("table", {}),
     },
+    "jobs_store": {                             # reviewed releases for job classes (docs/jobs-store.md)
+        "enabled": ("bool", False),
+        "repository": ("str", ""),
+        "release_tag_re": ("str", "r-[0-9a-f]{7}"),
+        "watch_classes": ("wordlist", []),
+        "private_parts": ("wordlist", []),
+        "review": ("bool", False),
+    },
     "slack_socket": {                           # the Slack Socket Mode door (docs/slack-socket.md); on with [ports] slack_socket
         "class": ("str", ""),                   # the one job class whose queue gets the events; empty = off
         "events": ("wordlist", ["app_mention"]),   # Events API event types written to the queue; the rest are acked and dropped
@@ -356,6 +364,18 @@ def parse(doc: dict, source: str = "site.toml") -> "Site":
     if bool(ss["class"]) != ("slack_socket" in out["ports"]):
         raise SiteError(f"{source}: the Slack Socket Mode door needs both [slack_socket] class and [ports] slack_socket")
     _vault_and_sas(out["vault"], out["sas"], source)
+    jobs = out["jobs_store"]
+    if jobs["repository"] and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}",
+                                               jobs["repository"]):
+        raise SiteError(f"{source}: jobs_store.repository must be owner/name or empty")
+    for key in ("watch_classes", "private_parts"):
+        names = jobs[key]
+        if len(set(names)) != len(names) or not all(NAME_RE.fullmatch(name) for name in names):
+            raise SiteError(f"{source}: jobs_store.{key} must contain distinct class names")
+    try:
+        re.compile(jobs["release_tag_re"])
+    except re.error as e:
+        raise SiteError(f"{source}: jobs_store.release_tag_re is not a regular expression") from e
     mcp = doc.get("mcp", {})
     if not isinstance(mcp, dict) or set(mcp) - {"servers"}:
         raise SiteError(f"{source}: [mcp] holds only [mcp.servers.<name>]")

@@ -1,0 +1,19 @@
+# Render for the site, choose an unused job UID, then apply with item17 install-class.
+# The root release timer starts this job and consumes its handoff. Do not add a job timer.
+schema = 1
+class = "jobs-release"
+uid = 20090
+description = "Fetch and verify the latest published job-code release for offline review"
+command = ["@PY@", "-IB", "@FW_LIB@/jobs/release_timer.py"]
+
+[sandbox]
+runtime_max_sec = 240
+
+[routes.fetch]
+# Public GitHub metadata, release download, and its HTTPS asset redirects.
+hosts = ["api.github.com", "github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"]
+max_bytes = 67108864
+
+[quota]
+requests_per_minute = 20
+max_connections = 1
