@@ -273,15 +273,23 @@ class NativeTests(unittest.TestCase):
             self.assertEqual(self.run_bundle(self.install_bundle(root), root).returncode, 0)
             site_file = root / 'etc/trailcam/site.toml'
             with self.assertRaisesRegex(ValueError, 'rp_id'):
-                native.build_approve_page(self.site, REPO, root, '100.64.0.1', [])
-            before = site_file.read_text().replace('rp_id = ""', 'rp_id = "approve.example.org"\ncert_tool = ""')
+                native.build_approve_page(self.site, REPO, root)
+            base = site_file.read_text().replace('rp_id = ""', 'rp_id = "approve.example.com"\ncert_tool = ""')
+            site_file.write_text(base)
+            with self.assertRaisesRegex(ValueError, 'listen'):
+                native.build_approve_page(self.site, REPO, root)
+            for listen, devices, error in (
+                    ('not-an-ip', '{}', 'listen'), ('192.0.2.1', '{}', 'listen'),
+                    ('100.64.0.1', '{ phone = "100.64.0.1" }', 'operator_devices'),
+                    ('100.64.0.1', '{ Phone = "100.64.0.7" }', 'operator_devices'),
+                    ('100.64.0.1', '{ phone = "192.0.2.7" }', 'operator_devices'),
+                    ('100.64.0.1', '{ phone = "100.64.0.7", laptop = "100.64.0.7" }', 'operator_devices')):
+                with self.subTest(listen=listen, devices=devices), self.assertRaisesRegex(ValueError, error):
+                    site_file.write_text(base + f'listen = "{listen}"\noperator_devices = {devices}\n')
+                    native.build_approve_page(self.site, REPO, root)
+            before = base + 'listen = "100.64.0.1"\n[approve.operator_devices]\nphone = "100.64.0.7"\nlaptop = "192.168.1.5"\n'
             site_file.write_text(before)
-            for listen, devices in (('8.8.8.8', []), ('100.64.0.1', ['phone=100.64.0.1']),
-                                    ('100.64.0.1', ['Phone=100.64.0.7']), ('100.64.0.1', ['phone=1.1.1.1'])):
-                with self.subTest(listen=listen, devices=devices), self.assertRaises(ValueError):
-                    native.build_approve_page(self.site, REPO, root, listen, devices)
-            bundle = native.build_approve_page(self.site, REPO, root, '100.64.0.1',
-                                               ['phone=100.64.0.7', 'laptop=192.168.1.5'])
+            bundle = native.build_approve_page(self.site, REPO, root)
             result = self.run_bundle(bundle, root, suffix='02')
             self.assertNotEqual(result.returncode, 0, result.stdout)
             self.assertIn('FAIL certificate installed by hand', result.stdout)
@@ -302,7 +310,7 @@ class NativeTests(unittest.TestCase):
             self.assertIn('SIM (not run): systemctl enable --now trailcam-approve-web.socket', result.stdout)
             self.assertNotIn('approve-cert', result.stdout)
             with self.assertRaisesRegex(ValueError, 'already set up'):
-                native.build_approve_page(self.site, REPO, root, '100.64.0.1', [])
+                native.build_approve_page(self.site, REPO, root)
             undo = root / native.native_state(self.site).lstrip('/') / 'undo-native-approve-page-20261211T000003.sh'
             result = subprocess.run(['bash', str(undo), '--yes'], text=True, capture_output=True, timeout=10,
                                     env=dict(native.ENV, SIMULATE='1', ROOT=str(root)))
@@ -312,8 +320,8 @@ class NativeTests(unittest.TestCase):
             self.assertFalse(socket_unit.exists())
             self.assertEqual((tls / 'key.pem').read_text(), 'key.pem')
             # with a certificate tool the setup gets the pair itself and renews it weekly
-            site_file.write_text(before.replace('cert_tool = ""', 'cert_tool = "/bin/true"'))
-            result = self.run_bundle(native.build_approve_page(self.site, REPO, root, '10.1.2.3', []), root, suffix='04')
+            site_file.write_text(base.replace('cert_tool = ""', 'cert_tool = "/bin/true"') + 'listen = "10.1.2.3"\n')
+            result = self.run_bundle(native.build_approve_page(self.site, REPO, root), root, suffix='04')
             self.assertEqual(result.returncode, 0, result.stdout)
             self.assertIn('tools/approve-cert', result.stdout)
             self.assertIn('systemctl enable --now trailcam-approve-cert.timer', result.stdout)

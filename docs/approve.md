@@ -19,11 +19,8 @@ system's own actions) stay Touch for good. Cancelling a waiting request needs no
 `common/tiers.py` is the file format and its pure edits; `common/tiers_decide.py` decides one call (the strictest
 row it matches wins; a row that is not in the list counts as Touch) and whether a grant covers exactly one call.
 
-The laptop policy is `templates/approve/tiers-catalog.json` with `tiers-answers.json`: the door rows (GitHub reads
-Free; issue, comment, pull request and push Touch; merge Touch and fixed), the generic routes (reads Free, writes
-Touch; a preset may mark an AI completion call as a read), lending a key (Touch), Sas Mode on (Touch, fixed), and
-the session hook's rows. `tools/tiers-seed --catalog ... --answers ... --out tiers.json` builds the list once; it never
-overwrites one.
+The shipped catalog and answers files seed the framework's rows. Set `[tiers] answers` to add or change the seed
+for your site. See [site approval settings](site-approval-settings.md). The seed tool never overwrites a live list.
 
 See [Sas Mode on the laptop](sas-mode.md) for the separate one-hour root approval.
 

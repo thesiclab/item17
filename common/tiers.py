@@ -243,7 +243,7 @@ def remove_rows(doc: dict, ids: list) -> dict:
 # ------------------------------------------------------------------ the seed (the catalog and the answers file)
 
 
-CATALOG_KEYS = frozenset(("id", "area", "action", "what", "tier", "set_by", "count_14d"))
+CATALOG_KEYS = frozenset(("id", "area", "action", "what", "tier", "set_by"))
 
 
 def _catalog_row(c: dict, fixed: bool, set_by: str | None = None) -> dict:
@@ -254,45 +254,57 @@ def _catalog_row(c: dict, fixed: bool, set_by: str | None = None) -> dict:
         raise TierError("bad_shape", f"catalog row {c.get('id')}: a fixed row must be Touch in the catalog")
     return {"id": c["id"], "area": str(c["area"])[:TEXT_MAX], "action": str(c["action"])[:TEXT_MAX],
             "what": str(c["what"])[:TEXT_MAX], "tier": tier, "fixed": fixed, "set_by": set_by or c["set_by"],
-            "count_14d": c["count_14d"], "history": []}
+            "count_14d": c.get("count_14d"), "history": []}
 
 
 ANSWERS_KEYS = frozenset(("v", "note", "fixed", "add", "split", "set"))
+SITE_ANSWER_KEYS = ANSWERS_KEYS - {"v", "note"}
+
+
+def with_site_answers(answers: dict, overrides: dict) -> dict:
+    """Add site choices without removing the framework's fixed Touch rows."""
+    if set(overrides) - SITE_ANSWER_KEYS:
+        raise TierError("bad_shape", "tiers.answers accepts only fixed, add, split and set")
+    if any(not isinstance(v, list) for v in overrides.values()):
+        raise TierError("bad_shape", "tiers.answers entries must be lists")
+    return {**answers, **{k: answers[k] + v for k, v in overrides.items()}}
 
 
 def seed(catalog: list, answers: dict) -> dict:
-    """tiers.json from the catalog (a list of rows) and an answers file. The answers file is the one place a site's
-    choices live, so each is easy to flip before the seed is installed:
+    """Build tiers.json from framework rows and answers, including any site choices:
       fixed: [ids]                       rows that stay Touch for good (the approval system's own actions)
-      add:   [catalog-shaped rows]       new rows
-      split: [{"from": id, "into": [rows]}]   one row becomes several
+      add:   [rows with id, area, action, what and tier]   new rows
+      split: [{"from": id, "into": [rows]}]   one non-fixed row becomes several
       set:   [{"id", "tier"}]            a tier set by an answer (set_by "answers")
     Every id named must exist (or, for add, must not); the result is checked like the installed file."""
     if not isinstance(catalog, list) or not isinstance(answers, dict) or set(answers) != ANSWERS_KEYS or \
-            answers["v"] != 1:
+            answers["v"] != 1 or not all(isinstance(answers[k], list) for k in SITE_ANSWER_KEYS) or \
+            not all(isinstance(i, str) for i in answers["fixed"]):
         raise TierError("bad_shape", "catalog or answers")
+    fixed = set(answers["fixed"])
     by_id: dict[str, dict] = {}
     for c in catalog:
         if not isinstance(c, dict) or not isinstance(c.get("id"), str) or c["id"] in by_id:
             raise TierError("bad_shape", "catalog ids")
         by_id[c["id"]] = dict(c)
     for sp in answers["split"]:
-        if not isinstance(sp, dict) or set(sp) != {"from", "into"} or sp["from"] not in by_id:
-            raise TierError("bad_shape", f"split of an unknown row: {sp!r}"[:200])
+        if not isinstance(sp, dict) or set(sp) != {"from", "into"} or not isinstance(sp["from"], str) or \
+                sp["from"] not in by_id or sp["from"] in fixed or not isinstance(sp["into"], list):
+            raise TierError("bad_shape", "split must name a non-fixed catalog row and a list of replacement rows")
         del by_id[sp["from"]]
         for n in sp["into"]:
-            if n.get("id") in by_id:
-                raise TierError("bad_shape", f"split names an existing row {n.get('id')}")
+            if not isinstance(n, dict) or not isinstance(n.get("id"), str) or n["id"] in by_id:
+                raise TierError("bad_shape", "split must supply rows with new ids")
             by_id[n["id"]] = dict(n, set_by="answers")
     for n in answers["add"]:
-        if n.get("id") in by_id:
-            raise TierError("bad_shape", f"add names an existing row {n.get('id')}")
+        if not isinstance(n, dict) or not isinstance(n.get("id"), str) or n["id"] in by_id:
+            raise TierError("bad_shape", "add must supply rows with new ids")
         by_id[n["id"]] = dict(n, set_by="answers")
     for st in answers["set"]:
-        if not isinstance(st, dict) or set(st) != {"id", "tier"} or st["id"] not in by_id or st["tier"] not in TIERS:
-            raise TierError("bad_shape", f"set of an unknown row: {st!r}"[:200])
+        if not isinstance(st, dict) or set(st) != {"id", "tier"} or not isinstance(st["id"], str) or \
+                st["id"] not in by_id or st["tier"] not in TIERS:
+            raise TierError("bad_shape", "set must name an existing row and a tier")
         by_id[st["id"]].update(tier=st["tier"], set_by="answers")
-    fixed = set(answers["fixed"])
     unknown = fixed - set(by_id)
     if unknown:
         raise TierError("bad_shape", f"fixed rows not in the list: {sorted(unknown)}")

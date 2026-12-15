@@ -165,6 +165,9 @@ SCHEMA: dict[str, dict[str, tuple[str, Any]]] = {
         "path": ("path", ""),
         "entry_points": ("table", {}),
     },
+    "tiers": {
+        "answers": ("table", {}),              # optional changes to the initial approval tier list
+    },
     "jobs_store": {                             # reviewed releases for job classes (docs/jobs-store.md)
         "enabled": ("bool", False),
         "repository": ("str", ""),

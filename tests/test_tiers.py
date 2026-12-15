@@ -1,5 +1,4 @@
-"""The tier list file and its pure edits (common/tiers.py), and the laptop policy it is seeded from
-(templates/approve/)."""
+"""The tier list, framework seed and site answers (common/tiers.py)."""
 
 import json
 import os
@@ -9,12 +8,14 @@ import tempfile
 import unittest
 
 from common import approve_canon as canon
-from common import tiers
+from common import config, tiers
 from tests.helpers import ROOT
 
 CATALOG = os.path.join(ROOT, "templates", "approve", "tiers-catalog.json")
 ANSWERS = os.path.join(ROOT, "templates", "approve", "tiers-answers.json")
 SEED = os.path.join(ROOT, "tools", "tiers-seed")
+SITE = os.path.join(ROOT, "tests", "fixtures", "tiers-site.toml")
+MINIMAL_SITE = 'schema = 1\n[site]\nname = "host1"\n'
 
 
 def seeded():
@@ -22,19 +23,16 @@ def seeded():
         cat = json.load(f)
     with open(ANSWERS) as f:
         ans = json.load(f)
+    ans = tiers.with_site_answers(ans, config.load(SITE).v("tiers", "answers"))
     return tiers.seed(cat, ans), cat, ans
 
 
-class TestLaptopPolicy(unittest.TestCase):
+class TestTierSeed(unittest.TestCase):
     def test_door_rows_and_fixed_rows(self):
         doc, cat, _ans = seeded()
-        self.assertEqual(len(doc["rows"]), len(cat))
         for rid, tier in (("github-read", "free"), ("route-read", "free"), ("github-issue", "touch"),
-                          ("github-comment", "touch"), ("github-pr", "touch"), ("github-push", "touch"),
-                          ("route-write", "touch"), ("key-lend", "touch"), ("remote-systemctl", "touch"),
-                          ("remote-docker", "touch"), ("remote-compose", "touch"), ("remote-reboot", "touch"),
-                          ("k8s-delete-pod", "touch"), ("k8s-scale", "touch"), ("k8s-apply-edit", "touch"),
-                          ("jobs-install", "window"), ("jobs-rollback", "window")):
+                          ("github-push", "touch"), ("route-write", "touch"), ("key-lend", "touch"),
+                          ("remote-systemctl", "touch"), ("jobs-install", "window"), ("jobs-rollback", "window")):
             r = tiers.row(doc, rid)
             self.assertEqual((r["tier"], r["fixed"], r["set_by"]), (tier, False, "answers"), rid)
         for rid, tier in (("root-script-run", "touch"), ("root-script-undo", "window"), ("root-script-keep", "free")):
@@ -48,8 +46,12 @@ class TestLaptopPolicy(unittest.TestCase):
         _d, cat, ans = seeded()
         for bad in (dict(ans, fixed=["no-such-row"]), dict(ans, set=[{"id": "nope", "tier": "free"}]),
                     dict(ans, split=[{"from": "nope", "into": []}]), dict(ans, v=2),
-                    dict(ans, add=[dict(cat[0], id="github-read")]),
-                    dict(ans, fixed=ans["fixed"] + ["github-read"])):     # a fixed row must be Touch
+                    dict(ans, add=[dict(cat[0], id=cat[0]["id"])]), dict(ans, add=[2]),
+                    dict(ans, fixed=ans["fixed"] + ["github-read"]), dict(ans, fixed=[{}]),
+                    dict(ans, split=[{"from": "route-write", "into": [2]}]),
+                    dict(ans, split=[{"from": "sas-on", "into": []}]),
+                    dict(ans, split=[{"from": "route-write", "into": False}]),
+                    dict(ans, set=[{"id": "sas-on", "tier": "free"}])):
             with self.assertRaises(tiers.TierError):
                 tiers.seed(cat, bad)
 
@@ -59,7 +61,7 @@ class TestLaptopPolicy(unittest.TestCase):
         r = tiers.row(doc, "route-write")
         self.assertEqual((r["tier"], r["set_by"]), ("window", "answers"))
         split = tiers.seed(cat, dict(ans, split=[{"from": "route-write", "into": [
-            dict(cat[7], id="route-write-example", tier="window")]}]))
+            dict(next(c for c in cat if c["id"] == "route-write"), id="route-write-example", tier="window")]}]))
         self.assertIsNone(tiers.row(split, "route-write"))
         self.assertEqual(tiers.row(split, "route-write-example")["tier"], "window")
 
@@ -74,15 +76,38 @@ class TestLaptopPolicy(unittest.TestCase):
         expected, _, _ = seeded()
         with tempfile.TemporaryDirectory() as d:
             out = os.path.join(d, "tiers.json")
-            subprocess.run([sys.executable, SEED, "--catalog", CATALOG, "--answers", ANSWERS, "--out", out],
+            subprocess.run([sys.executable, SEED, "--catalog", CATALOG, "--answers", ANSWERS, "--site", SITE,
+                            "--out", out],
                            capture_output=True, text=True, check=True)
-            self.assertEqual(tiers.row(tiers.read(out, os.geteuid()), "github-pr-merge")["tier"], "touch")
+            self.assertEqual(tiers.read(out, os.geteuid()), expected)
             self.assertEqual(os.stat(out).st_mode & 0o777, 0o644)
-            p = subprocess.run([sys.executable, SEED, "--catalog", CATALOG, "--answers", ANSWERS, "--out", out],
+            p = subprocess.run([sys.executable, SEED, "--catalog", CATALOG, "--answers", ANSWERS, "--site", SITE,
+                                "--out", out],
                                capture_output=True, text=True)
             self.assertNotEqual(p.returncode, 0)                     # never overwrites
             p = subprocess.run([sys.executable, SEED, "--check", out], capture_output=True, text=True, check=True)
             self.assertTrue(p.stdout.startswith(f"ok {len(expected['rows'])} rows"))
+
+    def test_site_defaults_and_refused_overrides(self):
+        s = config.loads(MINIMAL_SITE)
+        self.assertEqual(s.v("tiers", "answers"), {})
+        self.assertEqual((s.v("approve", "listen"), s.v("approve", "operator_devices")), ("", {}))
+        with tempfile.TemporaryDirectory() as d:
+            site, out = (os.path.join(d, f) for f in ("site.toml", "tiers.json"))
+            cmd = [sys.executable, SEED, "--catalog", CATALOG, "--answers", ANSWERS, "--site", site, "--out", out]
+            for value in ("[]", '{ version = [] }', '{ add = false }', '{ set = [{ id = "sas-on", tier = "window" }] }'):
+                with self.subTest(value=value):
+                    with open(site, "w") as f:
+                        f.write(MINIMAL_SITE + f"\n[tiers]\nanswers = {value}\n")
+                    p = subprocess.run(cmd, capture_output=True, text=True)
+                    self.assertEqual(p.returncode, 1, p.stderr)
+                    self.assertFalse(os.path.exists(out))
+            with open(site, "w") as f:
+                f.write(MINIMAL_SITE)
+            subprocess.run(cmd, capture_output=True, text=True, check=True)
+            doc = tiers.read(out, os.geteuid())
+            self.assertIsNone(tiers.row(doc, "github-read"))
+            self.assertTrue(tiers.row(doc, "sas-on")["fixed"])
 
     def test_seed_never_writes_a_list_the_readers_refuse(self):
         # every row valid on its own, the whole file over FILE_MAX: tiers-seed refuses and writes nothing
