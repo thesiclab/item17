@@ -108,6 +108,16 @@ def values(s: config.Site) -> dict[str, str | None]:
         "HEAL_RESTART": ("[" + ", ".join(f'"{u}"' for u in heal_restart(s)) + "]") if s.v("heal", "enabled") else None,
         "HEAL_CASE_QUEUE": os.path.basename(paths.table(s)["HEAL_CASE_QUEUE"]) if s.v("heal", "enabled") else None,
     }
+    from common import paths
+    from install import operator_docker
+
+    docker = s.v("egress", "docker")
+    n = paths.table(s) if docker else {}
+    v.update({key: n.get(key) for key in ("DOCKER_SLICE", "DOCKER_LIB", "DOCKER_ETC")})
+    v["DOCKER_EGRESS_LOADER"] = n.get("EGRESS_LOADER")
+    v["DOCKER_IP_ALLOW"] = " ".join(operator_docker.ip_allow(s)) if docker else None
+    v["DOCKER_ENVIRONMENT"] = (" ".join(f"{k}={value}" for k, value in operator_docker.environment(s).items())
+                               if docker else None)
     for k, p in ports.items():
         v[f"PORT_{k.upper()}"] = str(p)
     return v

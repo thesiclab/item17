@@ -11,6 +11,8 @@ change only with a migration note.
 - The optional [job code store](docs/jobs-store.md) installs verified releases after approval and candidate TESTs, with one rollback.
 - [Approve to run](docs/approve-to-run.md): one touch runs a reviewed root-script bundle in a restricted unit. The executor checks what changed and can plan the saved undo.
 - The [script-review class](docs/script-review.md) snapshots and lints submissions, then publishes a Claude attestation for the exact bundle.
+- Optional [rootless Docker](docs/docker.md) for the operator, with a pinned installer and a dedicated egress lock.
+- New `[egress]` settings for the local proxy and the optional DNS exception.
 - The YubiKey connector ([docs/approve.md](docs/approve.md#the-yubikey-connector),
   [#164](https://github.com/thesiclab/item17/issues/164)): the desk key can stay plugged into the operator's own
   computer; a tap-only connector there (`connector/trailcam_connector.py`) signs through the approval page, and the

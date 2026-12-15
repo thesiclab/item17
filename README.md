@@ -140,6 +140,7 @@ or connect to an authorization service. An indicator is not proof that a particu
 | `common/upgrade_verbs.py`, `docs/upgrade.md` | the upgrade gate's verb table: the fixed strings an upgrade adapter sends to a host's forced-command gate, their deny lists and the gate's answer (the adapter and the host gate come next) |
 | `adapt/slack_socket.py`, `docs/slack-socket.md` | an optional Slack Socket Mode door: holds a Slack app's socket for one class and writes the events it lists to that class's queue, so the class needs no internet egress |
 | `heal/`, `docs/heal.md` | an optional healer: every 5 minutes it repairs a fixed list (clear a stale failure report, restart a listed always-on unit, reload changed unit files), alerts the rest, and hands failures to a heal agent class when one is installed |
+| `templates/docker/`, [docs/docker.md](docs/docker.md) | optional rootless Docker for the operator with proxy-only egress |
 | `hooks/session_gate.py` | the session hook: the guard each of the agent's tool calls passes through; denies what needs the window or a touch, with the way forward |
 | `adapt/approve_gate.py`, `common/door.py`, `tools/approve-enroll`, `templates/approve/@PREFIX@-approve.service` | the approval service: requests, the window, cards and cancel on one root-owned Unix socket (no network port); the doors' client; YubiKey enrolment |
 | `adapt/ops.py`, `tools/item17-ops`, [docs/ops.md](docs/ops.md) | the optional local ops door: fixed operations, Unix peer credentials, and single-use approvals |

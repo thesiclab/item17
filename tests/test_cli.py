@@ -1310,6 +1310,7 @@ class EgressLock(Base):
         os.makedirs(self.p("/etc"), exist_ok=True)
         with open(self.p("/etc/passwd"), "w") as f:
             f.write("operator:x:1500:1500::/home/operator:/bin/bash\n")
+        os.makedirs(self.p("/usr/local/lib"))
 
     def test_nft_text(self):
         from cli import ops

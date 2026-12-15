@@ -97,9 +97,9 @@ def egress_unit() -> str:
 
 
 def operator_findings(proc: str = "/proc", cgroot: str = operator_units.CGROOT, egress_unit_path: str | None = None,
-                      status: str | None = None, op=None) -> list[str]:
+                      status: str | None = None, op=None, *, root: str = "/") -> list[str]:
     op = op or operator_units.Operator()
-    pf, _seen = operator_units.process_findings(proc, op)
+    pf, _seen = operator_units.process_findings(proc, op, root=root)
     out = pf + operator_units.level4_findings(cgroot, op)
     if os.path.exists(egress_unit_path or egress_unit()):
         out += operator_egress.status_findings(status or operator_egress.Egress().status)

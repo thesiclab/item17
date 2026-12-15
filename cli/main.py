@@ -38,6 +38,7 @@ running system changes, even as root):
   item17 pin-claude BINARY
   item17 close
   item17 egress-lock
+  item17 docker-install --static SHA256 --extras SHA256
   item17 undo run ID
 
 Common: --site FILE (default: $ITEM17_SITE, else <framework>/SITE), --out DIR (default ./build/item17).
@@ -58,7 +59,8 @@ if REPO not in sys.path:
 from common import config  # noqa: E402
 
 ROOT_CMDS = ("install-core", "upgrade", "uninstall", "install-class", "remove-class", "migrate", "seal", "pin",
-             "pin-claude", "close", "egress-lock", "install-credential-status", "install-vault", "install-ops")
+             "pin-claude", "close", "egress-lock", "docker-install", "install-credential-status", "install-vault",
+             "install-ops")
 
 
 def _site(a) -> "config.Site":
@@ -156,6 +158,9 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("binary")
     sub.add_parser("close", parents=[common, rootc])
     sub.add_parser("egress-lock", parents=[common, rootc])
+    p = sub.add_parser("docker-install", parents=[common, rootc])
+    p.add_argument("--static", required=True, metavar="SHA256", help="independently verified Docker static digest")
+    p.add_argument("--extras", required=True, metavar="SHA256", help="independently verified rootless extras digest")
     return ap
 
 
@@ -212,6 +217,8 @@ def build(a, s) -> "object":
         return ops.build_close(s, res, user_units)
     if a.cmd == "egress-lock":
         return ops.build_egress_lock(s, _operator_uid(s, _sysv(a)))
+    if a.cmd == "docker-install":
+        return ops.build_docker_install(s, _operator_uid(s, _sysv(a)), a.static, a.extras)
     raise SystemExit(f"unknown command {a.cmd}")
 
 

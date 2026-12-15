@@ -128,6 +128,12 @@ wait_human_s = 900               # maximum additional seconds for an operator ac
 test_credentials = []           # allow names from the root-owned scripts/test_credentials.json
 # test_credentials = ["example-test-token"]
 
+[egress]                         # optional egress proxy and rootless Docker (docs/docker.md)
+proxy = ""                       # e.g. "127.0.0.1:8080"; empty = no proxy
+allow_dns = false                # allow Docker to query the local DNS stub
+docker = false                   # true requires proxy and a separate item17 docker-install
+docker_archive_url = ""          # e.g. "https://example.com/docker/static/linux/x86_64"
+
 [slack_socket]                   # optional: the Slack Socket Mode door (docs/slack-socket.md); on with [ports] slack_socket
 class = ""                       # the one class whose queue gets the events (example: "chat-bot"); empty = off
 events = ["app_mention"]         # Events API event types written to the queue; the rest are acknowledged and dropped

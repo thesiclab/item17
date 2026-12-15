@@ -15,6 +15,7 @@ Rules (each one returns findings: plain strings, never a file's content):
   transient_findings  any transient unit in /run/user/<uid>/systemd/transient other than the session's scopes
   process_findings    an operator process whose cgroup is not a login scope, a session scope, the manager's init.scope
                       or an allowed unit inside app/session/background.slice
+                      or the subtree of the audited rootless Docker system unit
   level4_findings     a child cgroup of user@<uid>.service that is not a session scope or one of the four names the
                       egress lock refuses (a custom slice there would escape that rule)
   removable           what leaves the operator's user unit folder at the close (everything but allowed links)
@@ -201,8 +202,10 @@ def transient_findings(root: str = "/", op: Operator | None = None) -> tuple[lis
     return bad, []
 
 
-def cgroup_allowed(path: str, op: Operator | None = None) -> bool:
-    """Is an operator process in this cgroup (the 0:: path, leading slash) part of the session or the plumbing?"""
+def cgroup_allowed(path: str, op: Operator | None = None, *, docker_cgroup: str = "") -> bool:
+    """Does this process belong to the session, its plumbing, or the audited Docker unit?"""
+    if docker_cgroup and (path == docker_cgroup or path.startswith(docker_cgroup + "/")):
+        return True
     op = op or Operator()
     uid = op.uid
     parts = [x for x in path.split("/") if x]
@@ -221,31 +224,45 @@ def cgroup_allowed(path: str, op: Operator | None = None) -> bool:
     return False
 
 
-def process_findings(proc: str = "/proc", op: Operator | None = None) -> tuple[list[str], int]:
-    """(findings, processes seen). Counts per cgroup, never a command line."""
+def process_findings(proc: str = "/proc", op: Operator | None = None, *, root: str = "/") -> tuple[list[str], int]:
+    """Audit the Docker exception and count operator and subordinate UID processes, never reading command lines."""
+    from common import config, paths
+    from install import operator_docker as docker
+
     op = op or Operator()
-    if op.uid is None:
-        return [], 0
+    s = config.site()
+    files = docker.docker_files_findings(root, s=s)
+    ranges, problems = docker.operator_subuid_ranges(root, op.user, uid=op.uid)
+    findings = files + problems
+    if op.uid is None and not ranges:
+        return findings, 0
+    n = paths.table(s)
+    tree = f'/{n["DOCKER_SLICE"]}/{n["DOCKER_UNIT"]}'
+    docker_cgroup = tree if (s.v("egress", "docker") and op.user == s.operator and not files
+                             and docker.docker_installed(root, s=s)) else ""
     seen = 0
-    odd: dict[str, int] = {}
+    odd: dict[tuple[bool, str], int] = {}
     try:
         pids = [p for p in os.listdir(proc) if p.isdigit()]
     except OSError:
-        return ["could not list processes"], 0
+        return findings + ["could not list processes"], 0
     for pid in pids:
         try:
             st = os.stat(os.path.join(proc, pid))
-            if st.st_uid != op.uid:
+            subordinate = st.st_uid != op.uid
+            if subordinate and not any(lo <= st.st_uid <= hi for lo, hi in ranges):
                 continue
-            with open(os.path.join(proc, pid, "cgroup"), encoding="utf-8") as f:
+            with open(os.path.join(proc, pid, "cgroup"), encoding="utf-8", errors="replace") as f:
                 cg = next((ln.strip()[3:] for ln in f if ln.startswith("0::")), "")
         except (OSError, StopIteration):
             continue
         seen += 1
-        if not cgroup_allowed(cg, op):
-            key = cg.rsplit("/", 1)[-1] or "?"
+        if not cgroup_allowed(cg, op, docker_cgroup=docker_cgroup):
+            key = subordinate, cg.rsplit("/", 1)[-1] or "?"
             odd[key] = odd.get(key, 0) + 1
-    return [f"operator process(es) outside the session: {n} in {k}" for k, n in sorted(odd.items())], seen
+    findings.extend(f"operator{' subordinate-uid' if sub else ''} process(es) outside the session: {n} in {leaf}"
+                    for (sub, leaf), n in sorted(odd.items()))
+    return findings, seen
 
 
 def level4_findings(cgroot: str = CGROOT, op: Operator | None = None) -> list[str]:
@@ -268,7 +285,7 @@ def check(root: str = "/", proc: str = "/proc", cgroot: str = CGROOT, op: Operat
     op = op or Operator()
     ud, udh = user_dir_findings(root, op)
     tr, trh = transient_findings(root, op)
-    pr, seen = process_findings(_p(root, proc) if root not in ("", "/") else proc, op)
+    pr, seen = process_findings(_p(root, proc), op, root=root)
     l4 = level4_findings(_p(root, cgroot) if root not in ("", "/") else cgroot, op)
     return {"mismatch": ud + tr + pr + l4, "not_visible": udh + trh, "processes": seen}
 
