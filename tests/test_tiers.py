@@ -37,6 +37,8 @@ class TestLaptopPolicy(unittest.TestCase):
                           ("jobs-install", "window"), ("jobs-rollback", "window")):
             r = tiers.row(doc, rid)
             self.assertEqual((r["tier"], r["fixed"], r["set_by"]), (tier, False, "answers"), rid)
+        for rid, tier in (("root-script-run", "touch"), ("root-script-undo", "window"), ("root-script-keep", "free")):
+            self.assertEqual(tiers.row(doc, rid)["tier"], tier)
         fixed = {r["id"] for r in doc["rows"] if r["fixed"]}
         self.assertEqual(fixed, {"github-pr-merge", "sas-on", "upgrade-gate-approve", "jobs-install-watch"})
         self.assertTrue(all(tiers.row(doc, i)["tier"] == "touch" for i in fixed))

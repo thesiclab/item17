@@ -1,0 +1,32 @@
+[Unit]
+Description=Queue and follow reviewed scripts
+Requires=@PREFIX@-run-local.socket
+After=@PREFIX@-run-local.socket @PREFIX@-approve.service @PREFIX@-alert.service
+
+[Service]
+User=@PREFIX@-scripts
+ExecStart=@PY@ -I @FW_LIB@/adapt/scripts.py
+StateDirectory=@PREFIX@-scripts
+StateDirectoryMode=0700
+ReadWritePaths=/srv/pub/@PREFIX@-scripts/requests /srv/queue/@PREFIX@-scripts
+Restart=on-failure
+RestartSec=20s
+UMask=0027
+LimitCORE=0
+NoNewPrivileges=yes
+PrivateNetwork=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictRealtime=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

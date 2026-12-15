@@ -14,6 +14,9 @@ Read-only (no root):
                                          an existing setup's jobs, vault reads and login files; names only, never a
                                          secret (run as the operator or root: another user's units need it)
 
+As the operator (no root):
+  item17 script submit|check|list|status|undo|keep [BUNDLE_OR_ID]  reviewed root script requests
+
 The secret sweep (root, on a terminal; install-core --run ends with it):
   item17 sweep [--config F]              keys the operator's user can read, group by group, with one question each:
                                          move into a door, delete, redact, allowlist or skip (docs/key-sweep.md)
@@ -105,6 +108,9 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("cls")
     p = sub.add_parser("shell", parents=[common])
     p.add_argument("cls")
+    p = sub.add_parser("script", parents=[common])
+    p.add_argument("action", choices=("submit", "check", "list", "status", "undo", "keep"))
+    p.add_argument("id", nargs="?")
     p = sub.add_parser("inventory", parents=[common])
     p.add_argument("--user", help="the operator (default: [operator] user)")
     p.add_argument("--root", default="/", help="read a copied tree instead of this host (no commands run)")
@@ -256,6 +262,15 @@ def main(argv=None) -> int:
                   f"sudo tools/item17 install-core --site {a.path} --run (it installs the file as /etc/<prefix>/site.toml)")
             return 0
         s = _site(a)
+        if a.cmd == "script":
+            from adapt import scripts
+            from subprocess import SubprocessError
+            try:
+                print(scripts.operator_command(s, a.action, a.id))
+            except (ValueError, SubprocessError) as e:
+                print(f"item17 script: {e}", file=sys.stderr)
+                return 1
+            return 0
         if a.cmd == "preflight":
             from cli import preflight
             res = preflight.checks(preflight.Host(root=a.root), s, a.agw_bin)

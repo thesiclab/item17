@@ -91,5 +91,14 @@
   "tier": "touch", "set_by": "answers", "count_14d": null},
  {"id": "jobs-rollback", "area": "jobs", "action": "Roll back job code",
   "what": "Tests and restores the release replaced by the most recent install.",
-  "tier": "window", "set_by": "answers", "count_14d": null}
+  "tier": "window", "set_by": "answers", "count_14d": null},
+ {"id": "root-script-run", "area": "scripts", "action": "Run a reviewed root script",
+  "what": "Runs the approved script only if it prints the reviewed plan again.",
+  "tier": "touch", "set_by": "answers", "count_14d": null},
+ {"id": "root-script-undo", "area": "scripts", "action": "Undo a reviewed root script",
+  "what": "Runs the saved undo script with its own plan.",
+  "tier": "window", "set_by": "answers", "count_14d": null},
+ {"id": "root-script-keep", "area": "scripts", "action": "Keep a blocked root run",
+  "what": "Accepts the changes and clears the block without running another script.",
+  "tier": "free", "set_by": "answers", "count_14d": null}
 ]

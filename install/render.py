@@ -205,7 +205,7 @@ def installed_path(rel: str, s: config.Site) -> str | None:
         if p:
             return p
     d, n = os.path.split(rel)
-    if d in ("install/units", "alert/units", "jread/units") or (
+    if d in ("install/units", "alert/units", "jread/units", "run/units") or (
             d == "jobs-store" and n.endswith((".service", ".path", ".timer"))):
         return f"/etc/systemd/system/{n}"
     if d.startswith("install/units/") and d.endswith(".d") and d.count("/") == 2:
@@ -216,11 +216,13 @@ def installed_path(rel: str, s: config.Site) -> str | None:
         return f"{s.etc}/heal/{n}"
     if d == "install/nft":
         return f"{s.etc}/nft/{n}"
-    if d == "install/sysusers":
+    if d in ("install/sysusers", "run/sysusers"):
         return f"/etc/sysusers.d/{n}"
     if d == "jobs-store" and n.endswith((".sysusers.conf", ".tmpfiles.conf")):
         base, kind, _ = n.rsplit(".", 2)
         return f"/etc/{kind}.d/{base}.conf"
+    if d == "run/tmpfiles":
+        return f"/etc/tmpfiles.d/{n}"
     if d == "jread" and n.startswith("sysusers-"):
         return f"/etc/sysusers.d/{n.removeprefix('sysusers-')}"
     if d == "install/queues":
@@ -235,6 +237,8 @@ def render(s: config.Site | None = None) -> dict[str, str]:
     out = {}
     for base, rel in sources(s):
         if rel.startswith("jobs-store/") and not s.v("jobs_store", "enabled"):
+            continue
+        if rel.startswith("run/") and not s.v("scripts", "enabled"):
             continue
         with open(os.path.join(base, rel), encoding="utf-8") as f:
             text = f.read()

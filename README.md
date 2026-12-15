@@ -144,6 +144,7 @@ or connect to an authorization service. An indicator is not proof that a particu
 | `common/approve_enroll.py`, `tools/approve-master-set` | enrolment of approval keys and the 24-word recovery phrase |
 | `common/tiers.py`, `common/tiers_decide.py`, `templates/approve/`, `tools/tiers-seed` | the tier list (Free, Window, Touch per action), the pure decision for one call, and the laptop policy the list is seeded from |
 | `common/approve_canon.py`, `common/approve_verify.py`, `common/approve_desk.py`, `docs/approve.md` | the approval core: canonical records and the verifier of a touch (WebAuthn assertion, recovery phrase, one touch for a batch) the root executor runs before it acts |
+| `adapt/run_exec.py`, [Approve to run](docs/approve-to-run.md), [Script review](docs/script-review.md) | review an exact root-script bundle, approve its plan with one touch, and check the resulting changes |
 | `keysweep/`, `docs/key-sweep.md` | the key sweep: a weekly gitleaks scan as the operator's user (read-only, no network) of every credential it can read outside the doors, the class that reports it, and the sweep with the user every install ends with (`item17 sweep`) |
 | `examples/` | a commented `site.toml` and example classes |
 | `tests/` | component tests with fakes; no test reads the host it runs on |
