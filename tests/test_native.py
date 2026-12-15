@@ -12,11 +12,12 @@ import tempfile
 import threading
 import tomllib
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from adapt import telegram_shim
 from cli import credential_status, native
-from common import config, paths, tokens
+from common import config, paths, tiers, tokens
 from common.httpmini import Request
 from gate.server import Gate
 from gate.verbs import Reject
@@ -61,6 +62,41 @@ class NativeTests(unittest.TestCase):
 
     def install_bundle(self, root):
         return native.build_install(self.site, REPO, 65534, b'test gateway payload')
+
+    def test_install_seeds_site_answers(self):
+        with tempfile.TemporaryDirectory(dir=REPO) as scratch:
+            root = Path(scratch) / 'root'
+            root.mkdir(mode=0o700)
+            site = Path(scratch) / 'site.toml'
+            site.write_text('schema = 1\n[site]\nname = "example"\n'
+                            '[tiers.answers]\nadd = [{ id = "local-status", area = "local", '
+                            'action = "Read status", what = "Reads local status", tier = "touch" }]\n')
+
+            def run(bundle, install_root, simulate, lock_fd):
+                self.assertTrue(simulate)
+                result = self.run_bundle(bundle, install_root)
+                self.assertEqual(result.returncode, 0, result.stdout)
+                return result.returncode
+
+            argv = ['install', '--operator', 'nobody', '--gateway', 'unused',
+                    '--simulate', '--root', str(root), '--site', str(site)]
+            with (patch.object(native, 'read_gateway', return_value=b'test gateway payload'),
+                  patch.object(native.pwd, 'getpwnam', return_value=SimpleNamespace(pw_uid=65534, pw_gid=65534)),
+                  patch.object(native.grp, 'getgrgid'),
+                  patch.object(native, 'run_bundle', side_effect=run) as runner):
+                site.chmod(0o666)
+                self.assertEqual(native.main(argv, repo=REPO), 1)
+                runner.assert_not_called()
+                self.assertEqual(list(root.iterdir()), [])
+                site.chmod(0o600)
+                self.assertEqual(native.main(argv, repo=REPO), 0)
+            tiers_path = root / paths.TIERS.lstrip('/')
+            doc = tiers.read(tiers_path, os.geteuid())
+            self.assertEqual(tiers.row(doc, 'local-status')['tier'], 'touch')
+            self.assertTrue(tiers.row(doc, 'sas-on')['fixed'])
+            self.assertEqual(tiers.row(doc, 'sas-on')['tier'], 'touch')
+            self.assertEqual(tiers_path.stat().st_mode & 0o777, 0o644)
+            self.assertEqual(config.load(root / 'etc/trailcam/site.toml').name, 'trailcam')
 
     def test_desk_touch_templates_follow_a_different_prefix(self):
         from install import render

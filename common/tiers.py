@@ -261,8 +261,16 @@ ANSWERS_KEYS = frozenset(("v", "note", "fixed", "add", "split", "set"))
 SITE_ANSWER_KEYS = ANSWERS_KEYS - {"v", "note"}
 
 
+def _check_answers(answers: dict) -> None:
+    if not isinstance(answers, dict) or set(answers) != ANSWERS_KEYS or answers["v"] != 1 or \
+            not all(isinstance(answers[k], list) for k in SITE_ANSWER_KEYS) or \
+            not all(isinstance(i, str) for i in answers["fixed"]):
+        raise TierError("bad_shape", "catalog or answers")
+
+
 def with_site_answers(answers: dict, overrides: dict) -> dict:
     """Add site choices without removing the framework's fixed Touch rows."""
+    _check_answers(answers)
     if set(overrides) - SITE_ANSWER_KEYS:
         raise TierError("bad_shape", "tiers.answers accepts only fixed, add, split and set")
     if any(not isinstance(v, list) for v in overrides.values()):
@@ -277,10 +285,9 @@ def seed(catalog: list, answers: dict) -> dict:
       split: [{"from": id, "into": [rows]}]   one non-fixed row becomes several
       set:   [{"id", "tier"}]            a tier set by an answer (set_by "answers")
     Every id named must exist (or, for add, must not); the result is checked like the installed file."""
-    if not isinstance(catalog, list) or not isinstance(answers, dict) or set(answers) != ANSWERS_KEYS or \
-            answers["v"] != 1 or not all(isinstance(answers[k], list) for k in SITE_ANSWER_KEYS) or \
-            not all(isinstance(i, str) for i in answers["fixed"]):
+    if not isinstance(catalog, list):
         raise TierError("bad_shape", "catalog or answers")
+    _check_answers(answers)
     fixed = set(answers["fixed"])
     by_id: dict[str, dict] = {}
     for c in catalog:

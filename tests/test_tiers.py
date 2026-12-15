@@ -5,7 +5,9 @@ import os
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 from common import approve_canon as canon
 from common import config, tiers
@@ -92,7 +94,7 @@ class TestTierSeed(unittest.TestCase):
         s = config.loads(MINIMAL_SITE)
         self.assertEqual(s.v("tiers", "answers"), {})
         self.assertEqual((s.v("approve", "listen"), s.v("approve", "operator_devices")), ("", {}))
-        with tempfile.TemporaryDirectory() as d:
+        with tempfile.TemporaryDirectory(dir=ROOT) as d:
             site, out = (os.path.join(d, f) for f in ("site.toml", "tiers.json"))
             cmd = [sys.executable, SEED, "--catalog", CATALOG, "--answers", ANSWERS, "--site", site, "--out", out]
             for value in ("[]", '{ version = [] }', '{ add = false }', '{ set = [{ id = "sas-on", tier = "window" }] }'):
@@ -108,6 +110,76 @@ class TestTierSeed(unittest.TestCase):
             doc = tiers.read(out, os.geteuid())
             self.assertIsNone(tiers.row(doc, "github-read"))
             self.assertTrue(tiers.row(doc, "sas-on")["fixed"])
+
+    def test_cli_reports_invalid_base_answers_with_site_additions(self):
+        with open(ANSWERS) as f:
+            base = json.load(f)
+        missing_add = dict(base)
+        del missing_add['add']
+        with tempfile.TemporaryDirectory(dir=ROOT) as d:
+            answers, out = (os.path.join(d, f) for f in ('answers.json', 'tiers.json'))
+            for bad in (missing_add, dict(base, add=False), []):
+                with self.subTest(answers=bad):
+                    with open(answers, 'w') as f:
+                        json.dump(bad, f)
+                    p = subprocess.run([sys.executable, SEED, '--catalog', CATALOG, '--answers', answers,
+                                        '--site', SITE, '--out', out], capture_output=True, text=True)
+                    self.assertEqual(p.returncode, 1, p.stderr)
+                    self.assertIn('catalog or answers', p.stderr)
+                    self.assertNotIn('Traceback', p.stderr)
+                    self.assertFalse(os.path.exists(out))
+
+    def test_cli_rejects_untrusted_site_paths(self):
+        with tempfile.TemporaryDirectory(dir=ROOT) as d:
+            parent = os.path.join(d, 'policy')
+            os.mkdir(parent, 0o700)
+            site = os.path.join(parent, 'site.toml')
+            with open(site, 'w') as f:
+                f.write(MINIMAL_SITE)
+            file_link = os.path.join(d, 'link.toml')
+            dir_link = os.path.join(d, 'link-dir')
+            os.symlink(site, file_link)
+            os.symlink(parent, dir_link)
+            fifo = os.path.join(d, 'fifo.toml')
+            os.mkfifo(fifo)
+            out = os.path.join(d, 'tiers.json')
+            for path, file_mode, dir_mode in ((site, 0o664, 0o700), (site, 0o646, 0o700),
+                                              (site, 0o644, 0o770), (site, 0o644, 0o707),
+                                              (file_link, 0o644, 0o700),
+                                              (os.path.join(dir_link, 'site.toml'), 0o644, 0o700),
+                                              (fifo, 0o644, 0o700)):
+                with self.subTest(path=path, file_mode=oct(file_mode), dir_mode=oct(dir_mode)):
+                    os.chmod(site, file_mode)
+                    os.chmod(parent, dir_mode)
+                    p = subprocess.run([sys.executable, SEED, '--catalog', CATALOG, '--answers', ANSWERS,
+                                        '--site', path, '--out', out], capture_output=True, text=True, timeout=5)
+                    # Each case starts without an output, even if a previous case erroneously wrote one.
+                    wrote = os.path.exists(out)
+                    if wrote:
+                        os.unlink(out)
+                    self.assertEqual(p.returncode, 1, p.stderr)
+                    self.assertIn('untrusted site', p.stderr)
+                    self.assertFalse(wrote)
+
+    def test_trusted_site_rejects_foreign_file_and_directory_owners(self):
+        with tempfile.TemporaryDirectory(dir=ROOT) as d:
+            site = os.path.join(d, 'site.toml')
+            with open(site, 'w') as f:
+                f.write(MINIMAL_SITE)
+            fstat = os.fstat
+            for path in (site, d):
+                with self.subTest(path=path):
+                    target = os.stat(path)
+
+                    def foreign_owner(fd):
+                        st = fstat(fd)
+                        if (st.st_dev, st.st_ino) == (target.st_dev, target.st_ino):
+                            return SimpleNamespace(st_uid=os.geteuid() + 1, st_mode=st.st_mode)
+                        return st
+
+                    with patch.object(config.os, 'fstat', side_effect=foreign_owner):
+                        with self.assertRaisesRegex(config.SiteError, 'untrusted site'):
+                            config.load_trusted(site)
 
     def test_seed_never_writes_a_list_the_readers_refuse(self):
         # every row valid on its own, the whole file over FILE_MAX: tiers-seed refuses and writes nothing

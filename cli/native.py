@@ -17,7 +17,7 @@ import tomllib
 
 from cli import credential_status, preflight
 from cli.script import Bundle
-from common import config, paths
+from common import config, paths, tiers
 from install import client_stamp, native_runtime, render
 from manifest import schema
 
@@ -283,7 +283,7 @@ def service_ids(count, etc=Path("/etc")):
     raise ValueError("insufficient unused, non-delegated system account IDs")
 
 
-def build_install(s, repo, gid, gateway, ids=()):
+def build_install(s, repo, gid, gateway, ids=(), *, site_answers=None):
     b = profile_bundle("install", "install empty Trailcam pipe", s)
     source = repo / "install/credential-status/provider.py"
     site_paths = paths.table(s)
@@ -331,7 +331,12 @@ def build_install(s, repo, gid, gateway, ids=()):
     tiers_path = Path(site_paths["TIERS"])
     if not tiers_path.is_relative_to(site_paths["APPROVE_ETC"]) or ".." in tiers_path.parts:
         raise ValueError("native tier list must be under the approval configuration directory")
-    b.var("TIERS", tiers_path)
+    policy = repo / "templates/approve"
+    catalog = json.loads((policy / "tiers-catalog.json").read_bytes())
+    answers = json.loads((policy / "tiers-answers.json").read_bytes())
+    if site_answers:
+        answers = tiers.with_site_answers(answers, site_answers)
+    b.add(str(tiers_path), tiers.dumps(tiers.seed(catalog, answers)))
     cfg, record = native_runtime.gateway_config({})
     b.add(f"{s.etc}/agentgateway/config.yaml", cfg)
     b.add(f"{s.etc}/agentgateway/config.yaml.sha256", record)
@@ -359,7 +364,8 @@ def build_install(s, repo, gid, gateway, ids=()):
     files = [p for p in b.files if p not in status.files]
     b.array("NFILES", files)
     b.array("NMODES", [f"{b.modes[p]:04o}" for p in files])
-    b.array("NIMMUTABLE", [p for p in files if p != f"{s.etc}/site.toml"])
+    mutable = {f"{s.etc}/site.toml", str(tiers_path)}
+    b.array("NIMMUTABLE", [p for p in files if p not in mutable])
     b.checks += status.checks + r'''
 check 'no active install record' absent "$STATE/current"
 for p in "$LIB_NATIVE.d" "/usr/local/lib/$PREFIX-fw-install" "/usr/local/lib/$PREFIX-agw"; do
@@ -407,12 +413,9 @@ done
 install -d -m 0755 "$ROOT$JOBS" "$ROOT$DOORS" "$ROOT/var/lib/$PREFIX-mint" "$ROOT/var/lib/$PREFIX-mint/pub"
 install -d -m 0700 "$ROOT/var/lib/$PREFIX-mint/keys" "$(dirname "$ROOT$SEAL")"
 if [[ "$SIMULATE" != 1 ]]; then chown -R "$PREFIX-mint:$PREFIX-mint" "/var/lib/$PREFIX-mint"; fi
-install -d -m 0755 "$ROOT$APPROVE_ETC" "$ROOT$APPROVE_STATE" "$(dirname "$ROOT$TIERS")"
+install -d -m 0755 "$ROOT$APPROVE_ETC" "$ROOT$APPROVE_STATE"
 install -d -m 0700 "$ROOT$APPROVE_STATE/exec"
 install -d -m 0755 -- "$ROOT$SAS_PUBLIC"
-"${NATIVE_SIM_PY:-$NATIVE_PY}" -IB "$ROOT$LIB_NATIVE/tools/tiers-seed" \
-    --catalog "$ROOT$LIB_NATIVE/templates/approve/tiers-catalog.json" \
-    --answers "$ROOT$LIB_NATIVE/templates/approve/tiers-answers.json" --site "$ROOT$ETC/site.toml" --out "$ROOT$TIERS"
 if [[ "$SIMULATE" == 1 ]]; then
     ITEM17_SITE="$ROOT$ETC/site.toml" "${NATIVE_SIM_PY:-$NATIVE_PY}" -IB "$ROOT$LIB_NATIVE/mint/server.py" keygen \
         --key-dir "$ROOT/var/lib/$PREFIX-mint/keys" --jwks "$ROOT/var/lib/$PREFIX-mint/pub/jwks.json"
@@ -1082,6 +1085,7 @@ def parser():
             p.add_argument("--root", type=Path)
         if action == "install":
             p.add_argument("--gateway", required=True, type=Path)
+            p.add_argument("--site", type=Path, help="read initial [tiers] answers from a trusted site.toml")
         elif action == "enroll-telegram":
             p.add_argument("--uid", required=True, type=int)
             p.add_argument("--chat", required=True, type=int)
@@ -1232,7 +1236,8 @@ def main(argv=None, *, repo):
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 if a.action == "install":
                     ids = () if simulate else service_ids(len(layout(s)[0]))
-                    b = build_install(s, repo, operator.pw_gid, gateway, ids)
+                    site_answers = config.load_trusted(a.site).v("tiers", "answers") if a.site else None
+                    b = build_install(s, repo, operator.pw_gid, gateway, ids, site_answers=site_answers)
                 elif a.action == "uninstall":
                     b = build_uninstall(s, root)
                 elif a.action == "approve-page":
@@ -1251,6 +1256,7 @@ def main(argv=None, *, repo):
             return sweep.offer(s, s.fw_lib, command=f"sudo {s.fw_lib}/tools/item17-native sweep "
                                                     "(with Trailcam: trailcam item17 sweep)")
         return rc
-    except (OSError, ValueError, KeyError, config.SiteError, schema.ManifestError, subprocess.SubprocessError) as e:
+    except (OSError, ValueError, KeyError, config.SiteError, tiers.TierError,
+            schema.ManifestError, subprocess.SubprocessError) as e:
         print(f"item17-native: {e}", file=sys.stderr)
         return 1

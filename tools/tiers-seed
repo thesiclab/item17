@@ -22,7 +22,7 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--catalog")
     ap.add_argument("--answers")
-    ap.add_argument("--site", help="read initial tier policy choices from this site.toml")
+    ap.add_argument("--site", help="read initial tier policy choices from a trusted site.toml")
     ap.add_argument("--out")
     ap.add_argument("--check")
     a = ap.parse_args(argv)
@@ -39,7 +39,7 @@ def main(argv=None) -> int:
         with open(a.answers, encoding="utf-8") as fh:
             ans = json.load(fh)
         if a.site:
-            overrides = config.load(a.site).v("tiers", "answers")
+            overrides = config.load_trusted(a.site).v("tiers", "answers")
             if overrides:
                 ans = tiers.with_site_answers(ans, overrides)
         doc = tiers.seed(cat, ans)

@@ -14,6 +14,10 @@ tools/item17-native install --operator operator --gateway /root/stage/agentgatew
 
 Review the printed plan and answer `y` to proceed; everything else declines. The installer refuses existing paths, units, users, and competing listeners rather than adopting them. TEST verifies the empty policy, status, and running pipe, including a denied direct gateway connection. `--simulate --root DIR` uses an existing private scratch directory instead of the system. It still checks the binary digest and asks for confirmation, but does not run systemd, nftables, or account changes.
 
+To customize the initial approval tiers, add `--site /root/stage/site.toml` to the install command. The installer
+uses only `[tiers] answers` from that file and still writes the stock Trailcam site configuration. See
+[site approval settings](site-approval-settings.md#initial-tier-list) for the file format and trust requirements.
+
 The profile owns `/etc/trailcam`, `/usr/local/lib/trailcam-fw`, and root-only `/usr/local/lib/trailcam-native-install` for undo records. `trailcam-nft.service` loads only its own table in one atomic transaction. It is ordered after `nftables.service`; a systemd reload or restart reapplies the native table. A host-wide flush and this reapplication are separate transactions. If an administrator runs `nft flush ruleset` outside systemd, **restart `trailcam-nft.service`** before relying on the pipe. For planned manual firewall changes, stop the pipe first. The installer does not edit the host firewall configuration.
 
 The credential indicator is available to the operator's primary group. Trailcam shows **Credentials locked**
