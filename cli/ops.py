@@ -514,8 +514,8 @@ for f in "${DOCKER_FILES[@]}"; do
 	[[ ! -e "$ROOT$f" && ! -L "$ROOT$f" ]] || die "undo Docker before removing the egress lock"
 done
 root_cmd env -u ITEM17_SITE "${DELETE_TABLE[@]}"
-root_cmd systemctl stop "${UNITS[1]}" "${UNITS[1]%.timer}.service"
-root_cmd systemctl disable --now "${UNITS[@]}"
+root_cmd systemctl stop "${UNITS[1]}" "${UNITS[1]%.timer}.service" || true
+root_cmd systemctl disable --now "${UNITS[@]}" || true
 root_cmd env -u ITEM17_SITE "${DELETE_TABLE[@]}"
 for f in "${FILES[@]}"; do rm -f "$ROOT$f"; done
 root_cmd systemctl daemon-reload
