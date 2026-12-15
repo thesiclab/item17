@@ -107,8 +107,6 @@ push_class = ""                  # the job class that sends phone alerts (exampl
 path = ""                        # empty = no site package
 entry_points = {}                # e.g. { adapters = "mysite.adapters", compare_rules = "mysite.compare" }
 
-<<<<<<< HEAD
-=======
 [upgrade]                        # examples/upgrade/config.json and docs/upgrade.md
 enabled = false                  # set true after installing the per-host keys and the approval service
 
@@ -148,7 +146,6 @@ scope = []                       # more unit-name prefixes whose failures a heal
 never = []                       # unit patterns the healer and its agent never touch (example: ["homebox-job-house-*"])
 repos = []                       # allowed PR links in fixed verdicts; the public heal agent does not open PRs
 
->>>>>>> origin/dev
 [vault]                          # the vault front (docs/vault.md); optional, no provider is required
 vaults = {}                      # name -> "pass:<vault share id>" (Proton Pass) or "op:<vault id>" (1Password)
                                  # (example: { personal = "pass:AbC123", work = "op:xyz789" })
@@ -163,8 +160,6 @@ provider_sha256 = ""             # the provider executable's SHA-256, required w
 tpm_pcrs = "7"                   # PCRs the TPM share is sealed to; "" = host key only
 prf_input = "item17/sas-factor/v1"   # the keys' fixed PRF input; changing it voids every enrolled key
 
-<<<<<<< HEAD
-=======
 [ops]                            # local fixed operations (docs/ops.md)
 enabled = false
 callers = {}                     # e.g. { operator = "agent", requester = "requester" }
@@ -176,7 +171,6 @@ network_interfaces = []         # e.g. ["eth1"], for netcfg reconfigure
 apt_guarded_packages = []        # e.g. ["example-package"], extra removal guards
 reboot_busy_units = []           # e.g. ["example-maintenance.service"]
 
->>>>>>> origin/dev
 # [mcp.servers.example]          # one table per MCP server the mcp route may reach
 # url = "https://mcp.example.com/mcp"   # plain http only to loopback or a lan_cidrs address
 # credential = "example-mcp"

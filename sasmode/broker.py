@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import array
+import base64
 from dataclasses import dataclass
 import json
 import os
@@ -52,9 +53,27 @@ def _unique(pairs):
 
 def _request(packet):
     msg = json.loads(packet.decode("utf-8"), object_pairs_hook=_unique)
+    if not isinstance(msg, dict) or type(msg.get("v")) is not int:
+        raise ValueError("invalid vault request")
+    if msg["v"] == 2 and msg.get("op") == "note":
+        if (msg.keys() != {"v", "op", "reason", "item", "value"}
+                or not all(_text(msg[k]) for k in ("reason", "item")) or not isinstance(msg["value"], str)):
+            raise ValueError("invalid vault note")
+        value = base64.b64decode(msg["value"], validate=True)
+        if not 0 < len(value) <= wire.VALUE_LIMIT:
+            raise ValueError("invalid vault note value")
+        return "note", (value,)
+    if msg["v"] == 2 and msg.get("op") == "read":
+        fields = {"v", "op", "reason", "item", "field", "reply_key"}
+        if (not fields <= msg.keys() <= fields | {"vault"}
+                or not all(_text(msg[k]) for k in ("reason", "item", "field"))
+                or msg["field"].startswith("-") or ("vault" in msg and not _text(msg["vault"]))
+                or not isinstance(msg["reply_key"], str) or not re.fullmatch(r"[0-9a-f]{64}", msg["reply_key"])):
+            raise ValueError("invalid vault read")
+        return "read", (msg["item"], msg["reason"], msg["field"], msg.get("vault"), None, bytes.fromhex(msg["reply_key"]))
     fields = {"v", "op", "reason", "item", "field", "command"}
-    if (not isinstance(msg, dict) or not fields <= msg.keys() <= fields | {"vault"}
-            or type(msg["v"]) is not int or msg["v"] != 3 or msg["op"] != "exec"
+    if (len(packet) > wire.EXEC_REQUEST_LIMIT or not fields <= msg.keys() <= fields | {"vault"}
+            or msg["v"] != 3 or msg["op"] != "exec"
             or not all(_text(msg[k]) for k in ("reason", "item", "field"))
             or msg["field"].startswith("-") or ("vault" in msg and not _text(msg["vault"]))):
         raise ValueError("invalid vault exec request")
@@ -65,7 +84,7 @@ def _request(packet):
         raise ValueError("invalid vault command")
     for arg in command:
         os.fsencode(arg)
-    return msg["item"], msg["reason"], msg["field"], msg.get("vault"), command
+    return "exec", (msg["item"], msg["reason"], msg["field"], msg.get("vault"), command)
 
 
 def _foreground(ident, inspector):
@@ -349,12 +368,16 @@ class Broker:
                     packet = peer.receive()
                     gate.checkpoint()
                     try:
-                        args = _request(packet)
+                        op, args = _request(packet)
                     except (ValueError, RecursionError):
                         self._record(gate, "", "bad_request")
                         gate.send(conn, wire.ERROR_TAG, b"bad_request")
                         return
-                    self._read(gate, conn, *args)
+                    if op == "note":
+                        self._remember(gate, args[0])
+                        gate.send(conn, wire.NOTED)
+                    else:
+                        self._read(gate, conn, *args)
             except (OSError, LeaseRefused):
                 pass
             finally:
@@ -381,7 +404,7 @@ class Broker:
         except Exception:
             self._audit_failed(gate)
 
-    def _read(self, gate, conn, item, reason, field, vault, command):
+    def _read(self, gate, conn, item, reason, field, vault, command, reply_key=None):
         self._record(gate, "", "started")
         audit_item = ""
         try:
@@ -411,6 +434,9 @@ class Broker:
             gate.send(conn, wire.ERROR_TAG, outcome.encode("ascii"))
             return
         self._remember(gate, value)
+        if reply_key is not None:
+            gate.send(conn, wire.seal_value(reply_key, value, self.deadline))
+            return
         try:
             code = _run_command(gate, conn, self._account, command, value)
         except OSError:

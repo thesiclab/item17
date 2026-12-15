@@ -9,14 +9,8 @@ Type=notify
 NotifyAccess=main
 RuntimeDirectoryMode=0755
 ExecStart=@PY@ -IB @FW_LIB@/sasmode/service.py serve
-<<<<<<< HEAD
-ExecStopPost=@PY@ -IB @FW_LIB@/sasmode/service.py teardown
-=======
 # "+": teardown kills the Sas run scopes through cgroup.kill, which ProtectControlGroups= would make read-only
 ExecStopPost=+@PY@ -IB @FW_LIB@/sasmode/service.py teardown
-TimeoutStartSec=10s
-TimeoutStopSec=5s
->>>>>>> origin/dev
 RuntimeMaxSec=1h5min
 UMask=0077
 LimitCORE=0

@@ -81,35 +81,11 @@ class Client:
         return reply
 
 
-<<<<<<< HEAD
-def touch_once(client: Client, rp_id: str, key_path: str, log: Log, *, run=subprocess.run) -> None:
-    queue = client.call("pending")
-    if queue.get("ok") is not True:
-        log.event("pending_refused", reason=queue.get("reason"))
-        return
-    # F4 orders this list by request id (UTC timestamp first). A parked Window action
-    # cannot be signed: its separate window-open request is in the same queue.
-    oldest = next((r for r in queue["pending"]
-                   if (r["kind"], r["tier"]) != ("touch", "window")
-                   and ("sas_device" not in r or r["sas_device"]["policy"] == "desk-touch")), None)
-    if oldest is None:
-        return
-    if "sas_device" in oldest:
-        sas_touch(client, oldest, rp_id, key_path, log, run)
-        return
-    keys = client.call("approvers")
-    if keys.get("ok") is not True:
-        return
-    creds = [(k["id"], k["label"]) for k in keys["approvers"] if k["kind"] == "desk"]
-    if not creds or not (devices := desk.list_devices(run)):
-        return
-=======
 class Connector:
     """The enrolled desk YubiKey on the operator's own computer, reached through the tap-only connector there
     (adapt/approve_connector.py relays; connector/trailcam_connector.py runs the key). This service builds the client
     data and offers only its hash; the connector returns the key's raw assertion, which Touch checks against the
     enrolled credential before it co-signs."""
->>>>>>> origin/dev
 
     def __init__(self, client: Client, clock=time.time, sleep=time.sleep):
         self.client, self.clock, self.sleep = client, clock, sleep
@@ -299,11 +275,30 @@ class Touch:
 
     def step(self) -> None:
         q = self.call("desk_queue")
-        creds = self.desk_ready() if q and q.get("ok") is True and q.get("entries") else []
-        doc = compose(q, "desk" if creds else "page", self.now())
-        if not self.show(doc) or doc["state"] != "red" or not creds:
+        creds = []
+        vault_desk = False
+        rows = q.get("entries") if q and q.get("ok") is True else None
+        entries = [e for e in rows if isinstance(e, dict)] if isinstance(rows, list) else []
+        if entries:
+            # Keep browser-only Sas requests visible without letting them block an actionable desk request.
+            entries.sort(key=lambda e: e.get("sas_device", {}).get("policy") not in (None, "desk-touch"))
+            q = dict(q, entries=entries)
+            device = entries[0].get("sas_device")
+            if device is None:
+                creds = self.desk_ready()
+            elif device["policy"] == "desk-touch" and self.key_path and self.now() >= self.off_until:
+                try:
+                    vault_desk = bool(desk.list_devices(self.run))
+                except desk.DeskError as e:
+                    self.log.event("device_list_failed", reason=e.reason)
+        doc = compose(q, "desk" if creds or vault_desk else "page", self.now())
+        if not self.show(doc) or doc["state"] != "red":
             return
-        entries = [e for e in q["entries"] if isinstance(e, dict)]
+        if vault_desk:
+            sas_touch(self.client, q["entries"][0], self.rp_id, self.key_path, self.log, self.run)
+            return
+        if not creds:
+            return
         batch = batch_of(entries)
         if len(batch) > 1:
             self.touch_batch(batch, creds)

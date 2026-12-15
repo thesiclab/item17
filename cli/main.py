@@ -159,7 +159,6 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("binary")
     sub.add_parser("close", parents=[common, rootc])
     sub.add_parser("egress-lock", parents=[common, rootc])
-<<<<<<< HEAD
     sas = sub.add_parser("sas", parents=[common]).add_subparsers(dest="sas_action", required=True)
     p = sas.add_parser("enroll")
     p.add_argument("--site", default=argparse.SUPPRESS, help="site.toml (same as on item17 sas)")
@@ -176,11 +175,9 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--vault")
     p.add_argument("item")
     p.add_argument("--exec", dest="command", nargs=argparse.REMAINDER, required=True)
-=======
     p = sub.add_parser("docker-install", parents=[common, rootc])
     p.add_argument("--static", required=True, metavar="SHA256", help="independently verified Docker static digest")
     p.add_argument("--extras", required=True, metavar="SHA256", help="independently verified rootless extras digest")
->>>>>>> origin/dev
     return ap
 
 
@@ -277,7 +274,16 @@ def _inventory(a, s) -> int:
 
 def main(argv=None) -> int:
     argv = sys.argv[1:] if argv is None else list(argv)
-    if argv[:1] == ["vault"]:
+    broker_exec = False
+    if argv[:2] == ["vault", "get"]:
+        # The broker's --reason form is distinct from the vault front's --exec NAME form.
+        for word in argv[2:]:
+            if word in ("--exec", "--"):
+                break
+            if word == "--reason" or word.startswith("--reason="):
+                broker_exec = True
+                break
+    if argv[:1] == ["vault"] and not broker_exec:
         # the operator's vault client (docs/vault.md); its own words, no --site (it reads the installed site)
         from adapt import vault_front
         return vault_front.main(argv[1:])
@@ -294,7 +300,6 @@ def main(argv=None) -> int:
                   f"sudo tools/item17 install-core --site {a.path} --run (it installs the file as /etc/<prefix>/site.toml)")
             return 0
         s = _site(a)
-<<<<<<< HEAD
         if a.cmd == "sas":
             if a.sas_action in ("devices", "begin"):
                 import json
@@ -310,7 +315,6 @@ def main(argv=None) -> int:
         if a.cmd == "vault":
             from sasmode import exec_client
             return exec_client.run(a.reason, a.item, a.field, a.command, vault=a.vault)
-=======
         if a.cmd == "script":
             from adapt import scripts
             from subprocess import SubprocessError
@@ -320,7 +324,6 @@ def main(argv=None) -> int:
                 print(f"item17 script: {e}", file=sys.stderr)
                 return 1
             return 0
->>>>>>> origin/dev
         if a.cmd == "preflight":
             from cli import preflight
             res = preflight.checks(preflight.Host(root=a.root), s, a.agw_bin)

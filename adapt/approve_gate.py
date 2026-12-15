@@ -19,13 +19,10 @@ kernel names the caller (SO_PEERCRED); its user decides what it may ask:
   only the configured operator UID: sas/begin, and the door's park shape for an ordinary Touch call that can run
       without a grant during Sas Mode in their verified session scope. Root is not an alternate Sas initiator.
   root and the signer users ([approve] signer_users, a touch service): also begin, finish, finish_batch (a key's
-<<<<<<< HEAD
-      proof; never the recovery phrase). Vault Sas On adds an in-memory PRF result to its one-request finish.
-=======
-      proof; never the recovery phrase), desk_queue, connector/sync (the YubiKey connector's job and answer)
+      proof; never the recovery phrase), desk_queue, connector/sync (the YubiKey connector's job and answer).
+      Vault Sas On adds an in-memory PRF result to its one-request finish.
   the approval page's service ([approve] web_user): WEB_OPS, among them connector/poll and connector/answer, the
       YubiKey connector's signed calls (adapt/approve_connector.py)
->>>>>>> origin/dev
 A peer with no role is closed at accept; at most WORKERS_MAX connections are served at once.
 
 Free operations only remove power: lock up, tightening a row, cancelling a waiting request. Loosening a row and opening
@@ -94,11 +91,7 @@ REQUEST_LINE_MAX = 64 * 1024       # an operator or signer line (a finish carrie
 SAS_FULL_AT = (1, 5, 20)
 
 OPERATOR_OPS = ("reviews", "pending", "state", "status", "approvers", "tiers", "window/begin", "tier/begin",
-<<<<<<< HEAD
                 "sas/devices", "sas/begin", "sas/off", "sas/status", "lock_up", "cancel", "cancel/all")
-SIGNER_OPS = ("begin", "finish", "finish_batch")
-=======
-                "sas/begin", "sas/off", "sas/status", "lock_up", "cancel", "cancel/all")
 SIGNER_OPS = ("begin", "finish", "finish_batch", "desk_queue", "connector/sync")
 TEXT_MAX = 120                     # one circle entry's text
 WAITING_MAX = 50                   # request ids in the circle's file
@@ -130,7 +123,6 @@ def mask_path(target: str) -> str:
                 re.fullmatch(r"[0-9a-fA-F]{7,}", parts[i]):
             parts[i] = "*"
     return method + " " + "/".join(parts)
->>>>>>> origin/dev
 
 
 def _read_lockup(path, owner, now):
@@ -857,7 +849,6 @@ class Gate:
                 envelope = self._sas_finish(rid, r, body)
                 cred = None
             else:
-<<<<<<< HEAD
                 if "prf" in body:
                     raise Bad("bad_shape", "PRF is only for vault Sas Mode")
                 if "desk" in body:
@@ -873,22 +864,10 @@ class Gate:
                     proof = {"kind": "webauthn", "assertion": body["assertion"]}
                 if r["kind"] == "key-remove" and cred.id == rec["target_credential"]:
                     raise Bad("last_credential", "use a different key")
-                envelope = canon.canonical({"v": av.VERSION, "record": rec, "proof": proof})
-=======
-                try:
-                    cred = self.precheck(av.challenge_of(rec), body["assertion"])
-                except av.Refused as e:
-                    raise Bad(e.reason, e.detail) from None
-                if cred.kind == "desk":
-                    raise Bad("desk_only", "the desk key approves through the touch service only")
-                proof = {"kind": "webauthn", "assertion": body["assertion"]}
-            if r["kind"] == "key-remove" and cred.id == rec["target_credential"]:
-                raise Bad("last_credential", "use a different key")
-            env = {"v": av.VERSION, "record": rec, "proof": proof}
-            if r["kind"] == "key-add":
-                env["new_key"] = r["new_key"]
-            envelope = canon.canonical(env)
->>>>>>> origin/dev
+                env = {"v": av.VERSION, "record": rec, "proof": proof}
+                if r["kind"] == "key-add":
+                    env["new_key"] = r["new_key"]
+                envelope = canon.canonical(env)
             if len(envelope) > av.envelope_limit(rec):
                 raise Bad("too_big", "envelope")
             r["state"] = "sending"
@@ -1300,18 +1279,14 @@ class Gate:
             if set(msg) != {"v", "op", "body"} or not isinstance(msg["body"], dict):
                 raise Bad("bad_shape", "line keys")
             op = msg["op"]
-<<<<<<< HEAD
             if op == "sas/begin" and uid != self.operator_uid:
                 raise Bad("not_eligible", "Sas On must be requested by the operator")
-            if op not in OPERATOR_OPS + (SIGNER_OPS if role == "signer" else ()):
-=======
             if role == "web":
                 if op not in WEB_OPS:
                     raise Bad("not_eligible", "op")
                 if "desk" in msg["body"]:
                     raise Bad("desk_only", "the desk key approves through the touch service only")
             elif op not in OPERATOR_OPS + (SIGNER_OPS if role == "signer" else ()):
->>>>>>> origin/dev
                 raise Bad("not_eligible", "op")
             if op == "sas/begin":
                 return self.op_sas_begin(msg["body"], conn=conn)
@@ -1371,8 +1346,17 @@ class Gate:
                 if r["kind"] == "touch" and r["tier"] == "window":
                     waiting_window.append((rid, r))
                     continue
-                entries.append({"request": rid, "kind": r["kind"], "text": self._entry_text(r), "since": r["sent_at"],
-                                "batch": self.batchable(r, tiers, window_open)})
+                entry = {"request": rid, "kind": r["kind"], "text": self._entry_text(r), "since": r["sent_at"],
+                         "batch": self.batchable(r, tiers, window_open)}
+                if r["kind"] == "sas-on":
+                    if sas_ceremony.enabled():
+                        ticket = self.ex.sas_ceremony.find(rid)
+                        if ticket is None:
+                            continue
+                        entry["sas_device"] = self._sas_device(ticket.choice)
+                    elif "activation" in r["subject"]:
+                        continue
+                entries.append(entry)
         if not window_open and (waiting_window or window_req is not None):
             waiting_window.sort(key=lambda x: (x[1]["sent_at"], x[0]))
             text = f"Open the {self.acfg['window_s'] // 3600}-hour window"

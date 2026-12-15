@@ -15,13 +15,8 @@ if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from adapt import approve_operator_wire as wire  # noqa: E402
-<<<<<<< HEAD
 from common import config, paths  # noqa: E402
-from sasmode import status  # noqa: E402
-=======
-from common import paths  # noqa: E402
 from sasmode import access, runscope, status  # noqa: E402
->>>>>>> origin/dev
 
 MAX_LEASE_NS = status.MAX_LEASE_SECONDS * status.NS
 HEARTBEAT_S = 5

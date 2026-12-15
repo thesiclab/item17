@@ -14,7 +14,7 @@ import time
 
 from adapt import approve_operator_wire as wire
 from common import approve_canon as canon, config, paths
-from sasmode import events, service, status, sweep
+from sasmode import access, events, runscope, service, status, sweep
 from sasmode.audit import DurableAudit
 from sasmode.broker import ACTIVATION_ID, Broker
 from sasmode.ceremony import Registry
@@ -238,6 +238,10 @@ def teardown_vault():
     try:
         service._clear(status.boottime_ns(), status.boot_id(), secrets.randbits(64))
     except OSError:
+        failed = True
+    try:
+        runscope.kill_run_scopes(access.site_operator_uid())
+    except (OSError, KeyError):
         failed = True
     try:
         service._systemctl("--no-block", "stop", paths.SAS_ELEVATE_UNIT)

@@ -33,7 +33,7 @@ def run(reason, item, field, command, *, vault=None):
                 raise PermissionError('vault broker is not root')
             if conn.send(packet) != len(packet):
                 raise OSError('incomplete vault request')
-            reply = conn.recv(wire.REPLY_LIMIT + 1)
+            reply = conn.recv(wire.EXEC_REPLY_LIMIT + 1)
     except OSError:
         reply = b''
     if len(reply) == 2 and reply[:1] == wire.EXIT_TAG:

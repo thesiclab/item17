@@ -69,18 +69,14 @@ def table(s: "config.Site | None" = None) -> dict:
         "FETCH_HOST_HEADER": f"x-{p}-fetch-host",
         "PREFIX": p,
         "PY": s.python,
-<<<<<<< HEAD
-=======
         "OAUTH_ETC": f"{s.etc}/mcp-oauth",
         "OAUTH_CREDSTORE": f"/etc/credstore.encrypted/{p}-agw",          # the gateway's credstore: oauth-<server>/ grants
->>>>>>> origin/dev
         "VAULT_USER": f"{p}-vault",                           # the vault door's service user (docs/vault.md)
         "VAULT_SOCKET": f"/run/{p}-vault/door.sock",
         "VAULT_ETC": f"{s.etc}/vault",                         # auth.json and keep.json, root-owned
         "VAULT_STATE": f"/var/lib/{p}-vault",
         "VAULT_LOG": f"/var/log/{p}-vault/reads.jsonl",
         "SAS_READ_SOCKET": f"/run/{p}-sas/read.sock",          # the Sas broker's vault reads (only while On)
-<<<<<<< HEAD
         "SAS_RUN_DIR": f"/run/{p}-sas",
         "SAS_CONTROL_SOCKET": f"/run/{p}-sas/control.sock",
         "SAS_AUDIT_DIR": f"/var/lib/{p}-sas",
@@ -92,7 +88,6 @@ def table(s: "config.Site | None" = None) -> dict:
         "SAS_TPM_SHARE": f"/etc/credstore.encrypted/{p}-sas/{p}-sas-tpm-share",
         "SAS_EVENTS": f"/srv/pub/{p}-mode/events",
         "SAS_STOP_TIMER": f"{p}-sas-stop.timer",
-=======
         "UPGRADE_CONFIG": f"{s.etc}/upgrade/config.json",
         "UPGRADE_STATE": f"/var/lib/{p}-upgrade",
         "REMOTE_CONFIG": f"{s.etc}/remote/config.json",
@@ -146,7 +141,6 @@ def table(s: "config.Site | None" = None) -> dict:
         "EGRESS_LOADER": f"{p}-{s.operator}-egress.service",
         "ROTATING_RUNTIME": f"/run/{p}-cred",
         "ROTATING_STATE": f"/run/{p}-reseal",
->>>>>>> origin/dev
     }
 
 

@@ -12,6 +12,7 @@ import subprocess
 import tempfile
 import sys
 import unittest
+from unittest.mock import patch
 
 from common import config
 from tests import GENERIC_SITE, TESTBOX_SITE
@@ -99,6 +100,20 @@ def shellcheck_bundle(tc, out):
                 subprocess.run(["bash", "-n", p], check=True)
                 r = subprocess.run(["shellcheck", "-s", "bash", p], capture_output=True, text=True)
                 tc.assertEqual(r.returncode, 0, f"{p}\n{r.stdout}")
+
+
+class VaultCommandForms(unittest.TestCase):
+    def test_broker_stdin_and_named_exec_use_their_respective_clients(self):
+        from cli import main
+
+        named = ["get", "--exec", "TOKEN", "purpose", "item", "--", "/bin/true", "--reason"]
+        with (patch.object(main, "_site"),
+              patch("sasmode.exec_client.run", return_value=42) as broker,
+              patch("adapt.vault_front.main", return_value=43) as front):
+            self.assertEqual(main.main(["vault", "get", "--reason=purpose", "item", "--exec", "/bin/true"]), 42)
+            self.assertEqual(main.main(["vault", *named]), 43)
+        broker.assert_called_once_with("purpose", "item", "password", ["/bin/true"], vault=None)
+        front.assert_called_once_with(named)
 
 
 class Base(unittest.TestCase):

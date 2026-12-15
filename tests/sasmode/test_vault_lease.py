@@ -99,13 +99,16 @@ provider_sha256 = "''' + "a" * 64 + '"')
 
         with (patch.object(service, "_clear", side_effect=lambda *_: seen.append("clear")),
               patch.object(service, "_require_root"),
+              patch.object(vault_lease.access, "site_operator_uid", return_value=4242),
+              patch.object(vault_lease.runscope, "kill_run_scopes", side_effect=lambda uid: seen.append(("kill", uid))),
               patch.object(service, "_systemctl", side_effect=lambda *cmd: seen.append(cmd)),
               patch.object(vault_lease.sweep, "handoff", side_effect=handoff),
               patch.object(events, "publish", side_effect=seen.append)):
             service.teardown()
             service.teardown()
         stop = ("--no-block", "stop", paths.SAS_ELEVATE_UNIT)
-        self.assertEqual(seen, ["clear", stop, ("sweep", str(self.dir)), events.OFF, "clear", stop])
+        self.assertEqual(seen, ["clear", ("kill", 4242), stop, ("sweep", str(self.dir)), events.OFF,
+                                "clear", ("kill", 4242), stop])
 
     def test_readiness_requires_live_provider_and_lease(self):
         ready, read, admin = threading.Event(), socket.socket(), socket.socket()

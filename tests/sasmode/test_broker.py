@@ -161,6 +161,18 @@ class BrokerTests(unittest.TestCase):
                           (_SCOPE, 'Resolved title', 'executed')])
         self.assertEqual(self.served, [_VALUE])
 
+    def test_encrypted_read_and_door_note_feed_the_same_sweep(self):
+        packet, key = read_wire.encode_read_request('purpose', 'demo', 'field', vault='work')
+        reply = self.request(packet).recv(read_wire.REPLY_LIMIT)
+        self.assertEqual(read_wire.open_value(reply, key), _VALUE)
+        with self.assertRaises(ValueError):
+            read_wire.open_value(reply, key, clock=lambda: self.deadline)
+        door_value = b'x' * read_wire.VALUE_LIMIT
+        note = read_wire.encode_note_request('purpose', 'door item', door_value)
+        self.assertEqual(self.request(note).recv(64), read_wire.NOTED)
+        self.assertEqual(self.served, [_VALUE, door_value])
+        self.assertEqual(self.provider.lookups, ['fixed-vault-id'])
+
     def test_unknown_vault_provider_failure_and_bad_shape(self):
         packet = _packet(vault='outside')
         self.assertEqual(self.request(packet).recv(64), read_wire.ERROR_TAG + b"unknown_vault")

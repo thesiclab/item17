@@ -185,6 +185,7 @@ class SasCeremony(gate_tests.Base):
         self.assertEqual(self.result(bad), "desk_sig")
         self.start.assert_not_called()
         card = self.begin(self.desk)
-        touch.touch_once(SignerClient(), RP_ID, self.signer.key, quiet_log("desk"), run=fido)
+        touch.Touch(SignerClient(), RP_ID, self.signer.key, quiet_log("desk"), str(self.devices.parent / "indicator.json"),
+                    run=fido).step()
         self.assertEqual(self.result(card), "SAS on")
         self.start.assert_called_once()

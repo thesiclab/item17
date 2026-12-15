@@ -189,13 +189,8 @@ fi
 
 
 def framework_files(repo):
-<<<<<<< HEAD
-    for dirname in ("common", "manifest", "mint", "gate", "bridge", "agentgateway", "client/item17_client",
-                    "sasmode", "sasmode/providers"):
-=======
     for dirname in ("common", "manifest", "mint", "gate", "bridge", "agentgateway", "client/item17_client", "sasmode",
-                    "alert", "keysweep"):
->>>>>>> origin/dev
+                    "sasmode/providers", "alert", "keysweep"):
         yield from sorted((repo / dirname).glob("*.py"))
     yield repo / "adapt/telegram_shim.py"
     yield repo / "heal/__init__.py"
@@ -1337,21 +1332,15 @@ def main(argv=None, *, repo):
                     if any(a.uid in block for block in delegated_ids()):
                         raise ValueError("notifier UID or GID is delegated to another user")
                     b = build_enroll(s, a.uid, a.chat, a.topic, str(root) if simulate else "")
-<<<<<<< HEAD
-                return run_bundle(b, root, simulate, fd)
+                rc = run_bundle(b, root, simulate, fd)
         finally:
             os.close(fd)
-=======
-                rc = run_bundle(b, root, simulate, fd)
-            finally:
-                os.close(fd)
         if a.action == "install" and rc == 0 and not simulate and Path(s.etc, "site.toml").exists():
             # The install ends with the secret sweep, now or later (until it has run once, Trailcam reminds).
             from keysweep import sweep
             return sweep.offer(s, s.fw_lib, command=f"sudo {s.fw_lib}/tools/item17-native sweep "
                                                     "(with Trailcam: trailcam item17 sweep)")
         return rc
->>>>>>> origin/dev
     except (OSError, ValueError, KeyError, config.SiteError, schema.ManifestError, subprocess.SubprocessError) as e:
         print(f"item17-native: {e}", file=sys.stderr)
         return 1

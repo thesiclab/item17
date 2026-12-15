@@ -91,14 +91,11 @@ def core_snippets(s: config.Site) -> dict[str, str]:
         # the alert sender's own bot: only with [alert] sender = "telegram"; the journal sender loads no credential
         "alert_credential": (f"LoadCredentialEncrypted=bot:/etc/credstore.encrypted/{s.prefix}-alert-bot\n"
                              if telegram else ""),
-<<<<<<< HEAD
         "sas_vault_order": f"BindsTo={timer}\nAfter={timer}\n" if vault else "",
         "sas_stop_order": "StopWhenUnneeded=yes\n" if vault else f"After={lease}\nBindsTo={lease}\n",
         "sas_stop_wake": "WakeSystem=yes\n" if vault else "",
         "sas_service": sas_service,
-=======
         "heal_polkit": _heal_polkit(s),
->>>>>>> origin/dev
     }
 
 
@@ -145,24 +142,19 @@ def values(s: config.Site) -> dict[str, str | None]:
         "HEAL_RESTART": ("[" + ", ".join(f'"{u}"' for u in heal_restart(s)) + "]") if s.v("heal", "enabled") else None,
         "HEAL_CASE_QUEUE": os.path.basename(paths.table(s)["HEAL_CASE_QUEUE"]) if s.v("heal", "enabled") else None,
     }
-<<<<<<< HEAD
     names = paths.table(s)
     for key in ("SAS_AUDIT_DIR", "SAS_EVENTS", "SAS_SWEEP_DIR", "SAS_UNIT"):
         v[key] = names[key]
     v["SAS_SWEEP_PUB"] = os.path.dirname(names["SAS_SWEEP_REPORT"])
     v["SAS_SWEEP_REPORT"] = names["SAS_SWEEP_REPORT"]
-=======
-    from common import paths
     from install import operator_docker
 
     docker = s.v("egress", "docker")
-    n = paths.table(s) if docker else {}
-    v.update({key: n.get(key) for key in ("DOCKER_SLICE", "DOCKER_LIB", "DOCKER_ETC")})
-    v["DOCKER_EGRESS_LOADER"] = n.get("EGRESS_LOADER")
+    v.update({key: names[key] if docker else None for key in ("DOCKER_SLICE", "DOCKER_LIB", "DOCKER_ETC")})
+    v["DOCKER_EGRESS_LOADER"] = names["EGRESS_LOADER"] if docker else None
     v["DOCKER_IP_ALLOW"] = " ".join(operator_docker.ip_allow(s)) if docker else None
     v["DOCKER_ENVIRONMENT"] = (" ".join(f"{k}={value}" for k, value in operator_docker.environment(s).items())
                                if docker else None)
->>>>>>> origin/dev
     for k, p in ports.items():
         v[f"PORT_{k.upper()}"] = str(p)
     return v

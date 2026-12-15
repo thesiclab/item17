@@ -165,8 +165,6 @@ SCHEMA: dict[str, dict[str, tuple[str, Any]]] = {
         "path": ("path", ""),
         "entry_points": ("table", {}),
     },
-<<<<<<< HEAD
-=======
     "jobs_store": {                             # reviewed releases for job classes (docs/jobs-store.md)
         "enabled": ("bool", False),
         "repository": ("str", ""),
@@ -200,7 +198,6 @@ SCHEMA: dict[str, dict[str, tuple[str, Any]]] = {
         "never": ("unitlist", []),              # unit patterns the healer and its agent never touch
         "repos": ("strlist", []),               # repositories allowed in a fixed verdict; the public agent opens no PRs
     },
->>>>>>> origin/dev
     "vault": {                                  # the vault front and door (docs/vault.md); no provider is required
         # name -> "<provider>:<vault id>", provider "pass" (Proton Pass, pass-cli) or "op" (1Password, op).
         # Example: { personal = "pass:AbC123", work = "op:xyz789" }. Empty: `item17 vault` has nothing to read.
@@ -219,8 +216,6 @@ SCHEMA: dict[str, dict[str, tuple[str, Any]]] = {
         # the fixed WebAuthn PRF / hmac-secret input of the operator's keys; changing it invalidates every enrolled key
         "prf_input": ("str", "item17/sas-factor/v1"),
     },
-<<<<<<< HEAD
-=======
     "upgrade": {
         "enabled": ("bool", False),
     },
@@ -238,7 +233,6 @@ SCHEMA: dict[str, dict[str, tuple[str, Any]]] = {
         "apt_guarded_packages": ("strlist", []),
         "reboot_busy_units": ("unitlist", []),
     },
->>>>>>> origin/dev
 }
 FREE_SECTIONS = ("adapters", "mcp")   # adapters.<name>: the adapter validates; mcp.servers.<name>: checked below
 MCP_KEYS = {"url", "host", "tls", "path", "credential", "read_tools", "create_tools", "oauth"}
@@ -411,9 +405,6 @@ def parse(doc: dict, source: str = "site.toml") -> "Site":
         op["host_label"] = s["name"]
     for p in REQUIRED_PORTS:
         out["ports"].setdefault(p, SCHEMA["ports"][p][1])
-<<<<<<< HEAD
-    _vault_and_sas(out["vault"], out["sas"], source)
-=======
     ss = out["slack_socket"]
     if ss["class"] and not NAME_RE.fullmatch(ss["class"]):
         raise SiteError(f"{source}: slack_socket.class must be a class name (or empty: the door is off)")
@@ -457,7 +448,6 @@ def parse(doc: dict, source: str = "site.toml") -> "Site":
         if "?" in archive_url:
             raise SiteError(f"{where}: the archive directory URL must not have a query")
         egress["docker_archive_url"] = archive_url.rstrip("/")
->>>>>>> origin/dev
     mcp = doc.get("mcp", {})
     if not isinstance(mcp, dict) or set(mcp) - {"servers"}:
         raise SiteError(f"{source}: [mcp] holds only [mcp.servers.<name>]")
@@ -513,14 +503,9 @@ def _vault_and_sas(vault: dict, sas: dict, source: str) -> None:
             raise SiteError(f"{source}: sas.vaults: {name} is not a {provider} vault in vault.vaults")
 
 
-<<<<<<< HEAD
-def _telegram_target(t: dict, where: str, when: str) -> None:
-    extra = set(t) - {"chat_id", "topic", "credential"}
-=======
 def _telegram_target(t: dict, where: str, when: str, *, topics: bool = False) -> None:
     """topics: the alert target may also route kinds to their own topics (`topics = { <alert kind> = <topic id> }`)."""
     extra = set(t) - {"chat_id", "topic", "credential"} - ({"topics"} if topics else set())
->>>>>>> origin/dev
     if extra:
         raise SiteError(f"{where}: unknown key(s) {', '.join(sorted(extra))}")
     chat = t.get("chat_id")
