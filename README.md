@@ -140,6 +140,7 @@ or connect to an authorization service. An indicator is not proof that a particu
 | `heal/`, `docs/heal.md` | an optional healer: every 5 minutes it repairs a fixed list (clear a stale failure report, restart a listed always-on unit, reload changed unit files), alerts the rest, and hands failures to a heal agent class when one is installed |
 | `hooks/session_gate.py` | the session hook: the guard each of the agent's tool calls passes through; denies what needs the window or a touch, with the way forward |
 | `adapt/approve_gate.py`, `common/door.py`, `tools/approve-enroll`, `templates/approve/@PREFIX@-approve.service` | the approval service: requests, the window, cards and cancel on one root-owned Unix socket (no network port); the doors' client; YubiKey enrolment |
+| `adapt/ops.py`, `tools/item17-ops`, [docs/ops.md](docs/ops.md) | the optional local ops door: fixed operations, Unix peer credentials, and single-use approvals |
 | `adapt/approve_exec.py`, `adapt/approve_gate_exec.py`, `adapt/approve_operator_wire.py` | the laptop executor: writes grants, the window and the tier list only after a verified proof; lock up |
 | `common/approve_enroll.py`, `tools/approve-master-set` | enrolment of approval keys and the 24-word recovery phrase |
 | `common/tiers.py`, `common/tiers_decide.py`, `templates/approve/`, `tools/tiers-seed` | the tier list (Free, Window, Touch per action), the pure decision for one call, and the laptop policy the list is seeded from |

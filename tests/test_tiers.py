@@ -40,7 +40,8 @@ class TestLaptopPolicy(unittest.TestCase):
         for rid, tier in (("root-script-run", "touch"), ("root-script-undo", "window"), ("root-script-keep", "free")):
             self.assertEqual(tiers.row(doc, rid)["tier"], tier)
         fixed = {r["id"] for r in doc["rows"] if r["fixed"]}
-        self.assertEqual(fixed, {"github-pr-merge", "sas-on", "upgrade-gate-approve", "jobs-install-watch"})
+        self.assertEqual(fixed, {"github-pr-merge", "sas-on", "upgrade-gate-approve", "jobs-install-watch",
+                                 "root-requester-disk"})
         self.assertTrue(all(tiers.row(doc, i)["tier"] == "touch" for i in fixed))
 
     def test_seed_refusals(self):

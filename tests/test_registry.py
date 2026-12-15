@@ -17,6 +17,7 @@ import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from adapt import ops_base, ops_verbs
 from common import config, registry
 from common.httpmini import Request
 from gate import verbs
@@ -27,7 +28,8 @@ from tests.helpers import ROOT
 
 EXAMPLE_PKG = os.path.join(ROOT, "examples", "site-package")
 EPS = ('{ adapters = "item17_example.adapters", compare_rules = "item17_example.compare", '
-       'generators = "fixture_plugin.generators", secret_patterns = "item17_example.secret_shapes" }')
+       'generators = "fixture_plugin.generators", secret_patterns = "item17_example.secret_shapes", '
+       'ops_verbs = "item17_example.ops_verbs" }')
 
 MANIFEST = """
 schema = 1
@@ -146,6 +148,16 @@ class ExamplePackage(unittest.TestCase):
         cls.ctx.__exit__(None, None, None)
         shutil.rmtree(cls.tmp, ignore_errors=True)
         purge()
+
+    def test_ops_extension_is_available_only_in_its_declared_table(self):
+        site = site_with(self.pkg, '\n[ops]\nenabled = true\ncallers = { worker = "agent", requester = "requester" }\n')
+        with ops_base.Context('worker', 20001, 42, None, site=site) as worker:
+            ops_verbs.validate(worker, 'example-check', [], 0)
+            plan = ops_verbs.prepare(worker, 'example-check', [], b'')
+            self.assertEqual(ops_verbs.checked_rows(worker, 'example-check', plan), ['root-example-check'])
+        with ops_base.Context('requester', 20002, 42, None, site=site) as requester:
+            with self.assertRaises(ops_base.Refusal):
+                ops_verbs.validate(requester, 'example-check', [], 0)
 
     def test_adapter_registered_and_parsed(self):
         self.assertEqual(registry.route_adapters(), ("zabbix",))

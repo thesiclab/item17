@@ -25,7 +25,7 @@ import shutil
 import subprocess
 import sys
 
-from common import config
+from common import config, paths
 
 STEPS = ("checks", "plan", "undo script first", "apply", "verify")
 
@@ -106,6 +106,16 @@ confirm() {
 }
 """
 
+# Ops mutations and framework bundles share this runtime lock when the ops door is installed.
+INSTALL_LOCK = r'''if [[ "$SIMULATE" != 1 && "${ITEM17_ROLLBACK:-}" != 1 && ( -e "$INSTALL_LOCK" || -L "$INSTALL_LOCK" ) ]]; then
+    lock_dir=${INSTALL_LOCK%/*}
+    [[ -d "$lock_dir" && ! -L "$lock_dir" && $(stat -c %u:%a "$lock_dir") == 0:755 &&
+       -f "$INSTALL_LOCK" && ! -L "$INSTALL_LOCK" && $(stat -c %u:%a:%h "$INSTALL_LOCK") == 0:600:1 ]] || die 'unsafe install lock'
+    exec {INSTALL_FD}<"$INSTALL_LOCK"
+    flock -n "$INSTALL_FD" || die 'another install or ops mutation is in progress'
+fi
+'''
+
 # A simulation may run the framework's own Python steps under another interpreter (SIM_PY: the tests' interpreter,
 # so a CI matrix leg tests its own Python and its own packages, not the host's /usr/bin/python3). Never in a real run.
 SIM_PY = r"""if [[ "$SIMULATE" == 1 && -n "${SIM_PY:-}" && -n "${PY:-}" ]]; then PY="$SIM_PY"; fi
@@ -141,6 +151,7 @@ class Bundle:
         self.rollback_on_failure = False
         self.undo_prelude = ""
         self.state_path = state_dir(self.site)
+        self.install_lock = paths.table(self.site)["INSTALL_LOCK"]
         self.apply = ""
         self.verify = ""
         self.undo = ""
@@ -173,6 +184,7 @@ class Bundle:
         out = [self._header(), PRELUDE]
         out.append('TS="${SIM_NOW:-${ITEM17_TS:-$(date +%Y%m%dT%H%M%S)}}"\n')
         out.append(f'STATE="$ROOT{self.state_path}"\n')
+        out.append(f'INSTALL_LOCK="{self.install_lock}"\n' + INSTALL_LOCK)
         out.append(f'UNDO="$STATE/undo-{self.ident}-$TS.sh"\n')
         for name, value in self.vars:
             out.append(f"{name}={q(value)}\n")
@@ -241,6 +253,7 @@ trap 'exit 143' TERM
                 + PRELUDE
                 + 'TS="@TS@"\n'
                 + f'STATE="$ROOT{self.state_path}"\n'
+                + f'INSTALL_LOCK="{self.install_lock}"\n' + INSTALL_LOCK
                 + "".join(f"{n}={q(v)}\n" for n, v in self.vars)
                 + "".join(f"{n}=({words(v)})\n" for n, v in self.arrays)
                 + SIM_PY
