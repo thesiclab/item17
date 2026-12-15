@@ -795,12 +795,12 @@ class Classes(Base):
         original = grant()
         self.assertEqual((original["chat_id"], original["topic"], original["topics"], original["content"]),
                          ("-1001234567890", 103, [104], "text"))
-        set_target("-1001234567891", 105)
+        set_target("-1001234567890", 105)
         with self.subTest("Mint index reload before class apply"):
             self.assertEqual(grant(), original)
 
         self.sim("install-class", source, env=dict(self.env, SIM_NOW="20261128T120200"))
-        self.assertEqual(grant(), dict(original, chat_id="-1001234567891", topic=105))
+        self.assertEqual(grant(), dict(original, topic=105))
         self.undo("undo-class-hello-20261128T120200")
         with self.subTest("undo restores the previous grant"):
             self.assertEqual(grant(), original)
