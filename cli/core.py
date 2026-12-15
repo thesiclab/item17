@@ -137,7 +137,7 @@ group_exists() { group_line "$1" >/dev/null; }
 RECORD_SH = GROUP_SH + r"""recorded_ok() { # a recorded file must be one of the framework's own paths (a damaged record never reaches others)
 	case "$1" in
 	*/../* | */.. | /usr/local/lib/"$PREFIX"-fw-install | /usr/local/lib/"$PREFIX"-fw-install/*) return 1 ;;
-	"$ETC"/* | /etc/systemd/system/"$PREFIX"-* | /etc/sysusers.d/"$PREFIX"-* | /etc/tmpfiles.d/"$PREFIX"-* | /usr/local/lib/"$PREFIX"-*) return 0 ;;
+	"$ETC"/* | /etc/systemd/system/"$PREFIX"-* | /etc/sysusers.d/"$PREFIX"-* | /etc/tmpfiles.d/"$PREFIX"-* | /usr/local/lib/"$PREFIX"-* | /etc/polkit-1/rules.d/50-"$PREFIX"-heal.rules) return 0 ;;
 	*) return 1 ;;
 	esac
 }
@@ -360,7 +360,7 @@ def build_install_core(s: "config.Site", fw_src: str, site_toml: str, agw_bin: s
     b.array("PROBE_FILES", sorted(probe))
     b.array("SYSUSERS", sorted(x for x in payload if x.startswith("/etc/sysusers.d/")))
     b.array("TMPFILES", sorted(x for x in payload if x.startswith("/etc/tmpfiles.d/")))
-    b.array("ALL_UNIT_FILES", sorted(os.path.basename(x) for x in payload if x.startswith("/etc/systemd/system/")))
+    b.array("ALL_UNIT_FILES", sorted(x for x in payload if x.startswith("/etc/systemd/system/")))
     b.var("SITE_ENV", f"{etc}/site.toml")
     b.var("CLIENT_STAMP_B64", client_stamp_b64(s))
     for k, v in site_files_b64(s).items():
@@ -443,7 +443,7 @@ info "note claude for Claude classes: ${CLAUDE_VER:-not copied}"
         "   $FW_LINK/SITE -> $SITE_ENV, the job client $FW_LINK/client stamped for prefix $PREFIX",
         "d. agentgateway $AGW_VERSION -> $AGW_DIR/$AGW_VERSION/agentgateway, link current -> $AGW_VERSION",
         "e. config: $SITE_ENV, $ETC/alert.json (sender $SENDER), $ETC/nft/, $ETC/jobs/, $ETC/agentgateway/config.yaml (generated)",
-        "f. unit files -> /etc/systemd/system: ${ALL_UNIT_FILES[*]}",
+        "f. unit files: ${ALL_UNIT_FILES[*]#/etc/systemd/system/}",
         "   + $PREFIX-agw.service.d/10-credentials.conf (${#CREDS[@]} credential(s))",
         "e2. chain probe: $PROBE_LINE",
         "g. claude: ${CLAUDE_VER:-not copied (no Claude binary given)}${CLAUDE_VER:+ -> /usr/local/lib/$PREFIX-claude/$CLAUDE_VER}",
@@ -548,8 +548,8 @@ chmod 0640 "$AGW_CFG"
 chown "root:$PREFIX-agw" "$AGW_CFG" 2>/dev/null || true
 
 info "f. units"
-for u in "${ALL_UNIT_FILES[@]}"; do
-	if [[ " ${PROBE_FILES[*]} " != *" /etc/systemd/system/$u "* ]]; then install_payload "/etc/systemd/system/$u"; fi
+for f in "${ALL_UNIT_FILES[@]}"; do
+	if [[ " ${PROBE_FILES[*]} " != *" $f "* ]]; then install_payload "$f"; fi
 done
 mkdirs_rec "/etc/systemd/system/$PREFIX-agw.service.d"
 before_write "/etc/systemd/system/$PREFIX-agw.service.d/10-credentials.conf"

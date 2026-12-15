@@ -551,6 +551,12 @@ def build(cls: str, jobs_dir: str, out_dir: str, sysv: System) -> str:
 # shared by the apply script and its undo: commands that change the RUNNING system are printed under SIMULATE=1, never
 # run (even when the simulation runs as root); the agentgateway config is always regenerated from the manifests
 # installed at that moment, never an old copy moved back
+JREAD_REGEN = r"""regen_jread() {
+	env "ITEM17_SITE=$ROOT$ETC/site.toml" "$PY" -I "$ROOT$FW_LINK/install/jread_policy.py" --root "${ROOT:-/}"
+}
+"""
+
+
 SCRIPT_HELPERS = r"""root_cmd() {
 	if [[ "$SIMULATE" == 1 ]]; then echo "    SIM (not run): $*"; return 0; fi
 	"$@"
@@ -565,7 +571,7 @@ regen_agw() {
 	chmod 0640 "$cfg"
 	chown "root:$PREFIX-agw" "$cfg" 2>/dev/null || true
 }
-"""
+""" + JREAD_REGEN
 
 
 def apply_script(m, paths_: list[str], creds: list[str] = ()) -> str:
@@ -580,7 +586,7 @@ def apply_script(m, paths_: list[str], creds: list[str] = ()) -> str:
     groups = []
     if m.publishes:
         groups.append(f"pub-{cls}")
-    if m.consumes_queue:
+    if m.consumes_queue and cls != schema.HEAL_AGENT_CLASS:
         groups.append(f"q-{m.queue_name}")
     files_list = "\n".join(f"  {p}" for p in paths_)
     rm_lines = "\n".join(f'rm -f "$ROOT{p}"' for p in paths_)
@@ -619,6 +625,7 @@ fi
 if [[ "${{#UNITS[@]}}" -gt 0 ]]; then root_cmd systemctl stop "${{UNITS[@]}}"; fi
 {rm_lines}
 regen_agw || echo "WARN: could not regenerate the agentgateway config; fix it before restarting"
+if [[ "$CLS" == "{schema.HEAL_AGENT_CLASS}" ]]; then regen_jread || echo "WARN: could not regenerate the journal policy"; fi
 root_cmd systemctl daemon-reload
 root_cmd systemctl restart "$PREFIX-mint.service" "$PREFIX-gate.service" "$PREFIX-agw.service"
 root_cmd userdel "$USER_NAME"
@@ -721,6 +728,7 @@ systemd-sysusers --root="${{ROOT:-/}}" "$ROOT/etc/sysusers.d/{_P()}-job-$CLS.con
 systemd-tmpfiles --root="${{ROOT:-/}}" --create "$ROOT/etc/tmpfiles.d/{_P()}-job-$CLS.conf"
 root_cmd passwd -l "$USER_NAME" >/dev/null 2>&1 || true
 regen_agw || die "the agentgateway config did not generate or validate (undo: sudo bash $UNDO)"
+if [[ "$CLS" == "{schema.HEAL_AGENT_CLASS}" ]]; then regen_jread || die "the journal policy did not generate (undo: sudo bash $UNDO)"; fi
 root_cmd systemctl daemon-reload
 root_cmd systemctl restart {_P()}-mint.service {_P()}-gate.service {_P()}-agw.service
 {_restart_lines()}if [[ -n "$TEST_UNIT" ]]; then
@@ -999,10 +1007,10 @@ def check(jobs_dir: str, sysv: System, operator_user_units: str | None = None) -
             diffs = [f"jread policy: {_E()}/jread.json is not JSON"]
         for d in diffs:
             bad(d)
-        if not diffs and any(m.journal_units for m in ms.values()):
+        if not diffs and any(m.journal_reads or m.unit_results for m in ms.values()):
             ok("jread policy: job entries match the manifests")
-    elif any(m.journal_units for m in ms.values()):
-        bad(f"jread policy: {_E()}/jread.json missing but a manifest lists journal_units")
+    elif any(m.journal_reads or m.unit_results for m in ms.values()):
+        bad(f"jread policy: {_E()}/jread.json missing but a manifest grants journal reads")
     if any("LimitCORE" not in m.hardening_opt_out for m in ms.values()):     # a plugin's own unit may set it too
         x, why = core_pattern_finding(sysv)
         if x == "bad":

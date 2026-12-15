@@ -18,10 +18,9 @@ ExecStart=@PY@ -I @FW_LIB@/heal/heal.py scan
 TimeoutStartSec=300
 Environment=PYTHONDONTWRITEBYTECODE=1 PYTHONNOUSERSITE=1
 UMask=0027
-# its ledger and state, its status file, the heal agent's case queue (writer, group q-heal-agent; only when the agent
-# class is installed) and its own verdict queue (it removes the verdicts it read)
-ReadWritePaths=/var/lib/@PREFIX@-heal /srv/pub/@PREFIX@-heal -/srv/queue/heal-agent -/srv/queue/@PREFIX@-heal
-SupplementaryGroups=q-heal-agent
+# The case queue is writable only when the class is installed.
+ReadWritePaths=/var/lib/@PREFIX@-heal /srv/pub/@PREFIX@-heal -/srv/queue/@HEAL_CASE_QUEUE@ -/srv/queue/@PREFIX@-heal
+SupplementaryGroups=q-@HEAL_CASE_QUEUE@
 NoNewPrivileges=yes
 CapabilityBoundingSet=
 AmbientCapabilities=

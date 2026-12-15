@@ -186,7 +186,7 @@ SCHEMA: dict[str, dict[str, tuple[str, Any]]] = {
         "restart": ("unitlist", []),            # always-on units it may restart; empty = the framework's services
         "scope": ("wordlist", []),              # more unit-name prefixes whose failures the heal agent looks at
         "never": ("unitlist", []),              # unit patterns the healer and its agent never touch
-        "repos": ("strlist", []),               # "owner/name" repositories the heal agent may open fix pull requests in
+        "repos": ("strlist", []),               # repositories allowed in a fixed verdict; the public agent opens no PRs
     },
     "vault": {                                  # the vault front and door (docs/vault.md); no provider is required
         # name -> "<provider>:<vault id>", provider "pass" (Proton Pass, pass-cli) or "op" (1Password, op).

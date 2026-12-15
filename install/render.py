@@ -84,6 +84,8 @@ class RenderError(Exception):
 
 def values(s: config.Site) -> dict[str, str | None]:
     """The core's placeholders; None = an optional part the site does not turn on (its templates are not rendered)."""
+    from common import paths
+
     ports = s.data["ports"]
     tz = s.v("site", "timezone")
     v = {
@@ -104,6 +106,7 @@ def values(s: config.Site) -> dict[str, str | None]:
         # the healer's daily line; None (its templates are not rendered) unless [heal] enabled
         "HEAL_DAILY": s.v("heal", "daily") if s.v("heal", "enabled") else None,
         "HEAL_RESTART": ("[" + ", ".join(f'"{u}"' for u in heal_restart(s)) + "]") if s.v("heal", "enabled") else None,
+        "HEAL_CASE_QUEUE": os.path.basename(paths.table(s)["HEAL_CASE_QUEUE"]) if s.v("heal", "enabled") else None,
     }
     for k, p in ports.items():
         v[f"PORT_{k.upper()}"] = str(p)

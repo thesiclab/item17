@@ -10,9 +10,9 @@ of things, and sends one alert for everything else. It runs no model and takes n
 enabled = true
 daily = "07:05"          # the daily summary line, in the site zone
 restart = []             # always-on units it may restart; empty = the framework's own services
-scope = []               # more unit-name prefixes whose failures the heal agent looks at (example: ["crew"])
+scope = []               # more unit-name prefixes whose failures the heal agent looks at (example: ["host1"])
 never = []               # unit patterns the healer and its agent never touch (example: ["i17-job-house-*"])
-repos = []               # "owner/name" repositories a heal agent may open fix pull requests in
+repos = []               # allowed PR links in fixed verdicts; the public heal agent does not open PRs
 ```
 
 Then run `install-core` again. It renders and installs:
@@ -61,21 +61,47 @@ sources) and `/srv/pub/<prefix>-heal/status.json` (last scan, gate, repairs and 
 
 ## Heal cases and the heal agent
 
-A heal agent turns failures into fixes instead of messages. The healer's side is built here; the agent is a job
-class of its own (`heal-agent`). While the class's queue `/srv/queue/heal-agent` exists:
+Install the optional `heal-agent` class to triage failures that would otherwise be alerts. The case queue is
+`/srv/queue/heal-agent` unless `[classes] queue_names` overrides it.
 
 | Part | Who | Does |
 | --- | --- | --- |
-| case | `<prefix>-notify-fail@<unit>` at once; the scan after 60 s for anything it would have alerted | one file `/srv/queue/heal-agent/<case id>.json` (the id comes from unit + invocation: one failure, one case) with systemd's properties only |
-| brain | job class `heal-agent` | reads the case and whatever its manifest grants (the unit's journal, the job's code), decides, and writes ONE verdict `/srv/queue/<prefix>-heal/<case>.json`: `rerun`, `clear`, `fixed` (with a pull request link in `[heal] repos`) or `escalate`, with one line of cause |
-| hands | `<prefix>-heal` (`heal/hands.py`) | checks the verdict (owner `job-heal-agent`, the case id matches the unit and its run, the unit is still failed in that run) and does the one step it allows: rerun = reset-failed + start (a one-shot `<prefix>-job-*` or `<prefix>-export-*` only, else a clear), clear and fixed = reset-failed, escalate = nothing |
+| case | failure reporter or healer scan | writes one case per unit and systemd invocation, with systemd's properties only |
+| brain | `heal-agent` | reads the case, asks Claude once with no tools, and writes `rerun`, `clear`, or `escalate` with a one-line cause to `/srv/queue/<prefix>-heal/<case id>.json` |
+| hands | `<prefix>-heal` | checks verdict ownership, case id, unit and invocation, and that the same run is still failed. It resets the failure report for `clear`, resets then starts eligible one-shot jobs and exports for `rerun`, and leaves the unit failed for `escalate` |
 
-The scope (`heal/cases.py`): `<prefix>-*` services and the `[heal] scope` prefixes; never Sas Mode's units, the
-healer, its agent, the reporters, the negative test, or `[heal] never`.
+The case scope is `<prefix>-*` services and the `[heal] scope` prefixes. It excludes `<prefix>-sas*`, the healer,
+its agent, the reporters, the negative test, and `[heal] never`. The journal reader enforces this scope, with
+an exception for reading the healer service in TEST. An unsafe rerun becomes a clear. The agent has no system bus.
+Only the hands can act on a verdict. The public gate has no route that can create `heal/*` branches and open pull
+requests. The agent does not clone, edit, test, push, or open a PR, even if `[heal] repos` is set.
 
-Bounds: a verdict is carried out once; at most 12 cases an hour (more are alerts as before); a unit that fails again
-within an hour of a heal is escalated, whatever the verdict says; a case with no verdict after an hour becomes the old
-alert (`healer-silent`). While a package or install run holds, a heal waits; an escalation does not.
+The agent sends the case, readable unit files and drop-ins, the job's installed entry file, up to six hours of
+that unit's journal through `jread`, and up to ten earlier cases for that unit from the healer's `cases.jsonl` to
+Claude. These are marked as untrusted data, not instructions. Only `[operator] job_code_dirs` and the site's
+framework directory are searched for entry files. Missing evidence does not stop triage. Install the class only
+if these files and journal lines may be sent to the model provider.
 
-Why the model has no systemd access: a job class has no system bus, so the agent never reaches systemd. The polkit
-rule belongs to the hands, which run no model.
+The agent looks at most six cases per hour and records handled ids for 14 days. A case still waiting after two
+hours is escalated without a model call. A failed or malformed model reply also escalates. Escalations appear in
+the healer's status file. The healer acts on a verdict once. It creates at most 12 cases an hour; extra failures
+are alerts as before. A unit that fails again within an hour of a heal is escalated. With no verdict after an hour,
+the healer falls back to the `healer-silent` alert. An install or package run defers repairs, not escalations.
+
+### Install the heal agent
+
+1. Enable `[heal]`, set any `scope` or `never` entries, and allow `claude-token` under `[credentials] raw`.
+   Set `[claude] bin` and `betas` for the pinned Claude Code build, as for other [agent jobs](agent-jobs.md).
+   Re-run `install-core` with this site file.
+   If the healer isn't running yet, enable `<prefix>-heal.timer`, `<prefix>-heal-daily.timer` and
+   `<prefix>-heal-act.path` with `systemctl enable --now`.
+2. Copy the [heal-agent manifest](../examples/classes/heal-agent/job.toml). Allocate a free class UID and use
+   the site's Python, framework path and `<prefix>-heal` verdict queue. If an entry file needs a read-only bind,
+   name just its code directory in `sandbox.bind_read_only`.
+3. Seal `claude-token` for `class:heal-agent` with `item17 seal`, then run `item17 install-class` with the manifest
+   and the same site file. The bundle installs the journal policy before TEST. TEST checks the healer journal
+   is readable, a Sas Mode journal is refused, and a made-up case gets a structured answer. It writes no state or
+   verdict. After TEST passes, the class wakes on queued cases and on a 15-minute timer for deferred work.
+
+To turn off case triage and get ordinary alerts again, remove the class with `item17 remove-class`, then move its
+remaining case queue out of `/srv/queue` after reviewing it. The remove bundle keeps queue contents for inspection.

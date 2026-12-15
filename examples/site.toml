@@ -138,7 +138,7 @@ daily = "07:05"                  # the daily summary line, in the site zone
 restart = []                     # always-on units it may restart; empty = the framework's own services
 scope = []                       # more unit-name prefixes whose failures a heal agent looks at
 never = []                       # unit patterns the healer and its agent never touch (example: ["homebox-job-house-*"])
-repos = []                       # "owner/name" repositories a heal agent may open fix pull requests in
+repos = []                       # allowed PR links in fixed verdicts; the public heal agent does not open PRs
 
 [vault]                          # the vault front (docs/vault.md); optional, no provider is required
 vaults = {}                      # name -> "pass:<vault share id>" (Proton Pass) or "op:<vault id>" (1Password)

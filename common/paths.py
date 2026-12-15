@@ -115,6 +115,10 @@ def table(s: "config.Site | None" = None) -> dict:
         "OPS_RUNTIME": f"/run/{p}-ops",
         "OPS_STATE": f"/var/lib/{p}-ops",
         "OPS_LOG": f"/var/log/{p}-ops",
+        "JREAD_SOCKET": f"/run/{p}-jread/read.sock",
+        "HEAL_CASE_QUEUE": "/srv/queue/" + s.v("classes", "queue_names").get("heal-agent", "heal-agent"),
+        "HEAL_VERDICT_QUEUE": f"/srv/queue/{p}-heal",
+        "HEAL_CASES_LOG": f"/srv/pub/{p}-heal/cases.jsonl",
     }
 
 
