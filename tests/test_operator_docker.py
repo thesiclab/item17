@@ -105,9 +105,11 @@ class UnitAudit(unittest.TestCase):
                 self.assertFalse(any(path.startswith("docker/") for path in render.render(site)))
 
     def test_dns_and_proxy_follow_the_selected_site(self):
-        site = config.loads(SITE + EGRESS.replace("127.0.0.8:8080", "127.0.0.9:3128") + "allow_dns = true\n")
+        site = config.loads(SITE + EGRESS.replace("127.0.0.8:8080", "127.0.0.9:3128") +
+                            'allow_dns = true\ndns_address = "127.0.0.54"\n')
         unit = render.render(site)[f"docker/{UNIT}"]
-        self.assertIn("127.0.0.53/32", unit)
+        self.assertIn("127.0.0.54/32", unit)
+        self.assertNotIn("127.0.0.53/32", unit)
         self.assertIn("127.0.0.9/32", unit)
         self.assertIn(f"HTTPS_PROXY=http://{docker.SLIRP_GATEWAY}:3128", unit)
         with TmpDir() as root:
@@ -115,7 +117,7 @@ class UnitAudit(unittest.TestCase):
             self.assertEqual(self.audit(root, site=site), [])
             self.assert_finding(self.audit(root), "IPAddressAllow=")
             self.assert_finding(self.audit(root), "Environment=")
-            self.install(root, unit=unit.replace(" 127.0.0.53/32", ""))
+            self.install(root, unit=unit.replace(" 127.0.0.54/32", " 127.0.0.53/32"))
             self.assert_finding(self.audit(root, site=site), "IPAddressAllow=")
 
     def test_install_left_after_removing_the_proxy_is_a_finding(self):

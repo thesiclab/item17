@@ -210,6 +210,7 @@ class SubsRoute(unittest.TestCase):
             text = f.read()
         if port:
             text = text.replace("fetch_shim = 15130\n", "fetch_shim = 15130\nwallet = 15140\n", 1)
+        text += '\n[telegram.targets]\nwallet-subs = { chat_id = "-1001234567890", topic = 107 }\n'
         return config.loads(text, "wallet-site.toml")
 
     def test_the_gate_builds_only_the_two_calls(self):

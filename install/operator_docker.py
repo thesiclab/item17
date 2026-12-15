@@ -16,7 +16,6 @@ _BRIDGE = ipaddress.IPv4Network(BRIDGE_SUBNET)
 BRIDGE_CIDR = f"{_BRIDGE.network_address + 1}/{_BRIDGE.prefixlen}"
 SLIRP_GATEWAY_CIDR = "10.0.2.2/32"
 SLIRP_GATEWAY = SLIRP_GATEWAY_CIDR.split("/", 1)[0]
-DNS_ADDRESS = "127.0.0.53"
 UNIT_MAX_BYTES = 16 * 1024
 UID_MAX = 2**32 - 2
 
@@ -36,7 +35,7 @@ def ip_allow(s: config.Site) -> list[str]:
     if host != "127.0.0.1":
         addresses.append("127.0.0.1/32")  # the host-side source socket initially targets the slirp loopback alias
     if s.v("egress", "allow_dns"):
-        addresses.append(f"{DNS_ADDRESS}/32")
+        addresses.append(s.v("egress", "dns_address") + "/32")
     return list(dict.fromkeys(addresses))
 
 

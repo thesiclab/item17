@@ -29,8 +29,7 @@ publishes = true
 pub_readers = ["operator"]
 
 [routes.telegram]
-chat_id = "-1001234567890"
-topic = 106
+target = "key-sweep"                    # configure [telegram.targets] in site.toml
 verbs = ["sendMessage"]
 max_bytes = 4096
 content = "text"

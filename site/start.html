@@ -101,8 +101,7 @@ reads_pub = ["publish-report"]
 [routes.anthropic]
 
 [routes.telegram]
-chat_id = "-1001234567890"
-topic = 102
+target = "claude-digest"
 verbs = ["sendMessage"]
 max_bytes = 4000
 content = "text"
@@ -110,7 +109,7 @@ content = "text"
 [credentials]
 raw = ["claude-token"]</code></pre>
     </div>
-    <p><a href="https://github.com/thesiclab/item17/blob/main/examples/classes/claude-digest/job.toml">Read the complete example manifest</a>. Replace the example chat and topic, supply your own digest script with a dry-run mode, and seal the two credentials separately. The manifest schedules the job for weekdays.</p>
+    <p><a href="https://github.com/thesiclab/item17/blob/main/examples/classes/claude-digest/job.toml">Read the complete example manifest</a>. Set the chat and topic for <code>claude-digest</code> in <code>[telegram.targets]</code> in site.toml, supply your own digest script with a dry-run mode, and seal the two credentials separately. The manifest schedules the job for weekdays.</p>
     </section>
 
     <p class="sr-only" id="copy-status" role="status"></p>

@@ -780,6 +780,52 @@ class Classes(Base):
         self.assert_nothing_live()
         shellcheck_bundle(self, self.out)
 
+    def test_installed_telegram_destination_changes_only_with_class_apply(self):
+        from manifest.schema import ManifestIndex
+
+        self.install_core()
+        self.sim("seal", "telegram-bot-token", "--for", "gateway", input_="fixture\n")
+        site_path = os.path.join(self.d, "site.toml")
+        self.env["ITEM17_SITE"] = site_path
+        site_text = read(self.site)
+
+        def set_target(chat=None, topic=0):
+            text = site_text
+            if chat is not None:
+                text += f'\n[telegram.targets]\nreports = {{ chat_id = "{chat}", topic = {topic} }}\n'
+            for p in (site_path, self.p("/etc/i17/site.toml")):
+                with open(p, "w", encoding="utf-8") as f:
+                    f.write(text)
+
+        def grant():
+            with config.using(config.load(site_path)):
+                index = ManifestIndex.from_dir(self.p("/etc/i17/jobs"))
+                return index.for_unit("i17-job-hello.service").tctx()["telegram"]
+
+        source = self.manifest()
+        with open(source, "a", encoding="utf-8") as f:
+            f.write('\n["routes"."telegram"]\n"target" = "reports"\ncontent = "text"\ntopics = [104]\n')
+        set_target("-1001234567890", 103)
+        self.sim("install-class", source, env=dict(self.env, SIM_NOW="20261128T120100"))
+        original = grant()
+        self.assertEqual((original["chat_id"], original["topic"], original["topics"], original["content"]),
+                         ("-1001234567890", 103, [104], "text"))
+        set_target("-1001234567890", 105)
+        with self.subTest("Mint index reload before class apply"):
+            self.assertEqual(grant(), original)
+
+        self.sim("install-class", source, env=dict(self.env, SIM_NOW="20261128T120200"))
+        self.assertEqual(grant(), dict(original, topic=105))
+        self.undo("undo-class-hello-20261128T120200")
+        with self.subTest("undo restores the previous grant"):
+            self.assertEqual(grant(), original)
+
+        set_target()
+        with self.subTest("unrelated class operations after alias removal"):
+            self.sim("install-class", self.manifest("other", uid=30011),
+                     env=dict(self.env, SIM_NOW="20261128T120300"))
+            self.assertEqual(grant(), original)
+
     def test_undo_of_a_new_class_removes_the_folders_it_made(self):
         """Issue #19: the undo of install-class (new) removes the folders its install made, when empty."""
         self.install_core()

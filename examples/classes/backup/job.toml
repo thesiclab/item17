@@ -23,8 +23,7 @@ idle_priority = true
 runtime_max_sec = 14400
 
 [routes.telegram]
-chat_id = "-1001234567890"
-topic = 104
+target = "backup"                       # configure [telegram.targets] in site.toml
 verbs = ["sendMessage"]
 max_bytes = 600
 content = "restricted"
