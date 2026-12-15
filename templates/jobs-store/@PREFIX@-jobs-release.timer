@@ -1,0 +1,11 @@
+[Unit]
+Description=Check for job-code releases
+
+[Timer]
+OnBootSec=1min
+OnCalendar=*:0/15
+Persistent=yes
+Unit=@PREFIX@-jobs-release.service
+
+[Install]
+WantedBy=timers.target

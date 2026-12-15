@@ -1,0 +1,12 @@
+{
+  "$comment": "Heal-agent triage runs without tools. The command also disables tools and session persistence.",
+  "disableAllHooks": true,
+  "disableClaudeAiConnectors": true,
+  "enableAllProjectMcpServers": false,
+  "permissions": {
+    "defaultMode": "dontAsk",
+    "disableBypassPermissionsMode": "disable",
+    "denyInsteadOfPrompting": true,
+    "deny": ["Bash", "Read", "Edit", "Write", "Glob", "Grep", "NotebookEdit", "WebFetch", "WebSearch", "Task", "Agent"]
+  }
+}

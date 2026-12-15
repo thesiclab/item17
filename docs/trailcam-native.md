@@ -21,6 +21,13 @@ unless there is a valid, unexpired Sas lease, in which case it shows the remaini
 the root-published lease at `/srv/pub/trailcam-mode/status.json`; Sas Mode itself is installed separately.
 Native uninstall removes the indicator, not the lease.
 
+## Secret sweep
+
+When the install has passed, it asks to run the secret sweep: keys your user can read, group by group, each with one
+question and a recommended action (door, delete, redact, allowlist, skip); values are never shown. Answer `later`
+to run it another time with `tools/item17-native sweep` from the installed tool (Trailcam: `trailcam item17
+sweep`); Trailcam reminds you until it has run once. See [key-sweep.md](key-sweep.md#the-sweep-with-you-at-install).
+
 ## First service: Telegram notifier
 
 1. Prepare a dedicated Telegram bot and add it only to the receiving chat, with permission to post there. Get the numeric chat ID and, for a forum, the numeric thread ID. Omit `--topic` for an ordinary chat; this binds the default/no-thread destination. Use a dedicated unused numeric UID in 20000–29999. The bot token must not be in the checkout, shell history, environment, or arguments.
@@ -43,6 +50,23 @@ Doors let the operator's session use an HTTP service without holding its key. Ad
 `tools/item17-native door add|remove|doctor` and `seal NAME --for HOST --test PATH`, as root from the installed tool
 (`/usr/local/lib/trailcam-fw`); see [doors.md](doors.md). A door needs the tier list, so install the approval service
 first.
+
+## Approval page
+
+The install stages the approval page (`trailcam-approve-web.service`, its account and its certificate timer) but does
+not start it. After `[approve] rp_id` is set and `trailcam-approve.service` runs, turn it on as root from the
+installed tool:
+
+```sh
+tools/item17-native approve-page setup --operator operator --listen 100.64.0.1 --device phone=100.64.0.7
+```
+
+It sets `[approve] web_user`, `listen` and `operator_devices` (each `--device NAME=IP` may cancel from the page),
+installs the listener on `listen`:443, restarts the approval service, gets the certificate with `[approve] cert_tool`
+(or uses the pair installed by hand in `/etc/trailcam/approve/tls` when `cert_tool = ""`) and starts the listener.
+Its TEST asks `https://<rp_id>/healthz` over TLS on `listen`. Its undo turns the page off and restores `site.toml`.
+Phone alerts (Web Push) need the full install: a native grant never holds a raw credential, so the push class
+cannot run here; laptops get phone approvals later through Trailcam's phone relay. The away reminder still alerts.
 
 ## Remove
 

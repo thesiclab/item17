@@ -36,7 +36,10 @@ def core_units(s: "config.Site") -> list[str]:
 
 def service_users(s: "config.Site") -> list[str]:
     p = s.prefix
-    return [f"{p}-mint", f"{p}-gate", f"{p}-agw", f"{p}-adapt", f"{p}-alert", f"{p}-jread"]
+    users = [f"{p}-mint", f"{p}-gate", f"{p}-agw", f"{p}-adapt", f"{p}-alert", f"{p}-jread"]
+    if s.v("scripts", "enabled"):
+        users += [f"{p}-scripts", f"{p}-run-plan"]
+    return users
 
 
 def _git_checkout(src: str) -> bool:
@@ -134,7 +137,7 @@ group_exists() { group_line "$1" >/dev/null; }
 RECORD_SH = GROUP_SH + r"""recorded_ok() { # a recorded file must be one of the framework's own paths (a damaged record never reaches others)
 	case "$1" in
 	*/../* | */.. | /usr/local/lib/"$PREFIX"-fw-install | /usr/local/lib/"$PREFIX"-fw-install/*) return 1 ;;
-	"$ETC"/* | /etc/systemd/system/"$PREFIX"-* | /etc/sysusers.d/"$PREFIX"-* | /etc/tmpfiles.d/"$PREFIX"-* | /usr/local/lib/"$PREFIX"-*) return 0 ;;
+	"$ETC"/* | /etc/systemd/system/"$PREFIX"-* | /etc/sysusers.d/"$PREFIX"-* | /etc/tmpfiles.d/"$PREFIX"-* | /usr/local/lib/"$PREFIX"-* | /etc/polkit-1/rules.d/50-"$PREFIX"-heal.rules) return 0 ;;
 	*) return 1 ;;
 	esac
 }
@@ -251,13 +254,15 @@ def site_files_b64(s: "config.Site") -> dict[str, str]:
 
     return {"SITE_GW_B64": b64(client_stamp.site_gw(s)),
             "JOB_SETTINGS_B64": b64(claude_settings.render(s)),
-            "JOB_SETTINGS_EDIT_B64": b64(claude_settings.render(s, edit=True))}
+            "JOB_SETTINGS_EDIT_B64": b64(claude_settings.render(s, edit=True)),
+            "JOB_SETTINGS_AGENT_B64": b64(claude_settings.render(s, agent=True))}
 
 
 # the shell lines that write them, after the stamp (install-core and upgrade)
 SITE_FILES_SH = r"""	printf '%s' "$SITE_GW_B64" | base64 -d >"$ROOT$FW_DIR.new/client/item17_client/site_gw.py"
 	printf '%s' "$JOB_SETTINGS_B64" | base64 -d >"$ROOT$FW_DIR.new/install/claude/job-settings.json"
 	printf '%s' "$JOB_SETTINGS_EDIT_B64" | base64 -d >"$ROOT$FW_DIR.new/install/claude/job-settings-edit.json"
+	printf '%s' "$JOB_SETTINGS_AGENT_B64" | base64 -d >"$ROOT$FW_DIR.new/install/claude/job-settings-agent.json"
 """
 
 
@@ -266,8 +271,12 @@ def alert_json(s: "config.Site") -> str:
     if s.v("alert", "sender") == "journal":
         return json.dumps({"sender": "journal", "host": host}) + "\n"
     tg = s.v("alert", "telegram")
-    # the same bytes install-core wrote: printf '{"chat_id": "%s", "topic": %d, "host": "%s"}\n'
-    return '{"chat_id": "%s", "topic": %d, "host": "%s"}\n' % (tg["chat_id"], int(tg.get("topic", 0)), host)
+    # the same bytes install-core wrote: printf '{"chat_id": "%s", "topic": %d, "host": "%s"}\n'; per-kind topics,
+    # when the site names any, are appended as one more key
+    line = '{"chat_id": "%s", "topic": %d, "host": "%s"' % (tg["chat_id"], int(tg.get("topic", 0)), host)
+    if tg.get("topics"):
+        line += ', "topics": ' + json.dumps(tg["topics"], sort_keys=True)
+    return line + "}\n"
 
 
 def probe_files(s: "config.Site", fw_src: str) -> dict[str, str]:
@@ -337,6 +346,8 @@ def build_install_core(s: "config.Site", fw_src: str, site_toml: str, agw_bin: s
     b.var("OPERATOR", s.operator)
     # install-core's tmpfiles make the operator's queue folder unless a class took it over (render.core_snippets)
     b.var("OPERATOR_QUEUE_LINE", "" if s.operator in s.v("classes", "queue_names").values() else "1")
+    b.array("RUN_DIRS", [f"/srv/pub/{p}-scripts", f"/srv/pub/{p}-scripts/runs", f"/srv/pub/{p}-scripts/requests",
+                         f"/srv/queue/{p}-scripts", f"{etc}/scripts"] if s.v("scripts", "enabled") else [])
     b.var("PROBE_CLASS", probe_cls)
     b.var("PROBE_USER", f"job-{probe_cls}")
     b.var("PROBE_UID", s.uid_min + 1)
@@ -349,7 +360,7 @@ def build_install_core(s: "config.Site", fw_src: str, site_toml: str, agw_bin: s
     b.array("PROBE_FILES", sorted(probe))
     b.array("SYSUSERS", sorted(x for x in payload if x.startswith("/etc/sysusers.d/")))
     b.array("TMPFILES", sorted(x for x in payload if x.startswith("/etc/tmpfiles.d/")))
-    b.array("ALL_UNIT_FILES", sorted(os.path.basename(x) for x in payload if x.startswith("/etc/systemd/system/")))
+    b.array("ALL_UNIT_FILES", sorted(x for x in payload if x.startswith("/etc/systemd/system/")))
     b.var("SITE_ENV", f"{etc}/site.toml")
     b.var("CLIENT_STAMP_B64", client_stamp_b64(s))
     for k, v in site_files_b64(s).items():
@@ -432,7 +443,7 @@ info "note claude for Claude classes: ${CLAUDE_VER:-not copied}"
         "   $FW_LINK/SITE -> $SITE_ENV, the job client $FW_LINK/client stamped for prefix $PREFIX",
         "d. agentgateway $AGW_VERSION -> $AGW_DIR/$AGW_VERSION/agentgateway, link current -> $AGW_VERSION",
         "e. config: $SITE_ENV, $ETC/alert.json (sender $SENDER), $ETC/nft/, $ETC/jobs/, $ETC/agentgateway/config.yaml (generated)",
-        "f. unit files -> /etc/systemd/system: ${ALL_UNIT_FILES[*]}",
+        "f. unit files: ${ALL_UNIT_FILES[*]#/etc/systemd/system/}",
         "   + $PREFIX-agw.service.d/10-credentials.conf (${#CREDS[@]} credential(s))",
         "e2. chain probe: $PROBE_LINE",
         "g. claude: ${CLAUDE_VER:-not copied (no Claude binary given)}${CLAUDE_VER:+ -> /usr/local/lib/$PREFIX-claude/$CLAUDE_VER}",
@@ -474,6 +485,7 @@ for f in "${TMPFILES[@]}"; do install_payload "$f"; done
 # the operator's queue folder comes from tmpfiles: recorded before it is made, like a folder this run made (#19);
 # the undo removes it only when empty, and uninstall --purge never empties it (its requests are the operator's)
 if [[ -n "$OPERATOR_QUEUE_LINE" && ! -e "$ROOT/srv/queue/$OPERATOR" ]]; then rec "dir /srv/queue/$OPERATOR/"; fi
+for d in "${RUN_DIRS[@]}"; do [[ -e "$ROOT$d" ]] || rec "dir $d/"; done
 if [[ "${#TMPFILES[@]}" -gt 0 ]]; then root_cmd systemd-tmpfiles --create "${TMPFILES[@]}"; fi
 
 info "c. framework $FW_VERSION -> $FW_DIR"
@@ -536,8 +548,8 @@ chmod 0640 "$AGW_CFG"
 chown "root:$PREFIX-agw" "$AGW_CFG" 2>/dev/null || true
 
 info "f. units"
-for u in "${ALL_UNIT_FILES[@]}"; do
-	if [[ " ${PROBE_FILES[*]} " != *" /etc/systemd/system/$u "* ]]; then install_payload "/etc/systemd/system/$u"; fi
+for f in "${ALL_UNIT_FILES[@]}"; do
+	if [[ " ${PROBE_FILES[*]} " != *" $f "* ]]; then install_payload "$f"; fi
 done
 mkdirs_rec "/etc/systemd/system/$PREFIX-agw.service.d"
 before_write "/etc/systemd/system/$PREFIX-agw.service.d/10-credentials.conf"
@@ -688,6 +700,9 @@ else
 	echo "      created (${MADE_USERS[*]:-none}), then reload and restart the core units. The framework stays installed."
 fi
 confirm
+if grep -qxF "new /etc/systemd/system/$PREFIX-scripts.service" "$RUNREC"; then
+	root_cmd systemctl disable --now "$PREFIX-scripts.service" "$PREFIX-run-local.socket" || true
+fi
 if ((FIRST == 1)); then
 	root_cmd systemctl stop "$PREFIX-adapt.socket" || true # the trigger first: no "triggering units are still active"
 	root_cmd systemctl disable --now "${UNITS[@]}" || true
@@ -759,11 +774,12 @@ def build_uninstall(s: "config.Site", purge: bool = False) -> Bundle:
     b.var("UID_HI", s.uid_max)
     b.array("UNITS", core_units(s))
     # the accounts uninstall may remove, and only those install-core recorded as created
-    b.array("SERVICE_USERS", service_users(s))
+    b.array("SERVICE_USERS", service_users(s) + ([] if s.v("scripts", "enabled") else [f"{p}-scripts", f"{p}-run-plan"]))
     # the framework's own state; /srv/pub and /srv/queue are shared host folders: only what install-core created
     # there, and folders a class of this site's uid block left, are purged (PURGE_SRV, found by the checks)
     b.array("PURGE_PATHS", [f"/var/lib/{p}-mint", etc, f"/etc/credstore.encrypted/{p}-agw",
                             f"/etc/credstore.encrypted/{p}-alert-bot", f"{s.fw_lib}.d", state_dir(s)])
+    b.array("RUN_STATE_DIRS", [f"/var/lib/{p}-run", f"/var/lib/{p}-scripts"])
     b.var("OPERATOR", s.operator)
     b.checks = r"""RECORD="$STATE/install-core.files"
 check "not a Trailcam native install" test ! -e "$ROOT$ETC/native-owner" -a ! -L "$ROOT$ETC/native-owner"
@@ -815,6 +831,9 @@ RECORD_COPY="$(mktemp)"
 cp "$RECORD" "$RECORD_COPY"
 root_cmd systemctl stop "$PREFIX-adapt.socket" || true # the trigger first: no "triggering units are still active"
 root_cmd systemctl disable --now "${UNITS[@]}" || true
+if grep -qxF "file /etc/systemd/system/$PREFIX-scripts.service" "$RECORD_COPY"; then
+	root_cmd systemctl disable --now "$PREFIX-scripts.service" "$PREFIX-run-local.socket" || true
+fi
 root_cmd systemctl disable --now "$PREFIX-job-gw-probe.timer" 2>/dev/null || true
 n=0
 while IFS=' ' read -r kind path; do
@@ -829,6 +848,9 @@ info "removed $n recorded file(s) and version folder(s)"
 rm -f "$ROOT$ETC/stage1-signoff"
 if [[ "$PURGE" == 1 ]]; then
 	for d in "${PURGE_SRV[@]}"; do if [[ "$d" == /srv/*/?* ]]; then rm -rf -- "$ROOT$d"; info "purged $d"; fi; done
+	if grep -qxF "file /etc/systemd/system/$PREFIX-scripts.service" "$RECORD_COPY"; then
+		PURGE_PATHS+=("${RUN_STATE_DIRS[@]}")
+	fi
 	for d in "${PURGE_PATHS[@]}"; do if [[ "$d" == /?* ]]; then rm -rf -- "$ROOT$d"; info "purged $d"; fi; done
 fi
 # folders install-core created, deepest first, each only if it is empty now

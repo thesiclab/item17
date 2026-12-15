@@ -40,3 +40,5 @@ The pieces, and who runs them:
 - `compare.py`: two TEST compare rules for the example classes (`item17 migrate` uses them).
 - `secret_shapes.py`: token shapes of the site's own services. The gate refuses them in Telegram messages and the job
   client's scrub removes them, next to the core's shapes.
+- `ops_verbs.py`: a fixed read-only verb for the optional [ops door](../../docs/ops.md). Add
+  `ops_verbs = "item17_example.ops_verbs"` to `entry_points` to see it in the full caller table.

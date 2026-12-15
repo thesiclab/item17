@@ -1,0 +1,84 @@
+#!/usr/bin/python3 -I
+# SPDX-License-Identifier: Apache-2.0
+"""approve-push-key: set up phone alerts for approvals (docs/approve.md, Phone alerts). Root, at the terminal.
+
+  approve-push-key            plan, y/N, then:
+    1. the subscriptions folder /srv/pub/<prefix>-approve-push (root:job-<push class> 0750: the approval service
+       writes, the push class reads);
+    2. a new VAPID key (EC P-256, made by openssl in memory), sealed for the push class only
+       (`item17 seal vapid-key --for class:<push class>`); the private key is never written in the clear;
+    3. its public half to /etc/<prefix>/approve/push.json (root 0644), which the approval page hands the browser;
+    TEST: push.json parses and holds the key just sealed.
+
+The push class is `[approve] push_class` in site.toml; `vapid-key` must be in `[credentials] raw`. Run it again to
+replace the key: every phone then opts in again (their subscriptions name the old key).
+"""
+
+import grp
+import json
+import os
+import subprocess
+import sys
+import tempfile
+
+ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+sys.path.insert(0, ROOT)
+from common import config, paths  # noqa: E402
+from jobs.approve_push import push  # noqa: E402
+
+ENV = {"PATH": "/usr/bin:/bin", "LC_ALL": "C"}
+
+
+def main() -> int:
+    if os.geteuid() != 0:
+        print("approve-push-key: run as root", file=sys.stderr)
+        return 2
+    s = config.site()
+    cls = s.v("approve", "push_class")
+    if not cls:
+        print("approve-push-key: set [approve] push_class in site.toml first", file=sys.stderr)
+        return 2
+    folder = os.path.dirname(paths.APPROVE_PUSH_SUBS)
+    pub_path = paths.APPROVE_ETC + "/push.json"
+    try:
+        gid = grp.getgrnam(f"job-{cls}").gr_gid
+    except KeyError:
+        print(f"approve-push-key: no group job-{cls}: install the push class first", file=sys.stderr)
+        return 2
+    print(f"Plan: folder {folder} (root:job-{cls} 0750); a new VAPID key sealed for class {cls}; "
+          f"its public half to {pub_path}. Phones that opted in before must opt in again.")
+    if input("Go? [y/N] ").strip().lower() != "y":
+        print("Nothing changed.")
+        return 1
+    os.makedirs(folder, mode=0o750, exist_ok=True)
+    os.chown(folder, 0, gid)
+    os.chmod(folder, 0o750)
+    print(f"Made {folder}.", flush=True)
+    pem = subprocess.run(["/usr/bin/openssl", "genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:P-256"],
+                         stdout=subprocess.PIPE, env=ENV, timeout=30, check=True).stdout
+    with tempfile.TemporaryDirectory() as d:          # root 0700: the key's public half only is read from it
+        kp = os.path.join(d, "key.pem")
+        fd = os.open(kp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "wb") as f:
+            f.write(pem)
+        public = push.b64u(push.public_key_raw(kp))
+    subprocess.run([os.path.join(ROOT, "tools/item17"), "seal", "vapid-key", "--for", f"class:{cls}", "--run"],
+                   input=pem, timeout=120, check=True)
+    del pem
+    print("Sealed vapid-key for the class.", flush=True)
+    tmp = pub_path + ".new"
+    with open(tmp, "w") as f:
+        f.write(json.dumps({"v": 1, "vapid_public": public}, separators=(",", ":")) + "\n")
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, pub_path)
+    with open(pub_path) as f:
+        if json.load(f) != {"v": 1, "vapid_public": public}:
+            print("TEST failed: push.json does not hold the new key", file=sys.stderr)
+            return 1
+    print(f"TEST passed: {pub_path} holds the new key. Restart the push class "
+          f"(systemctl restart {s.prefix}-job-{cls}.service), then turn on Phone alerts on the page.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

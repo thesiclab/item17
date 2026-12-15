@@ -61,9 +61,14 @@ state_binds = {}                 # class -> state folders outside /var/lib it bi
 bin = "/usr/local/lib/i17-claude/current/claude"
 betas = []                       # anthropic-beta values the pinned Claude Code may send (`betas = ["@claude-code"]`)
 
+# [codex]                        # only for agent jobs with a site-provided openai gateway route
+# bin = "/usr/local/lib/i17-codex/current/codex"
+
 [alert]
 sender = "journal"               # or "telegram" (its own bot, not behind the gateway)
 telegram = {}                    # with telegram: { chat_id = "-1001234567890", topic = 0, credential = "alert-bot" }
+                                 # optional per-kind topics: topics = { check = 101, job-failed = 102 } (alert kind ->
+                                 # topic id; a kind not listed, or a topic Telegram refuses, goes to `topic`)
 
 [probe]
 schedule = "05:30"               # the chain probe, in the site zone
@@ -91,11 +96,59 @@ request_life_s = 7200            # a parked request waits this long for a touch
 max_pending = 50                 # waiting requests at most
 door_users = []                  # system users whose processes may park actions (the doors)
 signer_users = []                # system users that may deliver a proof (a touch service); root always may
+away_reminder_s = 900            # one alert (a link, never the request's words) when a touch has waited this long; 0 = off
+web_user = ""                    # the approval page's service user (docs/approve.md); empty = no page
+listen = ""                      # the page's own private IPv4 (port 443), e.g. "100.64.0.1"; empty = no page
+operator_devices = {}            # devices that may cancel from the page: { phone = "100.64.0.7" } (private IPv4s)
+cert_tool = "/usr/bin/tailscale" # issues the page's certificate (tools/approve-cert); "" = install the pair by hand
+push_class = ""                  # the job class that sends phone alerts (examples/classes/approve-push); "" = none
 
 [site_package]                   # optional: your private adapters, rules and plugins (examples/site-package)
 path = ""                        # empty = no site package
 entry_points = {}                # e.g. { adapters = "mysite.adapters", compare_rules = "mysite.compare" }
 
+<<<<<<< HEAD
+=======
+[upgrade]                        # examples/upgrade/config.json and docs/upgrade.md
+enabled = false                  # set true after installing the per-host keys and the approval service
+
+[remote]                         # examples/remote/config.json and docs/remote-door.md
+enabled = false                  # set true after installing the isolated door and the approval service
+
+# [jobs_store]                   # optional: approved releases for job classes (docs/jobs-store.md)
+# enabled = false
+# repository = ""                # for release polling, e.g. "example-org/jobs"; empty = local staging only
+# release_tag_re = 'r-[0-9a-f]{7}' # release tags end in the first seven hex digits of their commit
+# watch_classes = []             # e.g. ["weekly-report"]; these changes always need a touch
+# private_parts = []             # e.g. ["private-report"]; one group-readable store per named class
+# review = false                 # wait for the separate script-review class when enabled
+[scripts]                        # optional: local, reviewed root scripts (docs/approve-to-run.md)
+enabled = false
+review_class = "script-review"   # a class name (example: "script-review")
+max_run_s = 3600                 # maximum execution seconds
+wait_human_s = 900               # maximum additional seconds for an operator action; 0 disables waiting
+test_credentials = []           # allow names from the root-owned scripts/test_credentials.json
+# test_credentials = ["example-test-token"]
+
+[egress]                         # optional egress proxy and rootless Docker (docs/docker.md)
+proxy = ""                       # e.g. "127.0.0.1:8080"; empty = no proxy
+allow_dns = false                # allow Docker to query the local DNS stub
+docker = false                   # true requires proxy and a separate item17 docker-install
+docker_archive_url = ""          # e.g. "https://example.com/docker/static/linux/x86_64"
+
+[slack_socket]                   # optional: the Slack Socket Mode door (docs/slack-socket.md); on with [ports] slack_socket
+class = ""                       # the one class whose queue gets the events (example: "chat-bot"); empty = off
+events = ["app_mention"]         # Events API event types written to the queue; the rest are acknowledged and dropped
+
+[heal]                           # optional: the healer (docs/heal.md)
+enabled = false
+daily = "07:05"                  # the daily summary line, in the site zone
+restart = []                     # always-on units it may restart; empty = the framework's own services
+scope = []                       # more unit-name prefixes whose failures a heal agent looks at
+never = []                       # unit patterns the healer and its agent never touch (example: ["homebox-job-house-*"])
+repos = []                       # allowed PR links in fixed verdicts; the public heal agent does not open PRs
+
+>>>>>>> origin/dev
 [vault]                          # the vault front (docs/vault.md); optional, no provider is required
 vaults = {}                      # name -> "pass:<vault share id>" (Proton Pass) or "op:<vault id>" (1Password)
                                  # (example: { personal = "pass:AbC123", work = "op:xyz789" })
@@ -110,9 +163,32 @@ provider_sha256 = ""             # the provider executable's SHA-256, required w
 tpm_pcrs = "7"                   # PCRs the TPM share is sealed to; "" = host key only
 prf_input = "item17/sas-factor/v1"   # the keys' fixed PRF input; changing it voids every enrolled key
 
+<<<<<<< HEAD
+=======
+[ops]                            # local fixed operations (docs/ops.md)
+enabled = false
+callers = {}                     # e.g. { operator = "agent", requester = "requester" }
+data_roots = []                  # e.g. ["/srv/example-data"]
+private_roots = []               # e.g. ["/srv/example-private"]
+protected_users = []             # e.g. ["example-user"]; root and [operator] user are always protected
+firewall_cidrs = []              # e.g. ["192.0.2.0/24"]
+network_interfaces = []         # e.g. ["eth1"], for netcfg reconfigure
+apt_guarded_packages = []        # e.g. ["example-package"], extra removal guards
+reboot_busy_units = []           # e.g. ["example-maintenance.service"]
+
+>>>>>>> origin/dev
 # [mcp.servers.example]          # one table per MCP server the mcp route may reach
 # url = "https://mcp.example.com/mcp"   # plain http only to loopback or a lan_cidrs address
 # credential = "example-mcp"
 # read_tools = ["search"]
 
+# [mcp.servers.example-oauth]    # optional OAuth transport; no credential or create_tools
+# url = "https://mcp.example.com/mcp"
+# read_tools = ["search"]
+# oauth = { issuer = "https://mcp.example.com", scope = "mcp", resource = "", port = 15170, callback_port = 18647 }
+# To override discovery, add authorize, token and/or register HTTPS URLs to the oauth table.
+
 # [adapters.example]             # one table per site adapter; the adapter validates it
+
+# [credentials.rotating]          # optional; also list this name in [credentials] raw above
+# cli-session = "example-job"     # one rotating credential per class; default: none

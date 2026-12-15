@@ -6,6 +6,73 @@ change only with a migration note.
 
 ## Unreleased
 
+- [Rotating job credentials](docs/rotating-credentials.md) can re-seal a refreshed CLI session after a run.
+- Add the optional [upgrade adapter](docs/upgrade.md): one Touch for a checked batch, with per-host keys and run records.
+- Add the optional [remote door](docs/remote-door.md) for approved systemd, Docker, Compose and Kubernetes changes.
+- The optional [job code store](docs/jobs-store.md) installs verified releases after approval and candidate TESTs, with one rollback.
+- [Approve to run](docs/approve-to-run.md): one touch runs a reviewed root-script bundle in a restricted unit. The executor checks what changed and can plan the saved undo.
+- The [script-review class](docs/script-review.md) snapshots and lints submissions, then publishes a Claude attestation for the exact bundle.
+- Optional [rootless Docker](docs/docker.md) for the operator, with a pinned installer and a dedicated egress lock.
+- New `[egress]` settings for the local proxy and the optional DNS exception.
+- The YubiKey connector ([docs/approve.md](docs/approve.md#the-yubikey-connector),
+  [#164](https://github.com/thesiclab/item17/issues/164)): the desk key can stay plugged into the operator's own
+  computer; a tap-only connector there (`connector/trailcam_connector.py`) signs through the approval page, and the
+  touch service checks the assertion and co-signs. Enrol it with `adapt/approve_connector.py --enrol`.
+- The [wallet door](docs/wallet.md): a Safe owned by your hardware wallet, with a Zodiac Roles v2 role that lets a
+  sealed door key pay x402 and send to allowlisted addresses inside on-chain caps (Free); everything else is a Safe
+  transaction signed on the hardware wallet. Automatic fallback to the Safe Allowance Module, Lock up sweeps the pocket
+  money, subscriptions paid by the new agent-free `wallet-subs` job class (core route `wallet-subs`). New door-file key
+  `"money": true` (Free write rows, loopback signer only), new optional `[ports] wallet`, `tools/item17-wallet`.
+- The secret sweep with you ([key-sweep.md](docs/key-sweep.md#the-sweep-with-you-at-install)): `item17 sweep` and
+  `item17-native sweep` scan as the operator (read-only, no network), group what they find and ask one question per
+  group: move into a door, delete, redact (backup, re-scan, shred), allowlist with a reason, or skip. Never a value
+  on screen. Every install ends with it, now or later; `item17 doctor` reminds until it has run once. The
+  allowlist is the weekly key sweep's.
+- The OAuth MCP relay rebuilds every answer from known fields, offers only tools a session listed, can let the
+  server's read-only hints decide when `read_tools` is empty, and refreshes after a 401
+  ([#138](https://github.com/thesiclab/item17/issues/138)).
+- Native install: ships the approval page, its account and its certificate units (not started) and the alert
+  sender the approval service needs to start; `tools/item17-native approve-page setup --listen IP
+  [--device NAME=IP]` turns the page on ([trailcam-native.md](docs/trailcam-native.md#approval-page),
+  [#161](https://github.com/thesiclab/item17/issues/161)). Phone alerts stay with the full install.
+- MCP routes can use an [operator-enrolled OAuth grant](docs/mcp-oauth.md) through a read-only loopback relay.
+- The vault front, `item17 vault` ([docs/vault.md](docs/vault.md),
+  [#143](https://github.com/thesiclab/item17/issues/143)): a vault door with Proton Pass and 1Password as optional
+  providers, a keep list of readable items, a registry of never-exported items, tier rows `vault-read`,
+  `vault-list`, `vault-put`, `vault-login`, and `item17 install-vault`. Values are Sas Mode only and go only into
+  a command: `item17 vault get --exec NAME ... -- <command>` masks them in its output. New site keys `[vault]`
+  (`vaults`, `default`, `pass_cli`, `op`) and `[sas]` (`vault_provider`, `vaults`, `provider_sha256`, `tpm_pcrs`,
+  `prf_input`; empty `vault_provider` keeps Sas Mode root only). Sas Mode's teardown now also kills every
+  `<prefix>-sas-run-*.scope`, so no command started with a value outlives the lease.
+- An optional [healer](docs/heal.md): every 5 minutes it clears stale failure reports, restarts listed always-on
+  units and reloads changed unit files, and sends one alert for everything else. It never starts a one-shot unit
+  and never touches Sas Mode units ([#133](https://github.com/thesiclab/item17/issues/133)).
+- The optional [heal-agent class](docs/heal.md#heal-cases-and-the-heal-agent) triages failed units with tool-free Claude and leaves rerun, clear or escalate verdicts for the healer.
+- Phone alerts for approvals: a phone opts in on the approval page with its own passkey; the approve-push class
+  sends one payload-free Web Push per phone when something new waits (`[approve] push_class`, gateway route
+  `webpush`, `tools/approve-push-key`).
+- The approval page: approve, deny, cancel, open the window, edit tiers and add or remove keys from a phone over
+  HTTPS on the site's private address, installable as an app (`adapt/approve_web.py`, `[approve] web_user`, `listen`,
+  `operator_devices`, `cert_tool`). `tools/approve-enroll LABEL` enrols the first phone key through the page;
+  `tools/approve-cert` renews its certificate.
+- Desk touch: the touch service writes the circle's state (`/srv/pub/<prefix>-approve/indicator.json`: red, green,
+  grey) for a status light or kiosk, and one touch approves every batchable waiting item. A touch that has waited
+  `[approve] away_reminder_s` (default 15 minutes) sends one alert with a link to the page, never the request's words.
+- Schedule headless Claude or Codex jobs from a Markdown brief, with published reports and optional Telegram summaries.
+- Approvals: a signed Deny (phone passkey or security key) ends a waiting request, and the same call stays refused
+  for the rest of that request's life even if its row moves to Free. The approval socket has a role for the
+  approval page's service (`[approve] web_user`). Cards mask names in `METHOD /path` summaries.
+- Alerts: `[alert.telegram] topics` sends each alert kind to its own Telegram topic; a kind not listed, or a topic
+  Telegram refuses, goes to the default topic.
+- Key sweep ([docs/key-sweep.md](docs/key-sweep.md), [#131](https://github.com/thesiclab/item17/issues/131)): a
+  weekly gitleaks scan, run as the operator's user with no network and a read-only file system, of every credential
+  that user can read outside the doors (homes, `/srv`, `/tmp`, `/var/tmp`, git history). Job class `key-sweep`
+  publishes the report (path, line, kind and fingerprint per finding; never a value) and sends the counts to
+  Telegram. Site config `/etc/<prefix>/key-sweep.toml` holds the roots, excludes and the allowlist with reasons.
+- An optional [Slack Socket Mode door](docs/slack-socket.md): a receiver holds a Slack app's socket and writes the
+  events a site lists to one class's queue, so the class needs no internet egress
+  ([#136](https://github.com/thesiclab/item17/issues/136)).
+- Add the opt-in [ops door](docs/ops.md) for fixed local operations with peer-selected callers, live tiers, single-use approvals, and an audit chain.
 - Native Trailcam installs stage [Sas Mode](docs/sas-mode.md): one dedicated touch grants an hour of foreground
   root commands in the operator's session. Commands are logged before running; Lock up and `/sas off` end the lease.
 - Native Trailcam installs show **Credentials locked** when there is no valid Sas lease and show the remaining

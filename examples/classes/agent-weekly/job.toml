@@ -1,0 +1,42 @@
+# A weekly disk-use review from a read-only snapshot. Values are fake.
+schema = 1
+class = "agent-weekly"
+uid = 20060
+description = "Review the latest disk-use snapshot and report paths at or above 85%"
+command = ["/usr/bin/python3", "-I", "/usr/local/lib/i17-fw/tools/agent_job.py"]
+
+[helpers]
+test = ["/usr/bin/python3", "-I", "/usr/local/lib/i17-fw/tools/agent_job.py", "--test"]
+
+[schedule]
+on_calendar = ["Mon *-*-* 08:00:00"]
+
+[agent]
+engine = "claude"
+brief = "/srv/jobs/agent-weekly/brief.md"
+time_limit_sec = 1800
+notify = true
+
+[sandbox]
+runtime_max_sec = 2400
+bind_read_only = ["/srv/jobs/agent-weekly"]
+
+[sandbox.hardening_opt_out]
+MemoryDenyWriteExecute = "Claude Code needs writable and executable memory for its JavaScript JIT at startup"
+
+[io]
+publishes = true
+pub_readers = ["operator"]
+
+[routes.anthropic]
+betas = ["@claude-code"]
+
+[routes.telegram]
+chat_id = "-1001234567890"
+topic = 103
+verbs = ["sendMessage"]
+max_bytes = 4000
+content = "text"
+
+[credentials]
+raw = ["claude-token"]

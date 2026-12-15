@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: Apache-2.0
+[Unit]
+Description=@PREFIX_TITLE@ approval page certificate renewal, weekly
+
+[Timer]
+OnCalendar=Sun 04:10@TZ_SUFFIX@
+Persistent=true
+
+[Install]
+WantedBy=timers.target

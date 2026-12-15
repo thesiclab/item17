@@ -48,11 +48,14 @@ def table(s: "config.Site | None" = None) -> dict:
         "AGW_CONFIG": f"{s.etc}/agentgateway/config.yaml",     # the generated agentgateway config
         "APPROVE_STATE": f"/var/lib/{p}-approve",              # exec/ (0700) and gate/ (0755, read by the doors)
         "APPROVE_SOCKET": f"/run/{p}-approve/approve.sock",    # the approval service's one Unix socket
+        "APPROVE_ENROLL": f"/run/{p}-approve-enroll",          # open only while approve-enroll adds a first browser key
+        "APPROVE_PUSH_SUBS": f"/srv/pub/{p}-approve-push/subscriptions.json",  # phones that opted in (push class reads)
+        "APPROVE_INDICATOR": f"/srv/pub/{p}-approve/indicator.json",  # the touch circle's state (desk touch service)
         "SAS_APPROVAL_SOCKET": f"/run/{p}-sas-approval/approval.sock",
         "SAS_STATUS": f"/srv/pub/{p}-mode/status.json",       # the root-published Sas lease
         "SAS_BOOT_ID": f"/run/{p}-mode/boot-id",              # for readers with ProcSubset=pid
         "SAS_COMMAND_SOCKET": f"/run/{p}-sas-elevate/command.sock",
-        "SAS_COMMAND_LOG": f"/var/log/{p}-elevate/root-commands.jsonl",
+        "SAS_COMMAND_LOG": f"/var/lib/{p}-elevate/root-commands.jsonl",
         "SAS_ROOT_COMMAND": f"/usr/local/bin/{p}-sas-root",
         "SAS_UNIT": f"{p}-sas.service",
         "SAS_ELEVATE_UNIT": f"{p}-sas-elevate.service",
@@ -66,12 +69,18 @@ def table(s: "config.Site | None" = None) -> dict:
         "FETCH_HOST_HEADER": f"x-{p}-fetch-host",
         "PREFIX": p,
         "PY": s.python,
+<<<<<<< HEAD
+=======
+        "OAUTH_ETC": f"{s.etc}/mcp-oauth",
+        "OAUTH_CREDSTORE": f"/etc/credstore.encrypted/{p}-agw",          # the gateway's credstore: oauth-<server>/ grants
+>>>>>>> origin/dev
         "VAULT_USER": f"{p}-vault",                           # the vault door's service user (docs/vault.md)
         "VAULT_SOCKET": f"/run/{p}-vault/door.sock",
         "VAULT_ETC": f"{s.etc}/vault",                         # auth.json and keep.json, root-owned
         "VAULT_STATE": f"/var/lib/{p}-vault",
         "VAULT_LOG": f"/var/log/{p}-vault/reads.jsonl",
         "SAS_READ_SOCKET": f"/run/{p}-sas/read.sock",          # the Sas broker's vault reads (only while On)
+<<<<<<< HEAD
         "SAS_RUN_DIR": f"/run/{p}-sas",
         "SAS_CONTROL_SOCKET": f"/run/{p}-sas/control.sock",
         "SAS_AUDIT_DIR": f"/var/lib/{p}-sas",
@@ -83,6 +92,61 @@ def table(s: "config.Site | None" = None) -> dict:
         "SAS_TPM_SHARE": f"/etc/credstore.encrypted/{p}-sas/{p}-sas-tpm-share",
         "SAS_EVENTS": f"/srv/pub/{p}-mode/events",
         "SAS_STOP_TIMER": f"{p}-sas-stop.timer",
+=======
+        "UPGRADE_CONFIG": f"{s.etc}/upgrade/config.json",
+        "UPGRADE_STATE": f"/var/lib/{p}-upgrade",
+        "REMOTE_CONFIG": f"{s.etc}/remote/config.json",
+        "REMOTE_STATE": f"/var/lib/{p}-remote",
+        "REMOTE_RUNTIME": f"/run/{p}-remote",
+        "REMOTE_SOCKET": f"/run/{p}-remote/remote.sock",
+        "APPROVE_GATE_STATE": f"/var/lib/{p}-approve/gate",
+        "JOBS_STORE": f"/usr/local/lib/{p}-jobs",
+        "JOBS_PRIVATE_STORE": f"/usr/local/lib/{p}-jobs-private",
+        "JOBS_RUN": f"/usr/local/lib/{p}-jobs/run",
+        "JOBS_CURRENT": f"/usr/local/lib/{p}-jobs/current",
+        "JOBS_CANDIDATE": f"/usr/local/lib/{p}-jobs/candidate",
+        "JOBS_INSTALL_USER": f"{p}-jobs-install",
+        "JOBS_INSTALL_QUEUE": f"/srv/queue/{p}-jobs-install",
+        "JOBS_INSTALL_STATE": f"/var/lib/{p}-jobs-install",
+        "JOBS_REVIEW_IN": f"/srv/queue/{p}-jobs-install-review",
+        "JOBS_REVIEW_OUT": "/srv/pub/script-review/jobs",
+        "JOBS_REVIEW_PRIVATE_OUT": "/var/lib/script-review/state/jobs-private",
+        "JOBS_RELEASE_SPOOL": "/var/lib/jobs-release/state",
+        "INSTALL_LOCK": f"/run/{p}-lock/install.lock",
+        "RUN_STATE": f"/var/lib/{p}-run",
+        "RUN_LOCAL_SOCKET": f"/run/{p}-run/exec.sock",
+        "RUN_PEER_USER": f"{p}-scripts",
+        "RUN_PLAN_USER": f"{p}-run-plan",
+        "RUN_PUB": f"/srv/pub/{p}-scripts",
+        "RUN_INBOX": f"/srv/queue/{p}-scripts",
+        "RUN_REVIEW_PUB": f"/srv/pub/{s.v('scripts', 'review_class')}",
+        "RUN_REVIEW_QUEUE": "/srv/queue/" + s.v("classes", "queue_names").get(
+            s.v("scripts", "review_class"), s.v("scripts", "review_class")),
+        "RUN_REVIEW_USER": f"job-{s.v('scripts', 'review_class')}",
+        "RUN_JOBS_REVIEW_QUEUE": f"/srv/queue/{p}-jobs-install-review",
+        "RUN_INSTALL_DIR": f"/usr/local/lib/{p}-fw-install",
+        "RUN_ETC": f"{s.etc}/scripts",
+        "RUN_REQUESTS": f"/srv/pub/{p}-scripts/requests",
+        "OPS_SOCKET": f"/run/{p}-ops/ops.sock",
+        "OPS_RUNTIME": f"/run/{p}-ops",
+        "OPS_STATE": f"/var/lib/{p}-ops",
+        "OPS_LOG": f"/var/log/{p}-ops",
+        "JREAD_SOCKET": f"/run/{p}-jread/read.sock",
+        "HEAL_CASE_QUEUE": "/srv/queue/" + s.v("classes", "queue_names").get("heal-agent", "heal-agent"),
+        "HEAL_VERDICT_QUEUE": f"/srv/queue/{p}-heal",
+        "HEAL_CASES_LOG": f"/srv/pub/{p}-heal/cases.jsonl",
+        "DOCKER_UNIT": f"{p}-rootless-docker.service",
+        "DOCKER_SLICE": f"{p}docker.slice",
+        "DOCKER_RUNTIME_DIR": f"/run/{p}-rootless-docker",
+        "DOCKER_LIB": f"/usr/local/lib/{p}-rootless-docker",
+        "DOCKER_ETC": f"{s.etc}-rootless-docker",
+        "DOCKER_DATA": f"/var/lib/{p}-rootless-docker",
+        "DOCKER_UNIT_FILE": f"/etc/systemd/system/{p}-rootless-docker.service",
+        "DOCKER_SLICE_FILE": f"/etc/systemd/system/{p}docker.slice",
+        "EGRESS_LOADER": f"{p}-{s.operator}-egress.service",
+        "ROTATING_RUNTIME": f"/run/{p}-cred",
+        "ROTATING_STATE": f"/run/{p}-reseal",
+>>>>>>> origin/dev
     }
 
 

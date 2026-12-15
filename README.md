@@ -84,6 +84,12 @@ are clean-up and undo gaps, mostly on the existing-setup (migrate) path.
   [docs/existing-setup.md](docs/existing-setup.md).
 - **Empty Trailcam pipe**: [docs/trailcam-native.md](docs/trailcam-native.md). Install only the native pipe and status
   reader with `tools/item17-native`, then optionally enroll a Telegram notifier for one chat and topic.
+- **Scheduled agent jobs**: [docs/agent-jobs.md](docs/agent-jobs.md). Give Claude or Codex a brief and a timer;
+  the job publishes a report and can notify a Telegram topic.
+- **Job code store**: [docs/jobs-store.md](docs/jobs-store.md). Verify, approve, test and roll back releases of job code.
+- **Rotating credentials**: [docs/rotating-credentials.md](docs/rotating-credentials.md). Re-seal a CLI session after a job refreshes it.
+- **Failure triage**: [docs/heal.md](docs/heal.md#heal-cases-and-the-heal-agent). The optional heal agent asks Claude
+  about a failed unit and leaves a bounded verdict for the healer.
 
 Every root subcommand writes a script, prints its plan, asks `Go ahead? [y/N]`, writes its undo first and verifies
 after. `--simulate --root DIR` runs the same script against a temp root.
@@ -105,9 +111,10 @@ The site provider is trusted Python code, installed read-only and run without pr
 grant or extend access. Return `None` for unknown (including stale or unverified state). For a verified state
 return a dictionary: `mode` (`locked` or `active`), `seconds_left` (`None` or a positive integer up to 86400),
 and `valid_for_ms` (positive integer bounded by the authority's freshness and, if active, its actual expiry).
-This framework does not publish a credential-mode record. If your broker removes its record on teardown,
-your adapter can use `client/lease_status.py` with its trusted directory opener, an independent check that
-the broker has stopped, and the usual validator for present records. A missing file alone proves nothing.
+The native Trailcam installer ships a site adapter that reads the local Sas lease. For that authority, only a
+verified, fresh lease means Sas is active. Other authorities can supply their own adapter with `--provider`.
+If your broker removes a record on teardown, use an independent check that it has stopped before reporting
+`locked`. A missing record alone is not a general proof that the broker has stopped.
 
 Clients connect to `/run/trailcam-credential-status/status.sock`, send nothing and read one JSON object to EOF.
 An empty response is unknown, not locked. The endpoint belongs to root and the client's primary group, mode
@@ -127,14 +134,25 @@ or connect to an authorization service. An indicator is not proof that a particu
 | `alert/` `jread/` `install/` `backup/` `inventory/` `migrate/` | alerts, journal reader, checks, backup class, inventory, migration |
 | `templates/` | unit, nft, sysusers and tmpfiles templates (`@PREFIX@` and friends) |
 | `adapt/aws_ebs.py`, `docs/aws-ebs.md` | an optional AWS login adapter: grow a cloud data volume and its filesystem through fixed verbs, with an identity the session never holds |
+| `adapt/upgrade.py`, `common/upgrade_verbs.py`, [docs/upgrade.md](docs/upgrade.md) | batch approval for checked upgrade proposals and the fixed verb table shared with the host gate |
+| `adapt/remote_door.py`, `tools/item17-remote`, [docs/remote-door.md](docs/remote-door.md) | a local approval door for fixed SSH and Kubernetes changes, without giving the operator's session the service credentials |
+| `agentgateway/oauth_mcp.py`, [docs/mcp-oauth.md](docs/mcp-oauth.md) | use an operator-enrolled OAuth grant on a read-only MCP route |
+| `wallet/`, `tools/item17-wallet`, `docs/wallet.md` | an optional wallet door: a Safe owned by your hardware wallet; the agent pays inside on-chain caps, everything else waits for the device |
+| `adapt/vault_*.py`, `docs/vault.md` | an optional vault front: `item17 vault`, a door to Proton Pass and 1Password; values only in Sas Mode and only into a command, masked in its output |
 | `common/upgrade_verbs.py`, `docs/upgrade.md` | the upgrade gate's verb table: the fixed strings an upgrade adapter sends to a host's forced-command gate, their deny lists and the gate's answer (the adapter and the host gate come next) |
+| `adapt/slack_socket.py`, `docs/slack-socket.md` | an optional Slack Socket Mode door: holds a Slack app's socket for one class and writes the events it lists to that class's queue, so the class needs no internet egress |
+| `heal/`, `docs/heal.md` | an optional healer: every 5 minutes it repairs a fixed list (clear a stale failure report, restart a listed always-on unit, reload changed unit files), alerts the rest, and hands failures to a heal agent class when one is installed |
+| `templates/docker/`, [docs/docker.md](docs/docker.md) | optional rootless Docker for the operator with proxy-only egress |
 | `hooks/session_gate.py` | the session hook: the guard each of the agent's tool calls passes through; denies what needs the window or a touch, with the way forward |
 | `adapt/approve_gate.py`, `common/door.py`, `tools/approve-enroll`, `templates/approve/@PREFIX@-approve.service` | the approval service: requests, the window, cards and cancel on one root-owned Unix socket (no network port); the doors' client; YubiKey enrolment |
+| `adapt/ops.py`, `tools/item17-ops`, [docs/ops.md](docs/ops.md) | the optional local ops door: fixed operations, Unix peer credentials, and single-use approvals |
 | `adapt/approve_exec.py`, `adapt/approve_gate_exec.py`, `adapt/approve_operator_wire.py` | the laptop executor: writes grants, the window and the tier list only after a verified proof; lock up |
 | `common/approve_enroll.py`, `tools/approve-master-set` | enrolment of approval keys and the 24-word recovery phrase |
 | `common/tiers.py`, `common/tiers_decide.py`, `templates/approve/`, `tools/tiers-seed` | the tier list (Free, Window, Touch per action), the pure decision for one call, and the laptop policy the list is seeded from |
 | `common/approve_canon.py`, `common/approve_verify.py`, `common/approve_desk.py`, `docs/approve.md` | the approval core: canonical records and the verifier of a touch (WebAuthn assertion, recovery phrase, one touch for a batch) the root executor runs before it acts |
-| `examples/` | a commented `site.toml` and five example classes |
+| `adapt/run_exec.py`, [Approve to run](docs/approve-to-run.md), [Script review](docs/script-review.md) | review an exact root-script bundle, approve its plan with one touch, and check the resulting changes |
+| `keysweep/`, `docs/key-sweep.md` | the key sweep: a weekly gitleaks scan as the operator's user (read-only, no network) of every credential it can read outside the doors, the class that reports it, and the sweep with the user every install ends with (`item17 sweep`) |
+| `examples/` | a commented `site.toml` and example classes |
 | `tests/` | component tests with fakes; no test reads the host it runs on |
 | `tools/scrub-check --allow tools/scrub-allow.txt .` | the privacy check this repository runs on itself (the command CI runs; the tool needs a tree or `--text FILE`) |
 

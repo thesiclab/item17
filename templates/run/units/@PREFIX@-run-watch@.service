@@ -1,0 +1,24 @@
+[Unit]
+Description=Verify reviewed script run %i
+
+[Service]
+User=root
+ExecStart=@PY@ -I @FW_LIB@/adapt/run_exec.py watch %i
+StateDirectory=@PREFIX@-run
+StateDirectoryMode=0700
+RuntimeMaxSec=5100
+UMask=0077
+LimitCORE=0
+NoNewPrivileges=yes
+PrivateNetwork=yes
+PrivateTmp=yes
+ProtectHome=read-only
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictRealtime=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX
+SystemCallArchitectures=native

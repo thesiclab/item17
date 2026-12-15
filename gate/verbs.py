@@ -489,8 +489,65 @@ def check_path(path: str) -> None:
         raise Reject(400, "odd path refused")
 
 
-CORE_PREFIXES = {"/telegram/": "telegram", "/anthropic/": "anthropic", "/fetch": "fetch", "/mcp/": "mcp"}
-BUILDERS = {"telegram": telegram, "anthropic": anthropic, "mcp": mcp}
+# ------------------------------------------------------------------ wallet-subs (docs/wallet.md, Subscriptions)
+
+# the wallet-subs job class's two fixed calls: gate path -> (method, the wallet signer's path); agentgateway's
+# wallet-subs routes rewrite the path and add the wallet door's sealed bearer
+WALLET_SUBS_VERBS = {"/wallet-subs/list": ("GET", "/subs"), "/wallet-subs/pay-due": ("POST", "/subs/pay-due")}
+
+
+def wallet_subs(req: Request, tctx: dict) -> Upstream:
+    """List the subscriptions, or pay the due ones. Nothing the job sends reaches the signer (no body, no headers);
+    the chain's per-payee allowance is the limit."""
+    if req.method != "POST" or "?" in req.target or req.path not in WALLET_SUBS_VERBS:
+        raise Reject(404, "wallet-subs: POST /wallet-subs/list or /wallet-subs/pay-due only")
+    if len(req.body) > 64:
+        raise Reject(413, "wallet-subs: the calls take no arguments")
+    return Upstream("wallet-subs", WALLET_SUBS_VERBS[req.path][0], req.path, [], b"", response_cap=256 * 1024,
+                    stream=False)
+
+
+# ------------------------------------------------------------------ webpush (docs/approve.md, Phone alerts)
+
+WEBPUSH_PATH_RE = re.compile(r"^/webpush/(fcm/send|wp)/[A-Za-z0-9_:-]{16,1024}$")
+WEBPUSH_AUTH_RE = re.compile(r"^vapid t=[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+, k=[A-Za-z0-9_-]{87}$")
+WEBPUSH_URGENCY = ("very-low", "low", "normal", "high")
+WEBPUSH_TOPIC_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
+
+
+def webpush(req: Request, tctx: dict) -> Upstream:
+    """A payload-free Web Push to Chrome's push service (RFC 8030, VAPID RFC 8292). Pass-through: the push class signs
+    its own VAPID token with its own sealed key; the gateway adds no credential. Nothing about a request travels."""
+    if req.method != "POST" or "?" in req.target or not WEBPUSH_PATH_RE.fullmatch(req.path):
+        raise Reject(404, "webpush: POST /webpush/fcm/send/<token> or /webpush/wp/<token> only")
+    if req.body or req.header("content-length") not in (None, "0") or req.header("transfer-encoding") is not None \
+            or req.header("content-encoding") is not None:
+        raise Reject(413, "webpush: a push carries no body")
+    auth = req.header("authorization")
+    if auth is None:
+        raise Reject(401, "webpush: Authorization required (vapid t=..., k=...; the gateway never adds one)")
+    if not WEBPUSH_AUTH_RE.fullmatch(auth):
+        raise Reject(403, "webpush: Authorization must be vapid t=<jwt>, k=<p256 key>")
+    ttl = req.header("ttl")
+    if ttl is None or not re.fullmatch(r"[0-9]{1,5}", ttl) or int(ttl) > 86400:
+        raise Reject(400, "webpush: TTL 0..86400 required")
+    headers = [("authorization", auth), ("ttl", str(int(ttl)))]
+    urgency, topic = req.header("urgency"), req.header("topic")
+    if urgency is not None:
+        if urgency not in WEBPUSH_URGENCY:
+            raise Reject(400, "webpush: Urgency very-low, low, normal or high")
+        headers.append(("urgency", urgency))
+    if topic is not None:
+        if not WEBPUSH_TOPIC_RE.fullmatch(topic):
+            raise Reject(400, "webpush: Topic is 1..32 base64url characters")
+        headers.append(("topic", topic))
+    return Upstream("webpush", "POST", req.path, headers, b"", response_cap=4096, stream=False,
+                    response_headers=("content-type", "location", "retry-after"))
+
+
+CORE_PREFIXES = {"/telegram/": "telegram", "/anthropic/": "anthropic", "/fetch": "fetch", "/mcp/": "mcp",
+                 "/webpush/": "webpush", "/wallet-subs/": "wallet-subs"}
+BUILDERS = {"telegram": telegram, "anthropic": anthropic, "mcp": mcp, "webpush": webpush, "wallet-subs": wallet_subs}
 
 
 def route_prefixes() -> dict[str, str]:

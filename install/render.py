@@ -91,18 +91,38 @@ def core_snippets(s: config.Site) -> dict[str, str]:
         # the alert sender's own bot: only with [alert] sender = "telegram"; the journal sender loads no credential
         "alert_credential": (f"LoadCredentialEncrypted=bot:/etc/credstore.encrypted/{s.prefix}-alert-bot\n"
                              if telegram else ""),
+<<<<<<< HEAD
         "sas_vault_order": f"BindsTo={timer}\nAfter={timer}\n" if vault else "",
         "sas_stop_order": "StopWhenUnneeded=yes\n" if vault else f"After={lease}\nBindsTo={lease}\n",
         "sas_stop_wake": "WakeSystem=yes\n" if vault else "",
         "sas_service": sas_service,
+=======
+        "heal_polkit": _heal_polkit(s),
+>>>>>>> origin/dev
     }
+
+
+def _heal_polkit(s: config.Site) -> str:
+    """The healer's polkit rule, from the restart list (heal/policy.py), or nothing when the healer is off."""
+    if not s.v("heal", "enabled"):
+        return ""
+    from heal import policy
+    return policy.render_polkit(heal_restart(s), s)
+
+
+def heal_restart(s: config.Site) -> tuple[str, ...]:
+    from heal import names
+    return tuple(s.v("heal", "restart")) or names.get(s).services
 
 
 class RenderError(Exception):
     pass
 
 
-def values(s: config.Site) -> dict[str, str]:
+def values(s: config.Site) -> dict[str, str | None]:
+    """The core's placeholders; None = an optional part the site does not turn on (its templates are not rendered)."""
+    from common import paths
+
     ports = s.data["ports"]
     tz = s.v("site", "timezone")
     v = {
@@ -116,12 +136,33 @@ def values(s: config.Site) -> dict[str, str]:
         "PROBE_HHMM": s.v("probe", "schedule"),
         "PROBE_UID": str(s.uid_min + 1),
         "AGW_ONLY_PORTS": ", ".join(str(p) for k, p in sorted(ports.items(), key=lambda kv: kv[1]) if k != "agw"),
+        # the Slack Socket Mode door's queue (its templates render only with [ports] slack_socket)
+        "SLACK_SOCKET_QUEUE": s.v("classes", "queue_names").get(s.v("slack_socket", "class"),
+                                                                s.v("slack_socket", "class")),
+        "APPROVE_LISTEN": s.v("approve", "listen"),   # the approval page's address; its templates need it set
+        # the healer's daily line; None (its templates are not rendered) unless [heal] enabled
+        "HEAL_DAILY": s.v("heal", "daily") if s.v("heal", "enabled") else None,
+        "HEAL_RESTART": ("[" + ", ".join(f'"{u}"' for u in heal_restart(s)) + "]") if s.v("heal", "enabled") else None,
+        "HEAL_CASE_QUEUE": os.path.basename(paths.table(s)["HEAL_CASE_QUEUE"]) if s.v("heal", "enabled") else None,
     }
+<<<<<<< HEAD
     names = paths.table(s)
     for key in ("SAS_AUDIT_DIR", "SAS_EVENTS", "SAS_SWEEP_DIR", "SAS_UNIT"):
         v[key] = names[key]
     v["SAS_SWEEP_PUB"] = os.path.dirname(names["SAS_SWEEP_REPORT"])
     v["SAS_SWEEP_REPORT"] = names["SAS_SWEEP_REPORT"]
+=======
+    from common import paths
+    from install import operator_docker
+
+    docker = s.v("egress", "docker")
+    n = paths.table(s) if docker else {}
+    v.update({key: n.get(key) for key in ("DOCKER_SLICE", "DOCKER_LIB", "DOCKER_ETC")})
+    v["DOCKER_EGRESS_LOADER"] = n.get("EGRESS_LOADER")
+    v["DOCKER_IP_ALLOW"] = " ".join(operator_docker.ip_allow(s)) if docker else None
+    v["DOCKER_ENVIRONMENT"] = (" ".join(f"{k}={value}" for k, value in operator_docker.environment(s).items())
+                               if docker else None)
+>>>>>>> origin/dev
     for k, p in ports.items():
         v[f"PORT_{k.upper()}"] = str(p)
     return v
@@ -170,7 +211,7 @@ def snippets(text: str, s: config.Site, where: str = "") -> str:
 
 def fill(text: str, s: config.Site, where: str = "") -> str:
     text = snippets(text, s, where)
-    vals = values(s)
+    vals = {k: v for k, v in values(s).items() if v is not None}
     vals.update({k: v for k, v in site_values(s).items() if v is not None})
 
     def one(m: re.Match) -> str:
@@ -222,12 +263,24 @@ def installed_path(rel: str, s: config.Site) -> str | None:
         if p:
             return p
     d, n = os.path.split(rel)
-    if d in ("install/units", "alert/units", "jread/units"):
+    if d in ("install/units", "alert/units", "jread/units", "run/units") or (
+            d == "jobs-store" and n.endswith((".service", ".path", ".timer"))):
         return f"/etc/systemd/system/{n}"
+    if d.startswith("install/units/") and d.endswith(".d") and d.count("/") == 2:
+        return f"/etc/systemd/system/{d.split('/')[2]}/{n}"
+    if d == "install/polkit":
+        return f"/etc/polkit-1/rules.d/{n}"
+    if d == "heal":
+        return f"{s.etc}/heal/{n}"
     if d == "install/nft":
         return f"{s.etc}/nft/{n}"
-    if d == "install/sysusers":
+    if d in ("install/sysusers", "run/sysusers"):
         return f"/etc/sysusers.d/{n}"
+    if d == "jobs-store" and n.endswith((".sysusers.conf", ".tmpfiles.conf")):
+        base, kind, _ = n.rsplit(".", 2)
+        return f"/etc/{kind}.d/{base}.conf"
+    if d == "run/tmpfiles":
+        return f"/etc/tmpfiles.d/{n}"
     if d == "jread" and n.startswith("sysusers-"):
         return f"/etc/sysusers.d/{n.removeprefix('sysusers-')}"
     if d == "install/queues":
@@ -241,15 +294,19 @@ def render(s: config.Site | None = None) -> dict[str, str]:
     s = s or config.site()
     out = {}
     for base, rel in sources(s):
+        if rel.startswith("jobs-store/") and not s.v("jobs_store", "enabled"):
+            continue
+        if rel.startswith("run/") and not s.v("scripts", "enabled"):
+            continue
         with open(os.path.join(base, rel), encoding="utf-8") as f:
             text = f.read()
         # a site service's file renders only on a site that has it: its adapter table ([adapters.<name>]) or its port
         # ([ports] <name>) is configured
         keys = [m.group(1) for m in PLACEHOLDER_RE.finditer(text)]
-        unset = {k for k, v in site_values(s).items() if v is None}
+        unset = {k for k, v in [*values(s).items(), *site_values(s).items()] if v is None}
         if any(k.startswith("ADAPTER:") and k.split(":")[1] not in s.data.get("adapters", {}) for k in keys) or \
                 any(k.startswith("PORT_") and k[5:].lower() not in s.data["ports"] for k in keys) or \
-                any(k in unset for k in keys):
+                any(k in unset for k in keys) or ("APPROVE_LISTEN" in keys and not s.v("approve", "listen")):
             continue
         name = fill(rel, s, rel)
         if name in out:

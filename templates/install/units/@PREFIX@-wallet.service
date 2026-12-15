@@ -1,0 +1,33 @@
+# SPDX-License-Identifier: Apache-2.0
+[Unit]
+Description=@PREFIX_TITLE@ wallet door: the loopback signer behind the `wallet` door (docs/wallet.md)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=@PREFIX@-wallet
+Group=@PREFIX@-wallet
+# The door key and the door's bearer secret, sealed by `item17-wallet init`; opened for this unit only.
+LoadCredentialEncrypted=wallet-key:/etc/credstore.encrypted/@PREFIX@-wallet/wallet-key
+LoadCredentialEncrypted=wallet-door-secret:/etc/credstore.encrypted/@PREFIX@-wallet/wallet-door-secret
+ExecStart=@PY@ -ISB @FW_LIB@/tools/wallet.py --conf @ETC@/wallet.toml --state /var/lib/@PREFIX@-wallet serve --port @PORT_WALLET@ --lockup /var/lib/@PREFIX@-approve/gate/lockup.json
+StateDirectory=@PREFIX@-wallet
+StateDirectoryMode=0700
+Restart=on-failure
+RestartSec=10
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+MemoryDenyWriteExecute=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

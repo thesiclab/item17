@@ -1,0 +1,184 @@
+#!/usr/bin/python3 -I
+"""Submit committed Git objects, a rollback, or a busy request's retry as the operator."""
+from __future__ import annotations
+
+import argparse
+import ctypes
+import os
+from pathlib import Path
+import re
+import secrets
+import sys
+import tempfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.dont_write_bytecode = True
+
+from adapt import jobs_install as ji  # noqa: E402
+from common import config, jobs_tree as jt  # noqa: E402
+from tools import jobs_git  # noqa: E402
+
+
+class StageError(Exception):
+    pass
+
+
+def _publish(dfd, source, target):
+    # A hard-link publication briefly has two links. A plain rename can overwrite a concurrent submission.
+    rename = ctypes.CDLL(None, use_errno=True).renameat2
+    rename.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint)
+    if rename(dfd, os.fsencode(source), dfd, os.fsencode(target), 1):  # RENAME_NOREPLACE
+        err = ctypes.get_errno()
+        raise OSError(err, os.strerror(err), target)
+
+
+def submit(queue, name, prepare=None):
+    """Prepare a single-link file and expose it to the door at its final name only when complete."""
+    dfd = os.open(queue, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        try:
+            os.stat(name, dir_fd=dfd, follow_symlinks=False)
+        except FileNotFoundError:
+            pass
+        else:
+            raise StageError(f"{name} is already in the queue")
+        temp = f".stage-{secrets.token_hex(12)}"
+        fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=dfd)
+        published = False
+        try:
+            with os.fdopen(fd, "wb") as output:
+                facts = prepare(output, Path(f"/proc/self/fd/{dfd}") / temp) if prepare else None
+                os.fchmod(output.fileno(), 0o640)
+                os.fsync(output.fileno())
+            try:
+                _publish(dfd, temp, name)
+            except FileExistsError:
+                raise StageError(f"{name} is already in the queue") from None
+            published = True
+            try:
+                os.fsync(dfd)
+            except OSError as exc:
+                print(f"jobs-stage: submitted {name}, but could not sync the queue: {exc.strerror}", file=sys.stderr)
+            return facts
+        finally:
+            if not published:
+                os.unlink(temp, dir_fd=dfd)
+    finally:
+        os.close(dfd)
+
+
+def object_names(repo, commit: bytes, installed: str | None) -> dict:
+    target = commit.decode("ascii")
+    objects = {commit: None}
+    if installed is not None:
+        if target == installed:
+            raise StageError("nothing_new: the commit is already installed")
+        commits = jobs_git.read(repo, "rev-list", "--ancestry-path", f"{installed}..{target}",
+                                limit=41 * (jt.MAX_COMMITS + 1)).splitlines()
+        if not commits:
+            raise StageError("not_descendant: current is not an ancestor of the requested commit")
+        if len(commits) > jt.MAX_COMMITS:
+            raise StageError("too_far: too many commits between current and the requested commit")
+        objects.update(dict.fromkeys(commits))
+        objects[installed.encode("ascii")] = None
+    root_tree = jobs_git.read(repo, "rev-parse", "--verify", "--end-of-options", f"{target}^{{tree}}").strip()
+    entries = jobs_git.read(repo, "ls-tree", "-r", "-t", "--format=%(objecttype) %(objectname)", target,
+                            limit=48 * jt.MAX_ENTRIES).splitlines()
+    if len(entries) > jt.MAX_ENTRIES:
+        raise StageError("too_big: too many tree entries")
+    objects[root_tree] = None
+    for line in entries:
+        typ, oid = line.split(b" ", 1)
+        if typ in (b"tree", b"blob"):
+            objects[oid] = None
+    if len(objects) > jt.MAX_OBJECTS:
+        raise StageError("too_big: too many Git objects")
+    return objects
+
+
+def installed_commit(layout, part, owner):
+    if part is not None:
+        status = ji.read_status(layout, owner=owner)
+        published = (status or {}).get("parts", {}).get(part, {})
+        if not isinstance(published, dict):
+            raise StageError(f"invalid status.json entry for private part {part}")
+        commit = published.get("current")
+        if commit is not None and (not isinstance(commit, str) or not commit.isascii() or
+                                   not re.fullmatch(jobs_git.OID, commit.encode("ascii"))):
+            raise StageError(f"invalid installed commit for {part} in status.json")
+        return commit
+    return ji.pointer(layout.store, "current")
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(prog="jobs-stage", description=__doc__)
+    parser.add_argument("commit", nargs="?")
+    parser.add_argument("--private", metavar="PART")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--rollback", action="store_true")
+    group.add_argument("--retry", metavar="REQUEST")
+    parser.add_argument("--repo", metavar="GITDIR")
+    parser.add_argument("--root", default="")
+    args = parser.parse_args(argv)
+    try:
+        site = config.site()
+        if not site.v("jobs_store", "enabled"):
+            raise StageError("jobs_store is disabled in site.toml")
+        layout = ji.Layout(args.root)
+        if args.rollback or args.retry is not None:
+            if any(item is not None for item in (args.commit, args.private, args.repo)):
+                raise StageError("--rollback and --retry do not take a commit, --private or --repo")
+            if args.retry is not None and not ji.REQUEST.fullmatch(args.retry):
+                raise StageError("--retry takes a request ID as printed by jobs-status (j<14 digits>-<8 hex>)")
+            name = "rollback.request" if args.rollback else f"{args.retry}.retry"
+            submit(layout.queue, name)
+            print(f"submitted {name}; jobs-status shows the door's answer")
+            return 0
+
+        part = args.private
+        if part is not None and part not in site.v("jobs_store", "private_parts"):
+            raise StageError(f"private part {part!r} is not configured in jobs_store.private_parts")
+        owner = os.geteuid() if args.root else 0
+        repo = args.repo or jobs_git.repository(site.operator_home, part)
+        rev = args.commit or ("HEAD" if part else "refs/heads/main")
+        if rev.startswith("-"):
+            raise StageError("a commit, not an option")
+        commit = jobs_git.read(repo, "rev-parse", "--verify", "--end-of-options", rev + "^{commit}").strip()
+        if not re.fullmatch(jobs_git.OID, commit):
+            raise StageError("Git did not name a SHA-1 commit")
+        target = commit.decode("ascii")
+        installed = installed_commit(layout, part, owner)
+
+        def prepare(output, path):
+            names = object_names(repo, commit, installed)
+            jobs_git.batch(repo, names, output, jt.MAX_BATCH_BYTES)
+            if part is not None:
+                return None  # The operator cannot read the installed private release.
+            with tempfile.TemporaryDirectory(prefix="jobs-preview-") as work:
+                dest = Path(work) / "release"
+                release = jt.build_tree(jt.load_objects(path), target, installed, dest, run_id="preview")
+                return ji.preview(layout, target, release, dest, owner=owner, expected_current=installed)
+
+        name = f"{target}.private-{part}.objs" if part else f"{target}.objs"
+        facts = submit(layout.queue, name, prepare)
+        before = installed[:7] if installed is not None else "none"
+        if part is not None:
+            print(f"staged private part {part} {target[:7]} (installed {before}): the door verifies it; no preview")
+        else:
+            counts = facts["counts"]
+            print(f"staged job code {target[:7]} (installed {before}): {sum(counts.values())} files "
+                  f"({counts['added']} added, {counts['changed']} changed, {counts['removed']} removed)")
+            print("classes: " + (", ".join(facts["classes"]) or "none"))
+            watch = ", ".join(facts["watch_why"]) or "no"
+            opaque = f"; opaque: {facts['opaque']} files" if facts["opaque"] else ""
+            print(f"watch: {watch}{opaque}; row {facts['row']}")
+        review = "review, then approval as required" if site.v("jobs_store", "review") else "approval as required (review disabled)"
+        print(f"next: {review}; jobs-status shows the door's answer")
+        return 0
+    except (config.SiteError, StageError, jobs_git.GitError, ji.Refusal, jt.TreeRefused, OSError) as exc:
+        print(f"jobs-stage: refused, nothing staged ({exc})", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

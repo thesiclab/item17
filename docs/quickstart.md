@@ -83,6 +83,10 @@ starts a job yet.
 
 To see what it would do without touching the box: add `--simulate --root /tmp/i17-sim`.
 
+When the install has passed, it asks to run the secret sweep: it looks for keys your user can read (never showing
+one) and asks, group by group, what to do with them. Answer `later` to skip it; `sudo tools/item17 sweep` runs it
+any time, and `doctor` reminds you until it has run once ([key-sweep.md](key-sweep.md#the-sweep-with-you-at-install)).
+
 Without the optional login adapter, the negative test prints `warn: user i17-login not created yet
 (i17-login.service not installed); nothing may listen on 15120`. That is expected; install-class and the class undo
 print it too.
@@ -107,6 +111,8 @@ change the client path at the top of `hello.py`. Every path in the manifest name
 `sandbox.bind_read_only` both point at `/srv/jobs/hello`. If you start from one of the bigger examples instead,
 change every path in it (its `command`, `helpers`, `sandbox.bind_read_only`), not only the class name: a bind of a
 folder that does not exist stops the unit before your command starts.
+
+For a scheduled headless Claude or Codex run, use an [agent job](agent-jobs.md): write a brief instead of a script.
 
 A job reaches the gateway only through the bridge on its own loopback; `$I17_GW` says where (an
 `http://127.0.0.1:<port>` URL or a `unix:<path>` socket). Use the client library in `client/`, as `hello.py`
@@ -195,8 +201,8 @@ What the undos leave on purpose (the fresh-machine VM test finds exactly these a
 
 ## Later
 
-- More classes: [examples/](../examples/) has five, one per feature (fetch and notify, a Claude digest, a
-  long-running bot, publish to the operator, backup).
+- More classes: [examples/](../examples/) has fetch and notify, a Claude digest, a long-running bot, publishing to
+  the operator, backup, a weekly agent job, and the key sweep.
 - When every job runs as its own user: `sudo tools/item17 close --site ./site.toml --run` (the secret guard to
   enforce, the nightly check strict) and, if you want the operator's own units held to the session,
   `sudo tools/item17 egress-lock --site ./site.toml --run`. Without `--run` they only build the script. Moving jobs

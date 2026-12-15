@@ -110,7 +110,8 @@ each caller (SO_PEERCRED). The caller's user decides what it may ask:
 | --- | --- | --- |
 | a door user (`[approve] door_users`) | `{"v":1,"op":...}` (`common/door.py`) | `park`, `status`, `use`, `cancel` (its own requests only) |
 | the operator (`[operator] user`) and root | `{"v":1,"op":...,"body":{...}}` | `reviews`, `pending`, `state`, `status`, `approvers`, `tiers`, `window/begin`, `tier/begin`, `lock_up`, `cancel`, `cancel/all` |
-| root and `[approve] signer_users` | the same | also `begin`, `finish`, `finish_batch` |
+| root and `[approve] signer_users` | the same | also `begin`, `finish`, `finish_batch`, `desk_queue`, `connector/sync` |
+| the approval page's service (`[approve] web_user`) | the same | `reviews`, `pending`, `state`, `status`, `approvers`, `tiers`, `window/begin`, `tier/begin`, `tier/status`, `lock_up`, `cancel`, `cancel/all`, `begin`, `finish`, `finish_batch`, `deny`, `key/add/start`, `key/add/attest`, `key/remove/begin`, `push/*`, `connector/poll`, `connector/answer`; never a desk proof |
 
 A door parks a call with its rows and the SHA-256 of its exact arguments; the service decides the tier itself
 (`common/tiers_decide.py`) and answers `run`, or `park` with a request id. After a touch the executor writes a grant
@@ -121,6 +122,19 @@ exact arguments stay bound by their hash). A call parked only for a closed windo
 (its `link`); it gets no touch of its own. While the window is open no window-open request is queued. `finish` takes
 a key's proof only: the recovery phrase never travels over the socket. `cancel` needs no key; an approval already
 being delivered wins over it.
+
+**Signed Deny.** On the approval page a request can be denied with a phone passkey or a security key (never the
+desk key): `deny {"request","assertion"}` signs `SHA-256("item17-deny/v1\n" + canonical(record))` over the live
+begun record, so an approval assertion is never a Deny and a Deny is never an approval. A denied parked call ends
+`refused` with result `operator_denied`, and the same call (the door user, the door, the argument hash and the
+matched rows) stays refused for the rest of that request's life: a re-park answers
+`{"verdict":"refused","reason":"operator_denied"}` even when its row has since moved to Window or Free, the window
+is open, or the summary text differs; `status` answers `refused` and `use` is refused. Only the request's expiry
+lifts it. Nothing goes to the executor: a Deny only removes power.
+
+Cards are built from recorded facts. A summary line of the form `METHOD /path` is shown with every name in the
+path masked (`/repos/*/*/pulls/*/merge`): owners, repositories, organisations, users, numbers and commit ids never
+reach a card; the signed record keeps the full line.
 
 A peer the service gives no role is closed at accept, before any worker reads from it; at most 16 connections are
 served at once, and each request line must arrive within 10 seconds.
@@ -136,11 +150,32 @@ key goes only with the recovery phrase) complete it.
 
 ## Desk touch
 
-Read the approval card in Trailcam before touching the plugged-in YubiKey. One touch signs only the oldest waiting
-record that needs a signature; a call waiting for a window does not get its own signature. An empty queue never arms
-the key. There is no PIN prompt: `fido2-assert` checks presence only.
+Read the approval card in Trailcam (or the circle) before touching the plugged-in YubiKey. There is no PIN prompt:
+`fido2-assert` checks presence only. Not what you asked for? Cancel (Ctrl+Alt+X), don't touch.
 
-Not what you asked for? Cancel (Ctrl+Alt+X), don't touch.
+The touch service (`adapt/approve_touch.py`, user `<prefix>-approve-touch`) asks the approval service once a second
+for the circle's queue (`desk_queue`, signer role): every live request, oldest first, each with a text the service
+composes from the request's recorded facts. The closed window's waiting Window items fold into ONE entry "Open the
+8-hour window: <first item> (+k more)"; with the window open they run by themselves and are left out.
+
+- **The circle file.** The service writes `/srv/pub/<prefix>-approve/indicator.json` (0644, by rename):
+  `{"v":1,"state":"red"|"green"|"grey","text","more","request","since","window_until","touch":"desk"|"page","at",
+  "waiting":[request ids]}`. Red: something waits for a touch (the oldest is shown; "One touch approves N: ..." when
+  a batch waits). Green: nothing waits. Grey: the approval service does not answer. `at` is rewritten at least every
+  10 s: a status light or kiosk shows grey when it is older than 60 s, and never green on a missing file.
+  `touch` says whether a desk key is plugged in (`desk`) or the page has to approve (`page`).
+- **One touch for a batch.** When the oldest entry is batchable (a window-open, or a parked Touch action whose matched
+  rows all exist and none is fixed), one touch approves every batchable entry shown, at most 20: each record is
+  begun, the key signs the batch challenge once, and `finish_batch` relays the one desk proof. An item that arrives
+  later waits for the next touch. Anything else (a fixed or unknown row, a tier change, a key change, Sas On) gets a
+  touch of its own first. If one member was cancelled while the key waited, the whole batch is refused and asked again.
+- An empty queue never arms the key. A key timeout asks again for the same record; a record is begun again only near
+  its end, so a phone ceremony on the page is not cut short. When the page took the record (`record_replaced`) the
+  desk leaves that request to the page for 120 s.
+- **Away reminder.** When the oldest entry has waited `[approve] away_reminder_s` (default 900; 0 = off) with no
+  touch, the approval service sends ONE alert per red spell (kind `approve-away`, accepted from root only): when it
+  started waiting, how many more wait, and a link `https://<rp_id>/r/<id>`. The request's own words never leave the
+  machine. A failed send is tried again at the next tick.
 
 The native installer stages the service and udev rule but does not activate them. To set up desk touch, run the
 following as root after setting `[approve] rp_id` and starting the approval service. Use the site's prefix (`trailcam`
@@ -159,6 +194,90 @@ systemctl enable --now PREFIX-approve-touch.service
 Generate the pair only once. The unit receives the private key via systemd credentials; the root approval service
 reads `desk.pub`. Before native uninstall, disable and stop both approval services so their state can be saved.
 Unplug and replug the key after setup or removal so the new device permissions apply.
+
+### The YubiKey connector
+
+When the agent runs on this host over SSH, the enrolled desk YubiKey can stay plugged into the operator's own
+computer. A tap-only connector there (`connector/trailcam_connector.py`, a systemd user service; Trailcam installs it)
+polls the approval page every 2 s (`/api/connector/poll`, from an `[approve] operator_devices` address only) and
+says whether a key is plugged in. When the circle is red, the touch service offers it one job: the SHA-256 of the
+client data it built and the enrolled credential ids. The key signs with presence only (`fido2-assert -G -t
+up=true`, the same call as here), the connector returns the raw assertion (`/api/connector/answer`), and the touch
+service checks it against the enrolled key before it co-signs. The executor sees the same desk proof as a touch on
+this host. A key at the connector goes first; one plugged in here still works.
+
+Each connector call is signed with the connector's own Ed25519 key. It authenticates the relay only: its holder can
+say a key is there when it is not, or drop a touch, never approve. Enrol it once, as root, with the line
+`trailcam_connector.py --keygen` printed on that computer, after comparing the fingerprints:
+
+```sh
+python3 -I /usr/local/lib/PREFIX-fw/adapt/approve_connector.py --enrol trailcam-connector-v1 NAME KEY
+python3 -I /usr/local/lib/PREFIX-fw/adapt/approve_connector.py --remove NAME      # the undo
+```
+
+It writes `/etc/PREFIX/approve/connectors.json` (root 0644, at most 4 connectors) and keeps the previous file beside
+it. The relay holds the offer and its answer in memory only.
+
+## The approval page
+
+A phone passkey or security key approves on the approval page: `adapt/approve_web.py`, its own user
+(`[approve] web_user`), HTTPS on the site's private address (`[approve] listen`, port 443, with `rp_id` as its host
+name), installable as an app (manifest, service worker, icons). It relays each `/api/*` call as one line to the approval
+socket's `web` role and verifies nothing itself: the service and the root executor check every assertion, and the page
+script checks that what it shows hashes to the signed record before it offers the button. Every POST needs the page's
+own Origin and `application/json`; the Host must be `rp_id` exactly (else 421). The page adds the approvers list to a
+begun record from the root-owned approvers file, never from the service's answer.
+
+- **Home page** (`/`): what waits (Approve, Deny, cancel), the window, Lock up, the tier list (loosen with a touch,
+  tighten free), the keys (add a passkey, remove one; another key approves), phone alerts.
+- **A request** (`/r/<id>`): the signed record, then the fingerprint. A `#deny` link opens it as a Deny, without the
+  approve controls. If the service does not answer after a signature, the page says nothing was approved or denied
+  yet and asks for a reload; it never stays on "Verifying".
+- **Batch** (`/b#<ids>`): one fingerprint for several waiting items (the batch challenge), as the desk does.
+- **Cancel** from the page only from an operator device: an address listed in `[approve] operator_devices` (name ->
+  private IPv4: RFC 1918 or 100.64.0.0/10), never the page's own `listen` address, which every local process shares.
+  A malformed list refuses every page cancel. The operator's terminal cancels through the socket instead.
+- **The certificate**: `tools/approve-cert` (`<prefix>-approve-cert.timer`, weekly) runs `[approve] cert_tool cert`
+  (default `/usr/bin/tailscale`: a tailnet name gets its certificate from `tailscale cert`) for `rp_id`, checks the new
+  pair (names `rp_id`, valid now, the key matches), moves it into `/etc/<prefix>/approve/tls/` and restarts the page.
+  It alerts when fewer than 14 days remain. With `cert_tool = ""` install `cert.pem` and `key.pem` there by hand.
+
+Setup, as root, after the approval service runs (substitute `PREFIX`; the templates render once `[approve] listen` is
+set): install `sysusers-PREFIX-approve-web.conf` to `/etc/sysusers.d/` and run `systemd-sysusers`; set
+`[approve] web_user = "PREFIX-approve-web"`, `listen`, `operator_devices` and restart the approval service; install the
+web and cert units, run `tools/approve-cert` once, then `systemctl enable --now PREFIX-approve-web.socket
+PREFIX-approve-cert.timer`. Enrol the first phone key with `tools/approve-enroll LABEL`: it opens a one-time link
+`https://<rp_id>/e/<token>`, the phone creates the passkey there, and you type the 8-hex fingerprint the page shows.
+On Android, open the page in Chrome and choose Install app.
+In a native install, `tools/item17-native approve-page setup` runs the setup steps above
+([trailcam-native.md](trailcam-native.md#approval-page)); enrol the phone key the same way.
+
+## Phone alerts
+
+A phone that opted in rings when something new waits for a touch. The push carries nothing: no request, no text, no
+approval power. The phone's service worker asks the approval page what waits and shows one alert ("Approval
+needed" with up to four titles); tapping it opens the batch view, where one fingerprint approves what is shown.
+Phone alerts need the full install: native grants hold no raw credentials, so a native install has no push class.
+
+- **Opt in** on the page (home page, Phone alerts, once per phone): the browser subscribes with the page's VAPID
+  public key (`GET /api/push/key`), the approval service gives a one-time token (`push/begin`), the phone's own
+  passkey (never the desk key) signs `SHA-256("item17-approve-push/v1\n" + canonical({"endpoint","token",
+  "p256dh","auth"}))` and `push/finish` writes the subscription to `/srv/pub/<prefix>-approve-push/subscriptions.json`
+  (root:job-<push class> 0640, at most 8). Turning one off (`push/off`) is free. Every change sends an alert
+  (kind `approve-push`, root only), so a phone nobody added is seen. Chrome's push service only
+  (`https://fcm.googleapis.com/...`).
+- **The push class** (`jobs/approve_push/push.py`, example manifest `examples/classes/approve-push/job.toml`) reads
+  the circle file and the subscriptions. When the circle is red and a request id is new for a phone, it waits 3 s (a
+  burst gives one push) and sends ONE payload-free push to that phone, at most one per 20 s, through the gateway route
+  `webpush`. The class signs its own VAPID token with its sealed `vapid-key`; the route is pass-through (agentgateway
+  adds no credential) and the gate passes only `POST /webpush/(fcm/send|wp)/<token>` with no body, a `vapid t=, k=`
+  Authorization, TTL, Urgency and Topic. A phone the push service calls gone (404/410) is never pushed again.
+- The away reminder (Desk touch) stays the fallback.
+
+Setup, as root: set `[approve] push_class = "approve-push"`, add `vapid-key` to `[credentials] raw`, install the class
+(`item17 install-class`), then `tools/approve-push-key` (makes the subscriptions folder, a new VAPID key sealed for the
+class, and `/etc/<prefix>/approve/push.json` with its public half; replacing the key means every phone opts in
+again). Restart the approval service and the class, then turn on Phone alerts on the page.
 
 ## The session hook
 

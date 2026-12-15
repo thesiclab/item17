@@ -35,8 +35,9 @@ One JSON file per door, installed as `/etc/<prefix>/doors/<door>.json`. Example 
 
 - `upstream`: `https://host[:port]`. Plain `http` only to a private or loopback address.
 - `rows`: up to 8. Every method needs a row without `paths`. A request takes every row it matches; the strictest
-  tier wins. `paths` are lower-case patterns, `*` matches anything. A row that allows a write is never `free`. Row ids
-  start with `<door>-`.
+  tier wins. `paths` are lower-case patterns, `*` matches anything. A row that allows a write is never `free`, except
+  in a door marked `"money": true`: a loopback signer whose spending limits the chain enforces (the
+  [wallet door](wallet.md)). Row ids start with `<door>-`.
 - `test`: a read that must answer `expect` (a 2xx) through the door.
 - `limits` (optional): what does not work through the door, one line each, for the access map.
 - `probe` (optional): a read run at install. `<door>.probe.json` records `at`, `path`, `status`, and, when it answers
@@ -47,8 +48,7 @@ The tests carry the Open WebUI and GitHub doors: `tests/fixtures/doors/`.
 
 ## Add, remove, check
 
-As root, from the installed framework (`/usr/local/lib/<prefix>-fw`); Trailcam runs these for you with
-`trailcam door add|remove|doctor` and `trailcam seal`:
+As root, from the installed framework (`/usr/local/lib/<prefix>-fw`):
 
 ```sh
 tools/item17-native door add open-webui.json
@@ -56,6 +56,9 @@ tools/item17-native door remove open-webui
 tools/item17-native door doctor
 tools/item17-native seal NAME --for api.example.com --test /v1/me [--header X-Api-Key]
 ```
+
+> **Experimental:** `trailcam door add|remove|doctor` and `trailcam seal` are planned Trailcam shortcuts for these
+> commands. They are experimental and probably do not work yet; use `tools/item17-native` as shown above.
 
 `door add` shows its plan, asks `y/N`, reads the key at a hidden prompt (or from stdin, for a vault reader piping it),
 writes its undo, then runs three steps in this order and stops at the first failure:

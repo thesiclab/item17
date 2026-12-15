@@ -1,0 +1,134 @@
+#!/usr/bin/python3 -I
+"""Send one constrained systemd or test request to the current run's watcher."""
+from __future__ import annotations
+
+import base64
+import os
+from pathlib import Path
+import re
+import socket
+import sys
+import time
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from adapt import run_exec as run
+from common import approve_canon as canon, script_lint as lint
+
+
+class NotWired(ValueError):
+    pass
+
+
+def request(argv):
+    if not argv:
+        raise run.Refuse('bad_shape', 'usage: script-ctl VERB [UNIT [PROPERTY] | TEST_FILE]')
+    verb, *args = argv
+    unit = prop = file = None
+    if verb == 'run-test' and len(args) == 1:
+        file, = args
+    elif verb == 'show' and len(args) == 2:
+        unit, prop = args
+    elif verb in run.CTL_READ + run.CTL_ACT and verb not in ('show', 'run-test', 'daemon-reload') and len(args) == 1:
+        unit, = args
+    elif verb != 'daemon-reload' or args:
+        raise run.Refuse('bad_shape', 'unknown control verb or wrong number of arguments')
+    raw = canon.canonical(dict(v=1, verb=verb, unit=unit, property=prop, file=file))
+    if len(raw) >= 1024:
+        raise run.Refuse('too_big', 'control request exceeds 1024 bytes')
+    run.parse_ctl_request(raw)
+    if unit and verb not in run.CTL_READ and unit.endswith(('.target', '.mount')):
+        raise run.Refuse('not_eligible', 'targets and mounts are read-only')
+    return raw + b'\n'
+
+
+def parse_answer(raw):
+    if not raw.endswith(b'\n'):
+        raise NotWired('incomplete watcher response')
+    try:
+        lines = raw[:-1].decode('utf-8').split('\n')
+    except UnicodeError:
+        raise NotWired('watcher response is not UTF-8') from None
+    m = re.fullmatch(r'RESULT - (ok|refused|failed) test=skip undo=none', lines[-1])
+    if not m:
+        raise NotWired('no valid RESULT from the watcher')
+    out, refusal, status = [], None, None
+    for line in lines[:-1]:
+        if line.startswith('OUT ') and status is None and refusal is None and len(out) < 16 and 4 < len(line) <= 4100:
+            try:
+                out.append(base64.b64decode(line[4:], validate=True))
+            except ValueError:
+                raise NotWired('invalid OUT encoding') from None
+        elif line.startswith('refused: ') and len(line) <= 4096 and refusal is None and status is None and not out:
+            refusal = line
+        elif (found := re.fullmatch(r'EXIT (0|[1-9][0-9]{0,2})', line)) and status is None and refusal is None:
+            status = int(found[1])
+            if status > 255:
+                raise NotWired('invalid command exit code')
+        else:
+            raise NotWired('unexpected watcher response line')
+    outcome = m[1]
+    if (outcome == 'ok' and status != 0 or outcome == 'refused' and refusal is None
+            or outcome == 'failed' and (status == 0 or status is None and refusal is None)):
+        raise NotWired('watcher response does not match RESULT')
+    return out, refusal, status if status is not None else 126 if outcome == 'refused' else 1
+
+
+def send(raw, path=run.CTL_SOCKET, *, timeout=330):
+    deadline = time.monotonic() + timeout
+    data = bytearray()
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+            sock.settimeout(timeout)
+            sock.connect(path)
+            if run.peer_uid(sock) != 0:
+                raise NotWired('watcher is not root')
+            sock.sendall(raw)
+            sock.shutdown(socket.SHUT_WR)
+            while len(data) <= 16 * 4101 + 8192:
+                sock.settimeout(max(.001, deadline - time.monotonic()))
+                chunk = sock.recv(8192)
+                if not chunk:
+                    return parse_answer(data)
+                data.extend(chunk)
+    except OSError:
+        raise NotWired('watcher socket is not available') from None
+    raise NotWired('watcher response is too large')
+
+
+def validate_test(rel):
+    bundle_dir = os.environ.get('BUNDLE_DIR')
+    if bundle_dir != run.BUNDLE_MOUNT or not run.wire.RUN_RE.fullmatch(os.environ.get('RUN', '')):
+        raise run.Refuse('not_eligible', 'run-test needs the mounted run bundle')
+    files = lint.read_bundle(bundle_dir, owner_uid=0)
+    meta, _ = lint.check_snapshot(files, allow_undo=True)
+    if rel not in files:
+        raise run.Refuse('bad_shape', 'test file is not in the bundle')
+    errors = lint.check_test_props(files[rel], meta, set(files))
+    if errors:
+        raise run.Refuse('bad_shape', errors[0])
+
+
+def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    try:
+        raw = request(argv)
+        is_test = argv[0] == 'run-test'
+        if is_test:
+            validate_test(argv[1])
+        output, refusal, code = send(raw, timeout=960 if is_test else 330)
+        sys.stdout.buffer.writelines(output)
+        sys.stdout.buffer.flush()
+        if refusal:
+            print('script-ctl: ' + refusal, file=sys.stderr)
+        return code
+    except NotWired as exc:
+        print(f'script-ctl: failed: {exc}', file=sys.stderr)
+        return 1
+    except (run.Refuse, OSError, ValueError) as exc:
+        print(f'script-ctl: refused: {run.wire.public_line(str(exc))}', file=sys.stderr)
+        return 126
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

@@ -9,6 +9,9 @@ PartOf=@PREFIX@-approve.service
 Type=simple
 User=@PREFIX@-approve-touch
 Group=@PREFIX@-approve-touch
+# the circle's folder (docs/approve.md, Desk touch): made by root before start, written only by this user
+ExecStartPre=+/usr/bin/install -d -o @PREFIX@-approve-touch -g @PREFIX@-approve-touch -m 0755 /srv/pub/@PREFIX@-approve
+ReadWritePaths=-/srv/pub/@PREFIX@-approve
 ExecStart=@PY@ -IB @FW_LIB@/adapt/approve_touch.py
 LoadCredential=desk_key:@ETC@/approve/desk/key.pem
 Restart=on-failure

@@ -1,5 +1,5 @@
 """The public examples: every examples/classes manifest parses against examples/site.toml (with the backup class
-named in read_everything and the two raw credentials listed, as the example comments say), and generates units."""
+named in read_everything and the raw credentials listed, as the example comments say), and generates units."""
 
 import json
 import os
@@ -29,8 +29,17 @@ FAKE_PATH_PREFIXES = ("/home/operator", "/srv", "/usr/bin/",
                       # system paths the aws-ebs example names (docs/aws-ebs.md)
                       "/usr/sbin/nologin", "/usr/sbin/resize2fs", "/usr/local/bin/aws_signing_helper",
                       "/usr/local/sbin/ebs-ops-gate", "/etc/credstore.encrypted/i17-",
+<<<<<<< HEAD
                       # the vault providers' default executables (docs/vault.md)
                       "/usr/local/bin/pass-cli")
+=======
+                      # the key sweep's scanner (VENDOR.md)
+                      "/usr/local/bin/gitleaks",
+                      # the vault providers' default executables (docs/vault.md)
+                      "/usr/local/bin/pass-cli")
+# whole system folders an example names as such (the key sweep's roots): only these exact paths, nothing under them
+FAKE_PATH_EXACT = {"/home", "/tmp", "/var/tmp"}
+>>>>>>> origin/dev
 
 
 class Examples(unittest.TestCase):
@@ -38,7 +47,7 @@ class Examples(unittest.TestCase):
         with open(os.path.join(ROOT, "examples", "site.toml"), encoding="utf-8") as f:
             text = f.read()
         text = text.replace('read_everything = []  ', 'read_everything = ["backup"]  ', 1)
-        text = text.replace('raw = []  ', 'raw = ["restic", "claude-token"]  ', 1)
+        text = text.replace('raw = []  ', 'raw = ["restic", "claude-token", "vapid-key"]  ', 1)
         d = tempfile.mkdtemp()
         self.addCleanup(lambda: __import__("shutil").rmtree(d, True))
         p = os.path.join(d, "site.toml")
@@ -48,10 +57,12 @@ class Examples(unittest.TestCase):
         self.assertEqual(s.v("classes", "read_everything"), ["backup"])
         return s
 
-    def test_five_examples_parse_and_generate(self):
+    def test_example_classes_parse_and_generate(self):
         with config.using(self.site()):
             ms = load_dir(CLASSES)
-            self.assertEqual(sorted(ms), ["backup", "claude-digest", "daily-score", "publish-report", "status-bot"])
+            self.assertEqual(sorted(ms), ["agent-weekly", "approve-push", "backup", "claude-digest", "daily-score",
+                                          "heal-agent", "key-sweep", "publish-report", "script-review", "status-bot",
+                                          "wallet-subs"])
             for m in ms.values():
                 files = generate.files_for(m)
                 self.assertIn(f"/etc/systemd/system/i17-job-{m.job_class}.service", files)
@@ -85,7 +96,8 @@ class Examples(unittest.TestCase):
                 with open(p, encoding="utf-8", errors="replace") as f:
                     text = f.read()
                 for m in HOST_PATH.finditer(text):
-                    self.assertTrue(m.group(1).startswith(FAKE_PATH_PREFIXES), f"{p}: {m.group(1)}")
+                    self.assertTrue(m.group(1).startswith(FAKE_PATH_PREFIXES) or m.group(1) in FAKE_PATH_EXACT,
+                                    f"{p}: {m.group(1)}")
 
     def test_fake_set_checks_catch_a_real_value(self):
         self.assertIsNotNone(HOST_PATH.search('command = ["/home/alice/bin/job"]'))

@@ -1255,6 +1255,27 @@ class SealPin(Base):
         self.assertFalse(os.path.exists(self.p("/etc/credstore.encrypted/i17-agw")))
         shellcheck_bundle(self, self.out)
 
+    def test_class_seal_and_undo_coordinate_with_the_class_store(self):
+        store = self.p("/etc/credstore.encrypted/job-backup")
+        seal = os.path.join(store, "restic")
+        os.makedirs(store, mode=0o700)
+        with open(seal, "w") as f:
+            f.write("previous seal")
+        stub = os.path.join(self.d, "stubs", "systemd-creds")
+        script = read(stub)
+        with open(stub, "w") as f:
+            f.write(script.replace('if [[ "$1" == encrypt ]]; then',
+                                   f'if [[ "$1" == encrypt ]]; then\n'
+                                   f'    if flock -nx "{store}" true; then exit 8; fi\n'
+                                   f'    [[ "${{!#}}" != "{seal}" ]] || exit 9\n'))
+        self.sim("seal", "restic", "--for", "class:backup", input_="example\n")
+        self.assertEqual(read(seal), "sealed:7")
+        self.assertEqual(os.listdir(store), ["restic"])
+        self.undo(next(i for i in self.undo_ids() if i.startswith("undo-seal-restic-")))
+        self.assertEqual(read(seal), "previous seal")
+        self.assertEqual(os.listdir(store), ["restic"])
+        shellcheck_bundle(self, self.out)
+
     def test_seal_names_missing_tpm2_libraries(self):
         """Issue #12: a TPM without its libraries seals with the host key, and the seal says what to install."""
         self.install_core()
@@ -1310,6 +1331,7 @@ class EgressLock(Base):
         os.makedirs(self.p("/etc"), exist_ok=True)
         with open(self.p("/etc/passwd"), "w") as f:
             f.write("operator:x:1500:1500::/home/operator:/bin/bash\n")
+        os.makedirs(self.p("/usr/local/lib"))
 
     def test_nft_text(self):
         from cli import ops

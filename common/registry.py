@@ -33,6 +33,7 @@ Each entry point is a module of the site package. What each must define:
     claude_settings   DENY: [str]                              more deny rules for the job settings every Claude
                       class loads (install/claude/job-settings*.json, install/claude_settings.py): the site's own tool
                       names (an MCP tool of a service it uses), placed after the core's tool rules
+    ops_verbs         ops_verbs(site) -> list[OpsVerb]         additional fixed local operations (docs/ops.md)
 
 Loading rules:
   - nothing is read at import; every lookup goes through the current site (`config.site()`), cached per site;
@@ -61,9 +62,9 @@ from common import config
 
 # the routes the core itself builds (gate/verbs.py BUILDERS + fetch); every other route is the site package's (a
 # gateway route or an adapter route)
-CORE_ROUTES = ("telegram", "anthropic", "fetch", "mcp")
+CORE_ROUTES = ("telegram", "anthropic", "fetch", "mcp", "webpush", "wallet-subs")
 ENTRY_POINTS = ("adapters", "compare_rules", "migrate", "templates", "backup_decisions", "generators",
-                "secret_patterns", "gateway_routes", "claude_settings")
+                "secret_patterns", "gateway_routes", "claude_settings", "ops_verbs")
 SECRET_USES = ("gate", "scrub")
 SHARED_SERVICE = "login"      # login adapters without a service of their own share <prefix>-login.service
 
@@ -254,19 +255,25 @@ def clear(modules: bool = False) -> None:
 # ---------------------------------------------------------------- adapters
 
 
+def framework_adapters(s: "config.Site") -> list[Adapter]:
+    """Adapters the framework itself ships, each on only when the site config turns it on (the Slack Socket Mode
+    door: [slack_socket] class and [ports] slack_socket)."""
+    from common import slack_socket
+    return slack_socket.adapters(s)
+
+
 def adapters(s: "config.Site | None" = None) -> dict[str, Adapter]:
-    """route -> Adapter for every adapter of the site (route and stub kinds)."""
+    """route -> Adapter for every adapter of the site (route and stub kinds): the framework's own optional ones, then
+    the site package's."""
     s = s or config.site()
 
     def build() -> dict[str, Adapter]:
         mod = module("adapters", s)
-        if mod is None:
-            return {}
-        fn = getattr(mod, "adapters", None)
-        if not callable(fn):
+        fn = getattr(mod, "adapters", None) if mod is not None else None
+        if mod is not None and not callable(fn):
             raise RegistryError("the adapters entry point must define adapters(site)")
         out: dict[str, Adapter] = {}
-        for a in fn(s):
+        for a in [*framework_adapters(s), *(fn(s) if fn else ())]:
             if not isinstance(a, Adapter):
                 raise RegistryError(f"adapters(site) returned {type(a).__name__}, not registry.Adapter")
             if a.route in CORE_ROUTES or a.route in out or a.route in gateway_routes(s):
