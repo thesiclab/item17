@@ -360,21 +360,38 @@ class TelegramSender:
             raise RuntimeError("alert bot credential has an unexpected shape")
         return tok
 
+    def send_message(self, text: str, *, reply_to: int | None = None) -> int:
+        """Send a notice and return the message ID for a later reply, or raise on failure."""
+        status, result = self._send(text, reply_to=reply_to, want_id=True)
+        if not 200 <= status < 300 or not isinstance(result, dict) or result.get('ok') is not True:
+            raise RuntimeError('Telegram did not accept the notice')
+        msg = result.get('result')
+        message_id = msg.get('message_id') if isinstance(msg, dict) else None
+        if type(message_id) is not int or not 0 < message_id < 2**52:
+            raise RuntimeError('Telegram did not return a message id')
+        return message_id
+
     def send(self, text: str, topic: int | None = None) -> int:
         """topic: the message thread for this line; None = the default topic."""
+        return self._send(text, topic=topic)[0]
+
+    def _send(self, text, *, topic=None, reply_to=None, want_id=False):
         body = {"chat_id": self.chat_id, "text": text[:3500],
                 "link_preview_options": {"is_disabled": True}, "disable_notification": False}
         topic = self.topic if topic is None else topic
         if topic:
             body["message_thread_id"] = topic
+        if reply_to is not None:
+            body['reply_parameters'] = {'message_id': reply_to, 'allow_sending_without_reply': True}
         req = urllib.request.Request(
             f"{self.base_url}/bot{self._token()}/sendMessage", data=json.dumps(body).encode(),
             headers={"Content-Type": "application/json"}, method="POST")
         try:
             with urllib.request.urlopen(req, timeout=self.timeout) as r:
-                return r.status
+                return r.status, json.loads(r.read(65536)) if want_id else None
         except urllib.error.HTTPError as e:
-            return e.code
+            e.close()
+            return e.code, None
 
 
 class JournalSender:

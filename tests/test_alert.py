@@ -31,7 +31,7 @@ class FakeTelegram:
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
                 self.end_headers()
-                self.wfile.write(b'{"ok":true}')
+                self.wfile.write(json.dumps({'ok': True, 'result': {'message_id': len(outer.calls)}}).encode())
 
             def log_message(self, *a):
                 pass
@@ -185,6 +185,21 @@ class TestServiceEndToEnd(unittest.TestCase):
         self.assertIn(" from=", body["text"])
         sent = [e for e in svc.log.events if e["ev"] == "sent"]
         self.assertEqual(sent[0]["peer_uid"], os.getuid())
+
+    def test_notice_reply_uses_returned_message_id_in_configured_topic(self):
+        tg = FakeTelegram()
+        self.addCleanup(tg.close)
+        with TmpDir() as d:
+            cred = f'{d}/alert-bot'
+            with open(cred, 'w') as f:
+                f.write(FAKE_BOT)
+            sender = TelegramSender(cred, '-1001', 7, base_url=tg.url)
+            notice = sender.send_message('Upgrade ready')
+            sender.send_message('Upgrade done', reply_to=notice)
+        first, reply = [body for _, body in tg.calls]
+        self.assertNotIn('reply_parameters', first)
+        self.assertEqual(reply['message_thread_id'], 7)
+        self.assertEqual(reply['reply_parameters']['message_id'], 1)
 
     def test_bad_credential_shape_not_sent(self):
         with TmpDir() as d:

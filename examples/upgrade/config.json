@@ -1,0 +1,16 @@
+{
+  "v": 1,
+  "chat_id": -1001234567890,
+  "topic": 101,
+  "hosts": {
+    "host1": {"address": "192.0.2.10", "port": 22, "user": "upgrade", "gate": true},
+    "host2": {"address": "192.0.2.11", "port": 2222, "user": "upgrade", "gate": false}
+  },
+  "known_hosts": "/etc/i17/upgrade/known_hosts",
+  "proposals_dir": "/srv/pub/upgrade-proposals",
+  "reports_dir": "/srv/pub/upgrade-reports",
+  "proposal_owner": "job-proposals",
+  "report_owner": "job-reports",
+  "windows": {"tz": "UTC", "refused": [{"days": ["sat"], "from": "01:00", "to": "02:00", "why": "maintenance blackout"}]},
+  "report_url": "https://example.com/reports/{report}"
+}

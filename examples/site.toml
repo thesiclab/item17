@@ -107,6 +107,11 @@ push_class = ""                  # the job class that sends phone alerts (exampl
 path = ""                        # empty = no site package
 entry_points = {}                # e.g. { adapters = "mysite.adapters", compare_rules = "mysite.compare" }
 
+[upgrade]                        # examples/upgrade/config.json and docs/upgrade.md
+enabled = false                  # set true after installing the per-host keys and the approval service
+
+[remote]                         # examples/remote/config.json and docs/remote-door.md
+enabled = false                  # set true after installing the isolated door and the approval service
 [slack_socket]                   # optional: the Slack Socket Mode door (docs/slack-socket.md); on with [ports] slack_socket
 class = ""                       # the one class whose queue gets the events (example: "chat-bot"); empty = off
 events = ["app_mention"]         # Events API event types written to the queue; the rest are acknowledged and dropped

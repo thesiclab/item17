@@ -129,6 +129,8 @@ or connect to an authorization service. An indicator is not proof that a particu
 | `alert/` `jread/` `install/` `backup/` `inventory/` `migrate/` | alerts, journal reader, checks, backup class, inventory, migration |
 | `templates/` | unit, nft, sysusers and tmpfiles templates (`@PREFIX@` and friends) |
 | `adapt/aws_ebs.py`, `docs/aws-ebs.md` | an optional AWS login adapter: grow a cloud data volume and its filesystem through fixed verbs, with an identity the session never holds |
+| `adapt/upgrade.py`, `common/upgrade_verbs.py`, [docs/upgrade.md](docs/upgrade.md) | batch approval for checked upgrade proposals and the fixed verb table shared with the host gate |
+| `adapt/remote_door.py`, `tools/item17-remote`, [docs/remote-door.md](docs/remote-door.md) | a local approval door for fixed SSH and Kubernetes changes, without giving the operator's session the service credentials |
 | `agentgateway/oauth_mcp.py`, [docs/mcp-oauth.md](docs/mcp-oauth.md) | use an operator-enrolled OAuth grant on a read-only MCP route |
 | `wallet/`, `tools/item17-wallet`, `docs/wallet.md` | an optional wallet door: a Safe owned by your hardware wallet; the agent pays inside on-chain caps, everything else waits for the device |
 | `adapt/vault_*.py`, `docs/vault.md` | an optional vault front: `item17 vault`, a door to Proton Pass and 1Password; values only in Sas Mode and only into a command, masked in its output |

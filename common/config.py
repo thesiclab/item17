@@ -191,6 +191,12 @@ SCHEMA: dict[str, dict[str, tuple[str, Any]]] = {
         # the fixed WebAuthn PRF / hmac-secret input of the operator's keys; changing it invalidates every enrolled key
         "prf_input": ("str", "item17/sas-factor/v1"),
     },
+    "upgrade": {
+        "enabled": ("bool", False),
+    },
+    "remote": {
+        "enabled": ("bool", False),
+    },
 }
 FREE_SECTIONS = ("adapters", "mcp")   # adapters.<name>: the adapter validates; mcp.servers.<name>: checked below
 MCP_KEYS = {"url", "host", "tls", "path", "credential", "read_tools", "create_tools", "oauth"}
@@ -209,6 +215,10 @@ def _check(kind: str, v: Any, where: str) -> Any:
     def bad(why: str):
         raise SiteError(f"{where}: {why}")
 
+    if kind == "bool":
+        if not isinstance(v, bool):
+            bad("must be a boolean")
+        return v
     if kind == "ua":
         if not isinstance(v, str) or not re.fullmatch(r"[ -~]{1,80}", v) or "fetch" in v.lower():
             bad("1-80 printable characters, without the word fetch (some sites refuse such agents)")

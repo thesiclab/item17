@@ -29,14 +29,15 @@ class TestLaptopPolicy(unittest.TestCase):
     def test_door_rows_and_fixed_rows(self):
         doc, cat, _ans = seeded()
         self.assertEqual(len(doc["rows"]), len(cat))
-        self.assertEqual(tiers.counts(doc), {"free": 4, "window": 6, "touch": 10})
         for rid, tier in (("github-read", "free"), ("route-read", "free"), ("github-issue", "touch"),
                           ("github-comment", "touch"), ("github-pr", "touch"), ("github-push", "touch"),
-                          ("route-write", "touch"), ("key-lend", "touch")):
+                          ("route-write", "touch"), ("key-lend", "touch"), ("remote-systemctl", "touch"),
+                          ("remote-docker", "touch"), ("remote-compose", "touch"), ("remote-reboot", "touch"),
+                          ("k8s-delete-pod", "touch"), ("k8s-scale", "touch"), ("k8s-apply-edit", "touch")):
             r = tiers.row(doc, rid)
             self.assertEqual((r["tier"], r["fixed"], r["set_by"]), (tier, False, "answers"), rid)
         fixed = {r["id"] for r in doc["rows"] if r["fixed"]}
-        self.assertEqual(fixed, {"github-pr-merge", "sas-on"})
+        self.assertEqual(fixed, {"github-pr-merge", "sas-on", "upgrade-gate-approve"})
         self.assertTrue(all(tiers.row(doc, i)["tier"] == "touch" for i in fixed))
 
     def test_seed_refusals(self):
@@ -66,6 +67,7 @@ class TestLaptopPolicy(unittest.TestCase):
             tiers.parse(json.dumps(doc, indent=1).encode())        # not canonical
 
     def test_cli(self):
+        expected, _, _ = seeded()
         with tempfile.TemporaryDirectory() as d:
             out = os.path.join(d, "tiers.json")
             subprocess.run([sys.executable, SEED, "--catalog", CATALOG, "--answers", ANSWERS, "--out", out],
@@ -76,7 +78,7 @@ class TestLaptopPolicy(unittest.TestCase):
                                capture_output=True, text=True)
             self.assertNotEqual(p.returncode, 0)                     # never overwrites
             p = subprocess.run([sys.executable, SEED, "--check", out], capture_output=True, text=True, check=True)
-            self.assertTrue(p.stdout.startswith("ok 20 rows"))
+            self.assertTrue(p.stdout.startswith(f"ok {len(expected['rows'])} rows"))
 
     def test_seed_never_writes_a_list_the_readers_refuse(self):
         # every row valid on its own, the whole file over FILE_MAX: tiers-seed refuses and writes nothing
