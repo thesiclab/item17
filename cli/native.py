@@ -168,8 +168,8 @@ def framework_files(repo):
                     "alert", "keysweep"):
         yield from sorted((repo / dirname).glob("*.py"))
     yield repo / "adapt/telegram_shim.py"
-    yield repo / "heal/__init__.py"
-    yield repo / "heal/names.py"      # manifest/schema.py: the heal-agent class name
+    for name in ("__init__", "names", "cases", "policy", "state"):   # schema (agent class), alert/notify_fail, render
+        yield repo / f"heal/{name}.py"
     for name in ("approve_connector", "approve_gate", "approve_exec", "approve_gate_exec", "approve_operator_wire",
                  "approve_touch", "approve_web", "door_wire", "sas_exec", "vault_door", "vault_front", "vault_policy",
                  "vault_providers", "vault_types"):
@@ -180,9 +180,11 @@ def framework_files(repo):
     yield repo / "hooks/session_gate.py"
     yield repo / "common/wordlist_eff_large.txt"
     yield from sorted((repo / "templates/approve").glob("*.json"))
+    yield repo / "templates/approve" / PAGE_SOCKET   # `approve-page setup` renders it from the installed tree
     yield repo / "install/native_runtime.py"
     yield repo / "install/negtest_rules.py"
     yield repo / "install/secret_guard.py"   # the vault door's caller check
+    yield repo / "install/operator_docker.py"   # install/render.py's placeholder values
     for name in ("tools/item17-native", "tools/item17-door", "tools/door.py", "cli/door.py", "cli/native.py", "cli/script.py", "cli/preflight.py", "cli/credential_status.py",
                  "install/client_stamp.py", "install/render.py", "templates/install/trailcam-native.toml"):
         yield repo / name

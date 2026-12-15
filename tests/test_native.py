@@ -260,9 +260,13 @@ class NativeTests(unittest.TestCase):
             root = Path(scratch)
             self.assertEqual(self.run_bundle(self.install_bundle(root), root).returncode, 0)
             fw = root / 'usr/local/lib/trailcam-fw'
-            # only the staged tree on the path: a module the install leaves out stops the service at start
+            # only the staged tree on the path: a module the install leaves out stops the service at start, and
+            # one imported lazily (render's placeholder values, the healer's policy) fails a later command instead
             p = subprocess.run([sys.executable, '-IB', '-c', 'import sys; sys.path[:0] = [sys.argv[1]]; '
-                                'import adapt.approve_gate, adapt.approve_web, adapt.approve_touch', str(fw)],
+                                'import adapt.approve_gate, adapt.approve_web, adapt.approve_touch, alert.notify_fail; '
+                                'from common import config; from install import render; '
+                                'render.values(config.loads(sys.stdin.read()))', str(fw)],
+                               input=native.site_text(REPO, 'nobody'),
                                cwd=scratch, capture_output=True, text=True, timeout=20)
             self.assertEqual(p.returncode, 0, p.stderr)
             self.assertFalse((root / 'etc/systemd/system/trailcam-approve-web.socket').exists())
@@ -280,7 +284,8 @@ class NativeTests(unittest.TestCase):
                                     ('100.64.0.1', ['Phone=100.64.0.7']), ('100.64.0.1', ['phone=1.1.1.1'])):
                 with self.subTest(listen=listen, devices=devices), self.assertRaises(ValueError):
                     native.build_approve_page(self.site, REPO, root, listen, devices)
-            bundle = native.build_approve_page(self.site, REPO, root, '100.64.0.1',
+            # the command runs from the installed tree (tools/item17-native there), not from a checkout
+            bundle = native.build_approve_page(self.site, root / 'usr/local/lib/trailcam-fw', root, '100.64.0.1',
                                                ['phone=100.64.0.7', 'laptop=192.168.1.5'])
             result = self.run_bundle(bundle, root, suffix='02')
             self.assertNotEqual(result.returncode, 0, result.stdout)
