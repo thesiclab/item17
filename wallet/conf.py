@@ -24,11 +24,13 @@
 from __future__ import annotations
 
 import datetime as _dt
+import os
 import re
 import tomllib
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 
+from common import root_files
 from wallet import evm
 
 USDC = {8453: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913", 84532: "0x036CbD53842c5426634e7929541eC2318f3dCF7e"}
@@ -171,11 +173,20 @@ def parse(doc: dict, source: str = "wallet.toml") -> Conf:
 
 
 def load(path: str) -> Conf:
-    with open(path, "rb") as f:
-        try:
+    try:
+        with root_files.parent(path) as (directory, name), root_files.open_file(directory, name) as f:
             return parse(tomllib.load(f), path)
-        except tomllib.TOMLDecodeError as e:
-            raise ConfError(f"{path}: {e}") from None
+    except (OSError, tomllib.TOMLDecodeError) as e:
+        raise ConfError(f"{path}: {e}") from None
+
+
+def save(path: str, c: Conf) -> None:
+    """Replace the checked config without changing its group or access permissions."""
+    with root_files.parent(path) as (directory, name):
+        with root_files.open_file(directory, name) as current:
+            st = os.fstat(current.fileno())
+        with root_files.replace_file(directory, name, mode=st.st_mode & 0o777, group=st.st_gid) as f:
+            f.write(dumps(c).encode("utf-8"))
 
 
 def dumps(c: Conf) -> str:

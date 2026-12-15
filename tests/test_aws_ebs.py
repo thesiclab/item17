@@ -874,6 +874,18 @@ class TestCliDefaults(unittest.TestCase):
             self.assertEqual(ebs_cli.build(["--socket", "/run/explicit.sock", "volumes"])[2].socket,
                              "/run/explicit.sock")
 
+    def test_legacy_socket_and_precedence(self):
+        s = config.loads('schema = 1\n[site]\nname = "box"\nprefix = "lab"')
+        with config.using(s), patch.dict(os.environ, {"AWS_EBS_SOCKET": "/run/legacy.sock"}, clear=True):
+            self.assertEqual(ebs_cli.build(["volumes"])[2].socket, "/run/legacy.sock")
+            os.environ["LAB_AWS_EBS_SOCKET"] = "/run/custom.sock"
+            self.assertEqual(ebs_cli.build(["volumes"])[2].socket, "/run/custom.sock")
+            self.assertEqual(ebs_cli.build(["--socket", "/run/explicit.sock", "volumes"])[2].socket,
+                             "/run/explicit.sock")
+        with patch.dict(os.environ, {"AWS_EBS_SOCKET": "/run/legacy.sock"}, clear=True), \
+                patch.object(config, "site", side_effect=config.SiteError("no site config")):
+            self.assertEqual(ebs_cli.build(["volumes"])[2].socket, "/run/legacy.sock")
+
     def test_non_object_answer(self):
         d = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, d)

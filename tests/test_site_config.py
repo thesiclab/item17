@@ -116,6 +116,13 @@ class Validation(unittest.TestCase):
         self.assertIn("LoadCredentialEncrypted=wallet-key:/etc/credstore.encrypted/lab-keys/wallet-key\n", unit)
         self.assertIn("LoadCredentialEncrypted=wallet-door-secret:/etc/credstore.encrypted/lab-keys/wallet-door-secret\n", unit)
 
+    def test_wallet_config_must_be_visible_in_service_namespace(self):
+        for folder in ("/home", "/root", "/run/user", "/tmp", "/var/tmp", "/dev"):
+            with self.subTest(folder=folder), self.assertRaisesRegex(config.SiteError, r"paths\.wallet_config"):
+                config.loads(minimal(f'[paths]\nwallet_config = "{folder}/wallet.toml"'))
+        s = config.loads(minimal('[paths]\nwallet_config = "/srv/keys/wallet.toml"'))
+        self.assertEqual(s.v("paths", "wallet_config"), "/srv/keys/wallet.toml")
+
     def test_egress_proxy_is_optional_and_must_be_ipv4_loopback(self):
         s = config.loads(minimal())
         self.assertEqual(s.data["egress"], {"proxy": "", "allow_dns": False, "docker": False, "docker_archive_url": ""})

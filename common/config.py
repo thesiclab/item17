@@ -396,6 +396,9 @@ def parse(doc: dict, source: str = "site.toml") -> "Site":
         if not path.startswith("/") or path.startswith("//") or path == "/" or "*" in path or "@" in path or \
                 os.path.normpath(path) != path:
             raise SiteError(f"{source}: paths.{key}: use a normalized absolute path below / without globs or @")
+        if key == "wallet_config" and any(path == folder or path.startswith(folder + "/") for folder in
+                                          ("/home", "/root", "/run/user", "/tmp", "/var/tmp", "/dev")):
+            raise SiteError(f"{source}: paths.{key}: choose a path visible to the wallet service (for example, under /etc)")
     ops = out["ops"]
     for user, lane in ops["callers"].items():
         _check("user", user, f"{source}: ops.callers")

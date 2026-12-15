@@ -4,6 +4,7 @@ named in read_everything and the raw credentials listed, as the example comments
 import json
 import os
 import re
+import shlex
 import socket
 import subprocess
 import sys
@@ -17,7 +18,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from common import config
 from install import client_stamp, render
 from manifest import generate
-from manifest.schema import parse
+from manifest.schema import load, parse
 from tests.helpers import ROOT
 
 CLASSES = os.path.join(ROOT, "examples", "classes")
@@ -73,6 +74,36 @@ class Examples(unittest.TestCase):
             self.assertIsNone(ms["status-bot"].timer)
             unit = f"/etc/systemd/system/{s.prefix}-job-status-bot.service"
             self.assertIn("Restart=always", generate.files_for(ms["status-bot"])[unit])
+
+    def test_key_sweep_walkthrough_installs_the_rendered_job(self):
+        s = self.site()
+        guide = (Path(ROOT) / "docs/key-sweep.md").read_text()
+        outputs = dict(re.findall(r"--file (examples/classes/key-sweep/\S+) > (\S+)", guide))
+        manifest = re.search(r"^sudo tools/item17 install-class (\S+)", guide, re.M)[1]
+        with tempfile.TemporaryDirectory() as directory, config.using(s):
+            for source, output in outputs.items():
+                path = Path(ROOT) / source
+                (Path(directory) / output).write_text(render.fill(path.read_text(), s, source))
+            self.assertEqual(load(os.path.join(directory, manifest)).job_class, "key-sweep")
+
+    def test_class_examples_render_the_site_python(self):
+        s = self.site()
+        python = "/opt/lab/bin/python3"
+        s.data["python"]["bin"] = python
+        for name in ("claude-digest", "daily-score", "publish-report", "status-bot"):
+            path = Path(CLASSES) / name / "job.toml"
+            with self.subTest(name=name), config.using(s):
+                m = parse(tomllib.loads(render.fill(path.read_text(), s, str(path))), source=str(path))
+                self.assertEqual(m.command[0], python)
+                if name in ("claude-digest", "daily-score"):
+                    self.assertEqual(m.helpers["test"][0], python)
+
+    def test_agent_walkthrough_runs_against_the_selected_site(self):
+        guide = (Path(ROOT) / "docs/agent-jobs.md").read_text()
+        command = re.search(r"`(sudo tools/item17 run agent-weekly [^`]+)`", guide)[1]
+        site_file = "/etc/lab/site.toml"
+        self.assertEqual(shlex.split(command.replace("$site_file", site_file)),
+                         ["sudo", "tools/item17", "run", "agent-weekly", "--site", site_file])
 
     def test_example_values_are_fake(self):
         """Every example manifest: chat ids and topics from the documented fake set, hosts under the example

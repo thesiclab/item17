@@ -44,7 +44,7 @@ import sys
 import tomllib
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from common import config, paths  # noqa: E402
+from common import config, paths, root_files  # noqa: E402
 
 REASON_MIN = 20
 DEFAULTS = {
@@ -75,11 +75,15 @@ def _abs(p: str, home: str, where: str) -> str:
     return os.path.normpath(p) if "*" not in p else p
 
 
-def load_config(path: str) -> dict:
-    """The site's key-sweep.toml, validated: unknown keys are errors; every exclude and allow entry has a reason."""
+def load_config(path: str, *, trusted: bool = False) -> dict:
+    """Validate the scan settings; a privileged consumer can require a root-controlled file."""
     try:
-        with open(path, "rb") as f:
-            raw = tomllib.load(f)
+        if trusted:
+            with root_files.parent(path) as (directory, name), root_files.open_file(directory, name) as f:
+                raw = tomllib.load(f)
+        else:
+            with open(path, "rb") as f:
+                raw = tomllib.load(f)
     except (OSError, tomllib.TOMLDecodeError) as e:
         raise ConfigError(f"{path}: {e}") from None
     unknown = sorted(set(raw) - set(DEFAULTS))

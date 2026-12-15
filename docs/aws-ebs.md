@@ -259,9 +259,9 @@ Errors from EC2 reach the caller and the journal as the AWS error code and HTTP 
 can echo request details.
 
 The session's command `tools/ebs.py` uses `--socket` first, then the site's `<PREFIX>_AWS_EBS_SOCKET` environment
-variable, then `/run/<prefix>-aws-ebs/agent.sock`. It never picks another site's socket. Use `--site` to select a
-site file in a checkout. It waits up to 40 minutes, longer than the adapter's longest write (a 30 minute resize
-plus its reads).
+variable, then the legacy `AWS_EBS_SOCKET` environment variable, then `/run/<prefix>-aws-ebs/agent.sock`.
+Use `--site` to select a site file in a checkout. It waits up to 40 minutes, longer than the adapter's longest write
+(a 30 minute resize plus its reads).
 
 ## Site config
 

@@ -4,6 +4,7 @@ the Roles condition tree, the Safe typed data, x402 signing, the door file and t
 import base64
 import json
 import os
+import subprocess
 import tempfile
 import threading
 import tomllib
@@ -12,6 +13,7 @@ import urllib.error
 import urllib.request
 from unittest.mock import patch
 from pathlib import Path
+from types import SimpleNamespace
 
 from agentgateway import gen
 from common import config, doors
@@ -19,6 +21,7 @@ from common.httpmini import Request
 from gate import verbs
 from install import render
 from manifest.schema import parse
+from tests.helpers import root_owned_fixture
 from tools import wallet as wallet_cli
 from wallet import conf, evm, safe as S, server, x402
 from wallet.core import Wallet
@@ -42,6 +45,95 @@ class CliPaths(unittest.TestCase):
         with config.using(s), patch.object(wallet_cli, "cmd_init", return_value=0) as init:
             self.assertEqual(wallet_cli.main(["init"]), 0)
             self.assertEqual(init.call_args.args[0].credstore, "/etc/credstore.encrypted/lab-keys")
+
+
+class ConfigBoundary(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.directory = Path(temp.name)
+        self.path = self.directory / "wallet.toml"
+        self.path.write_text('chain_id = 84532\n')
+        self.enterContext(root_owned_fixture(self.directory))
+
+    def test_signer_and_setup_refuse_config_below_writable_directory(self):
+        self.directory.chmod(0o775)
+        a = SimpleNamespace(conf=str(self.path), key_file="unused", state="unused", owner=[A1], module="roles")
+        with patch.object(wallet_cli, "_key") as key, patch.object(evm, "Rpc") as rpc, \
+                patch.object(wallet_cli.core, "Wallet"):
+            rpc.return_value.chain_id.return_value = 1
+            for command in (wallet_cli._wallet, wallet_cli.cmd_setup):
+                with self.subTest(command=command), self.assertRaisesRegex(conf.ConfError, "root-owned.*not.*writable"):
+                    command(a)
+            key.assert_not_called()
+
+    def test_setup_does_not_use_a_fixed_staging_file(self):
+        staging = self.path.with_suffix(".toml.new")
+        staging.write_text("unrelated notes\n")
+        self.path.chmod(0o640)
+        a = SimpleNamespace(conf=str(self.path), key_file="unused", state="unused", owner=[A1], module="roles")
+        with patch.object(wallet_cli, "_key"), patch.object(evm, "Rpc") as rpc, \
+                patch.object(wallet_cli.setup, "deploy", return_value=(A1, A2)), \
+                patch.object(wallet_cli.core, "Wallet"), patch("builtins.print"):
+            rpc.return_value.chain_id.return_value = 84532
+            rpc.return_value.balance.return_value = 10**18
+            self.assertEqual(wallet_cli.cmd_setup(a), 0)
+        self.assertEqual(staging.read_text(), "unrelated notes\n")
+        self.assertEqual(tomllib.loads(self.path.read_text())["safe"], A1)
+        self.assertEqual(self.path.stat().st_mode & 0o777, 0o640)
+
+    def test_credential_directory_is_checked_before_encryption(self):
+        self.directory.chmod(0o775)
+        out = self.directory / "wallet-key"
+
+        def fake_creds(argv, **kwargs):
+            if argv[1] == "encrypt":
+                out.write_bytes(b"sealed fixture")
+            return SimpleNamespace(returncode=0)
+
+        with patch.object(wallet_cli.subprocess, "run", side_effect=fake_creds) as creds:
+            with self.assertRaisesRegex(OSError, "root-owned.*not.*writable"):
+                wallet_cli._seal("wallet-key", "fixture", str(out))
+        creds.assert_not_called()
+        self.assertFalse(out.exists())
+
+    def test_config_must_be_regular_and_not_writable_by_others(self):
+        self.assertEqual(conf.load(str(self.path)).chain_id, 84532)
+        self.path.chmod(0o664)
+        with self.assertRaisesRegex(conf.ConfError, "not group- or other-writable"):
+            conf.load(str(self.path))
+        path = self.directory / "other.toml"
+        path.mkdir()
+        with self.assertRaisesRegex(conf.ConfError, "regular file"):
+            conf.load(str(path))
+        path.rmdir()
+        path.symlink_to(self.path)
+        with self.assertRaises(conf.ConfError):
+            conf.load(str(path))
+        linked_parent = self.directory / "linked"
+        linked_parent.symlink_to(self.directory)
+        with self.assertRaises(conf.ConfError):
+            conf.load(str(linked_parent / self.path.name))
+
+    def test_credential_publication_is_private_and_requires_success(self):
+        store = self.directory / "store"
+        out = store / "wallet-key"
+
+        def fake_creds(argv, **kwargs):
+            if argv[1] == "encrypt":
+                self.assertEqual(argv[-1], "-")
+                kwargs["stdout"].write(b"sealed fixture")
+            return SimpleNamespace(returncode=0)
+
+        with patch.object(wallet_cli.subprocess, "run", side_effect=fake_creds) as creds:
+            wallet_cli._seal("wallet-key", "fixture", str(out))
+            self.assertEqual(store.stat().st_mode & 0o777, 0o700)
+            self.assertEqual(out.stat().st_mode & 0o777, 0o600)
+            creds.side_effect = [SimpleNamespace(returncode=0), subprocess.CalledProcessError(1, "systemd-creds")]
+            with self.assertRaises(subprocess.CalledProcessError):
+                wallet_cli._seal("wallet-key", "fixture", str(out))
+        self.assertEqual(out.read_bytes(), b"sealed fixture")
+        self.assertEqual(list(store.iterdir()), [out])
 
 
 class Primitives(unittest.TestCase):

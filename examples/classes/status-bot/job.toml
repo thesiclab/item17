@@ -5,7 +5,7 @@ schema = 1
 class = "status-bot"
 uid = 20030
 description = "Always-on watcher: one status API, a chat line on each change"
-command = ["/usr/bin/python3", "-I", "/srv/jobs/status-bot/bot.py"]
+command = ["@PY@", "-I", "/srv/jobs/status-bot/bot.py"]
 
 [service]
 restart_sec = 30

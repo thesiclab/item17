@@ -16,7 +16,16 @@ The optional `[paths]` table overrides these defaults:
 | `wallet_config` | `/etc/<prefix>/wallet.toml` |
 | `wallet_credstore` | `/etc/credstore.encrypted/<prefix>-wallet` |
 
-The overrides must be normalized absolute paths below `/`. Relative paths, `~`, globs and template markers are refused. Leave the settings out to keep the defaults. These settings do not enable the wallet or start a sweep. Keep the feature configs root-owned. If you move the wallet credentials, seal them at the new path and run `install-core` again to update the unit. Wallet state stays under `/var/lib/<prefix>-wallet` for the installed service.
+The overrides must be normalized absolute paths below `/`. Relative paths, `~`, globs and template markers are refused.
+Leave the settings out to keep the defaults. These settings do not enable the wallet or start a sweep.
+
+Keep the config files and all parent directories root-owned, not writable by group or others, and free of symlinks.
+The key-sweep unit renderer requires a non-root scan user. The wallet signer must be able to read `wallet_config`;
+its sandbox hides `/home`, `/root`, `/run/user` and uses private `/tmp`, `/var/tmp` and `/dev`. Use a location such as `/etc`.
+
+The wallet credential store also needs root-owned, non-symlink directories that are not writable by group or others.
+If you move the wallet credentials, seal them at the new path and run `install-core` again to update the unit.
+Wallet state stays under `/var/lib/<prefix>-wallet` for the installed service.
 
 ## Render an example
 

@@ -109,11 +109,13 @@ reviewed every week.
 Render and install the class first (its TEST says when the scan's self test has not yet run).
 Then render and install the scan units. The config path defaults to `/etc/<prefix>/key-sweep.toml`. To use another
 path, set `[paths] key_sweep_config`. Set `key_sweep_config` below to that path or its default.
+The unit renderer requires a root-owned config under root-owned directories, with no symlinks or group/other write
+access. Set `user` to a non-root account.
 
 ```sh
-python3 -I install/render.py --site ./site.toml --file examples/classes/key-sweep/job.toml > key-sweep-job.toml
+python3 -I install/render.py --site ./site.toml --file examples/classes/key-sweep/job.toml > job.toml
 python3 -I install/render.py --site ./site.toml --file examples/classes/key-sweep/key-sweep.toml > key-sweep.toml
-sudo tools/item17 install-class key-sweep-job.toml --site ./site.toml --run
+sudo tools/item17 install-class job.toml --site ./site.toml --run
 sudo install -m 0644 -o root -g root key-sweep.toml "$key_sweep_config"
 sudo install -d -m 0750 -o root -g job-key-sweep /var/lib/key-sweep/scan
 sudo python3 -I keysweep/units.py --site ./site.toml --out /etc/systemd/system

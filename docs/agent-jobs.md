@@ -69,7 +69,7 @@ ITEM17_SITE="$site_file" python3 -I manifest/newjob.py agent-weekly
 ```
 
 Run the `sudo bash .../apply-agent-weekly.sh` command printed by `newjob`. The apply script runs the TEST helper
-before enabling the timer. You can also start the class once with `sudo tools/item17 run agent-weekly --site
-/etc/i17/site.toml`. Look for the dated report and `latest.md` in `/srv/pub/agent-weekly/` and, if enabled, the short
-summary in the configured Telegram topic. The example grants the `operator` account read access to that pub folder;
+before enabling the timer. You can also start the class once with `sudo tools/item17 run agent-weekly --site "$site_file"`.
+Look for the dated report and `latest.md` in `/srv/pub/agent-weekly/` and, if enabled, the short summary in the
+configured Telegram topic. The example grants the `operator` account read access to that pub folder;
 change `pub_readers` to match your site.

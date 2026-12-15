@@ -16,9 +16,10 @@ from unittest import mock
 from common import config
 from install import render
 from keysweep import report, scan, units
-from tests.helpers import ROOT
+from tests.helpers import ROOT, root_owned_fixture
 
 ME = __import__("pwd").getpwuid(os.getuid())
+SCAN_USER = ME.pw_name if ME.pw_uid else "nobody"
 GITLEAKS = shutil.which("gitleaks")
 
 
@@ -32,10 +33,10 @@ class Base(unittest.TestCase):
         self.d = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.d, True)
 
-    def config(self, text: str) -> str:
+    def config(self, text: str, user: str = ME.pw_name) -> str:
         p = os.path.join(self.d, "key-sweep.toml")
         with open(p, "w", encoding="utf-8") as f:
-            f.write(f'user = "{ME.pw_name}"\n' + text)
+            f.write(f'user = "{user}"\n' + text)
         return p
 
 
@@ -52,7 +53,7 @@ class Config(Base):
         self.assertEqual(c["schedule"], ["Sun *-*-* 08:00:00"])
 
     def test_scan_and_unit_renderer_use_the_same_config(self):
-        p = self.config('paths = ["/srv/example-data"]\n')
+        p = self.config('paths = ["/srv/example-data"]\n', user=SCAN_USER)
         sf = os.path.join(self.d, "site.toml")
         with open(sf, "w", encoding="utf-8") as f:
             f.write(f'schema = 1\n[site]\nname = "box"\nprefix = "lab"\n'
@@ -60,7 +61,7 @@ class Config(Base):
         with mock.patch.object(scan, "run", return_value=0) as run:
             self.assertEqual(scan.main(["--site", sf, "--test"]), 0)
         self.assertEqual(run.call_args.args[0]["paths"], ["/srv/example-data"])
-        with redirect_stdout(io.StringIO()):
+        with redirect_stdout(io.StringIO()), root_owned_fixture(self.d):
             self.assertEqual(units.main(["--site", sf, "--out", self.d]), 0)
         unit = read(os.path.join(self.d, "lab-key-sweep-scan.service"))
         self.assertIn(f"ExecStart=/opt/example/bin/python3 -I /usr/local/lib/lab-fw/keysweep/scan.py --config {p}\n", unit)
@@ -284,10 +285,24 @@ class Report(Base):
 
 
 class Units(Base):
+    def test_render_refuses_config_below_writable_directory(self):
+        path = self.config("", user=SCAN_USER)
+        os.chmod(self.d, 0o775)
+        with root_owned_fixture(self.d), self.assertRaisesRegex(scan.ConfigError, "root-owned.*not.*writable"):
+            units.render(path, "lab", "/usr/local/lib/lab-fw")
+
+    def test_render_refuses_root_scan_user(self):
+        path = self.config("", user="root")
+        with mock.patch.object(units.pwd, "getpwnam", return_value=mock.Mock(pw_uid=0, pw_dir="/root")), \
+                root_owned_fixture(self.d), self.assertRaisesRegex(scan.ConfigError, "non-root"):
+            units.render(path, "lab", "/usr/local/lib/lab-fw")
+
     def test_scan_runs_as_the_user_read_only_offline_and_starts_the_report(self):
-        files = units.render(self.config('schedule = ["Sun *-*-* 08:00:00 America/Denver"]\n'), "lab", "/usr/local/lib/lab-fw")
+        path = self.config('schedule = ["Sun *-*-* 08:00:00 America/Denver"]\n', user=SCAN_USER)
+        with root_owned_fixture(self.d):
+            files = units.render(path, "lab", "/usr/local/lib/lab-fw")
         svc = files["lab-key-sweep-scan.service"]
-        for line in (f"User={ME.pw_name}", "PrivateNetwork=yes", "ProtectSystem=strict", "ProtectHome=read-only",
+        for line in (f"User={SCAN_USER}", "PrivateNetwork=yes", "ProtectSystem=strict", "ProtectHome=read-only",
                      "NoNewPrivileges=yes", "CapabilityBoundingSet=", "OnSuccess=lab-job-key-sweep.service",
                      "OnFailure=lab-job-key-sweep.service",
                      "StandardOutput=truncate:/var/lib/key-sweep/scan/findings.jsonl",

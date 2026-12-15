@@ -26,7 +26,7 @@ import threading
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from common import config, paths  # noqa: E402
+from common import config, paths, root_files  # noqa: E402
 from wallet import conf as confmod, core, evm, server, setup  # noqa: E402
 
 CRED_NAME = "wallet-key"
@@ -43,11 +43,11 @@ def _say(obj) -> None:
 
 
 def _seal(name: str, value: str, out: str) -> None:
-    os.makedirs(os.path.dirname(out), mode=0o700, exist_ok=True)
-    key = "host+tpm2" if subprocess.run(["systemd-creds", "has-tpm2"], capture_output=True).returncode == 0 else "host"
-    subprocess.run(["systemd-creds", "encrypt", f"--with-key={key}", f"--name={name}", "-", out],
-                   input=value.encode(), check=True)
-    os.chmod(out, 0o600)
+    with root_files.parent(out, create=True) as (directory, basename):
+        key = "host+tpm2" if subprocess.run(["systemd-creds", "has-tpm2"], capture_output=True).returncode == 0 else "host"
+        with root_files.replace_file(directory, basename, mode=0o600) as sealed:
+            subprocess.run(["systemd-creds", "encrypt", f"--with-key={key}", f"--name={name}", "-", "-"],
+                           input=value.encode(), stdout=sealed, check=True)
     if key == "host":
         print("sealed with the host key (trial mode, weaker: a copy of this disk can open it)")
 
@@ -91,9 +91,7 @@ def cmd_setup(a) -> int:
     print(f"Deploying the Safe (owners {', '.join(c.owners)}, threshold 1)"
           + (" and its Roles mod" if c.module == "roles" else "") + "; the door key pays the gas.")
     c.safe, c.module_address = setup.deploy(rpc, c, door, int.from_bytes(os.urandom(8), "big"))
-    with open(a.conf + ".new", "w") as f:
-        f.write(confmod.dumps(c))
-    os.replace(a.conf + ".new", a.conf)
+    confmod.save(a.conf, c)
     print(f"Safe {c.safe}; module {c.module} at {c.module_address}; {a.conf} updated.")
     w = core.Wallet(c, door, a.state, rpc)
     _say(w.prepare_setup())
@@ -213,13 +211,16 @@ def main(argv=None) -> int:
                 a.conf = n["WALLET_CONFIG"]
             if a.state is None:
                 a.state = n["WALLET_STATE"]
-    if a.cmd == "init":
-        return cmd_init(a)
-    if a.cmd == "setup":
-        return cmd_setup(a)
-    if a.cmd == "serve":
-        return cmd_serve(a)
-    return cmd_simple(a)
+    try:
+        if a.cmd == "init":
+            return cmd_init(a)
+        if a.cmd == "setup":
+            return cmd_setup(a)
+        if a.cmd == "serve":
+            return cmd_serve(a)
+        return cmd_simple(a)
+    except (OSError, confmod.ConfError, subprocess.CalledProcessError) as e:
+        p.error(str(e))
 
 
 if __name__ == "__main__":

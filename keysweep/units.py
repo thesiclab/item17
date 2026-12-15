@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import pwd
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -55,7 +56,9 @@ SANDBOX = [
 
 
 def render(config_path: str, prefix: str, lib: str, python: str = "/usr/bin/python3") -> dict[str, str]:
-    c = load_config(config_path)
+    c = load_config(config_path, trusted=True)
+    if pwd.getpwnam(c["user"]).pw_uid == 0:
+        raise ConfigError(f"{config_path}: the scan must run as a non-root user")
     scan = os.path.join(lib, "keysweep", "scan.py")
     job = f"{prefix}-job-key-sweep.service"
 

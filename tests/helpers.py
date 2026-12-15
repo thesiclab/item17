@@ -6,6 +6,7 @@ import io
 import os
 import shutil
 import tempfile
+from unittest.mock import patch
 
 from common import tokens
 from common.log import Log
@@ -84,6 +85,23 @@ class TmpDir:
 
     def __exit__(self, *a):
         shutil.rmtree(self.path, ignore_errors=True)
+
+
+def root_owned_fixture(directory):
+    """Simulate a root-owned temporary fixture; keep its real file types and permission bits."""
+    fstat = os.fstat
+    directory = os.path.realpath(directory)
+
+    def checked(fd):
+        st = fstat(fd)
+        path = os.readlink(f"/proc/self/fd/{fd}")
+        if path == directory or path.startswith(directory + "/"):
+            return os.stat_result((*st[:4], 0, *st[5:]))
+        if directory.startswith(path.rstrip("/") + "/"):
+            return os.stat_result((st.st_mode & ~0o022, *st[1:4], 0, *st[5:]))
+        return st
+
+    return patch("common.root_files.os.fstat", side_effect=checked)
 
 
 def signer() -> tokens.Signer:
