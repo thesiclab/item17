@@ -111,6 +111,10 @@ def table(s: "config.Site | None" = None) -> dict:
         "RUN_INSTALL_DIR": f"/usr/local/lib/{p}-fw-install",
         "RUN_ETC": f"{s.etc}/scripts",
         "RUN_REQUESTS": f"/srv/pub/{p}-scripts/requests",
+        "OPS_SOCKET": f"/run/{p}-ops/ops.sock",
+        "OPS_RUNTIME": f"/run/{p}-ops",
+        "OPS_STATE": f"/var/lib/{p}-ops",
+        "OPS_LOG": f"/var/log/{p}-ops",
     }
 
 

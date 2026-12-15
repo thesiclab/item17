@@ -212,6 +212,17 @@ SCHEMA: dict[str, dict[str, tuple[str, Any]]] = {
     "remote": {
         "enabled": ("bool", False),
     },
+    "ops": {
+        "enabled": ("bool", False),
+        "callers": ("table", {}),              # Unix account -> agent or requester table
+        "data_roots": ("pathlist", []),
+        "private_roots": ("pathlist", []),
+        "protected_users": ("strlist", []),
+        "firewall_cidrs": ("cidrlist", []),
+        "network_interfaces": ("strlist", []),
+        "apt_guarded_packages": ("strlist", []),
+        "reboot_busy_units": ("unitlist", []),
+    },
 }
 FREE_SECTIONS = ("adapters", "mcp")   # adapters.<name>: the adapter validates; mcp.servers.<name>: checked below
 MCP_KEYS = {"url", "host", "tls", "path", "credential", "read_tools", "create_tools", "oauth"}
@@ -359,6 +370,18 @@ def parse(doc: dict, source: str = "site.toml") -> "Site":
     home = op["home"]
     if not home.startswith("/"):
         raise SiteError(f"{source}: operator.home must be absolute")
+    ops = out["ops"]
+    for user, lane in ops["callers"].items():
+        _check("user", user, f"{source}: ops.callers")
+        if user in ("root", f"{prefix}-ops") or lane not in ("agent", "requester"):
+            raise SiteError(f"{source}: ops.callers: use non-root caller accounts and agent or requester tables")
+    for user in ops["protected_users"]:
+        _check("user", user, f"{source}: ops.protected_users")
+    for key in ("data_roots", "private_roots"):
+        ops[key] = [_expand(p, home) for p in ops[key]]
+        if any(not p.startswith("/") or p.startswith("//") or p == "/" or "*" in p or
+               os.path.normpath(p) != p for p in ops[key]):
+            raise SiteError(f"{source}: ops.{key}: use normalized paths below / without globs")
     for k in ("protected_paths", "protected_parents", "job_code_dirs", "secret_paths", "forbidden_bind_paths"):
         op[k] = [_expand(p, home) for p in op[k]]
     if op["host_label"] is None:

@@ -27,6 +27,7 @@ running system changes, even as root):
   item17 install-core [--agw-bin B] [--claude-bin B]
   item17 install-credential-status --provider FILE --client-gid GID
   item17 install-vault                   the vault door (docs/vault.md); seal its provider credentials after
+  item17 install-ops
   item17 upgrade [--from TREE]
   item17 uninstall [--purge]
   item17 install-class MANIFEST          (an installed class: prints a diff, keeps the old copies for the undo)
@@ -57,7 +58,7 @@ if REPO not in sys.path:
 from common import config  # noqa: E402
 
 ROOT_CMDS = ("install-core", "upgrade", "uninstall", "install-class", "remove-class", "migrate", "seal", "pin",
-             "pin-claude", "close", "egress-lock", "install-credential-status", "install-vault")
+             "pin-claude", "close", "egress-lock", "install-credential-status", "install-vault", "install-ops")
 
 
 def _site(a) -> "config.Site":
@@ -127,6 +128,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--provider", help="reviewed site Python module exporting read_observation(); omit for status unavailable")
     p.add_argument("--client-gid", type=int, required=True, help="non-root primary group ID of the site operator")
     sub.add_parser("install-vault", parents=[common, rootc])
+    sub.add_parser("install-ops", parents=[common, rootc])
     p = sub.add_parser("upgrade", parents=[common, rootc])
     p.add_argument("--from", dest="src", default=REPO)
     p = sub.add_parser("uninstall", parents=[common, rootc])
@@ -181,6 +183,9 @@ def build(a, s) -> "object":
     if a.cmd == "install-credential-status":
         from cli import credential_status
         return credential_status.build(s, REPO, a.provider, a.client_gid)
+    if a.cmd == "install-ops":
+        from cli import ops_door
+        return ops_door.build(s, REPO)
     if a.cmd == "install-core":
         return core.build_install_core(s, REPO, _site_path(a), a.agw_bin, a.claude_bin)
     if a.cmd == "upgrade":

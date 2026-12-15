@@ -33,6 +33,7 @@ Each entry point is a module of the site package. What each must define:
     claude_settings   DENY: [str]                              more deny rules for the job settings every Claude
                       class loads (install/claude/job-settings*.json, install/claude_settings.py): the site's own tool
                       names (an MCP tool of a service it uses), placed after the core's tool rules
+    ops_verbs         ops_verbs(site) -> list[OpsVerb]         additional fixed local operations (docs/ops.md)
 
 Loading rules:
   - nothing is read at import; every lookup goes through the current site (`config.site()`), cached per site;
@@ -63,7 +64,7 @@ from common import config
 # gateway route or an adapter route)
 CORE_ROUTES = ("telegram", "anthropic", "fetch", "mcp", "webpush", "wallet-subs")
 ENTRY_POINTS = ("adapters", "compare_rules", "migrate", "templates", "backup_decisions", "generators",
-                "secret_patterns", "gateway_routes", "claude_settings")
+                "secret_patterns", "gateway_routes", "claude_settings", "ops_verbs")
 SECRET_USES = ("gate", "scrub")
 SHARED_SERVICE = "login"      # login adapters without a service of their own share <prefix>-login.service
 

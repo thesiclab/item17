@@ -1,0 +1,57 @@
+#!/usr/bin/env python3
+"""Ask the local ops socket for a single fixed operation. Never reconnect to replay it."""
+import os
+import socket
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+
+from adapt.ops_base import Context
+from adapt.ops_protocol import HEADER_MAX, receive
+from adapt.ops_verbs import stdin_cap
+from common import approve_canon as canon, config, paths, registry
+
+
+def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    label = "item17-ops"
+    if not argv:
+        print(f"usage: {label} <verb> [arguments]; use {label} verbs to see your table", file=sys.stderr)
+        return 64
+    try:
+        site = config.site()
+        label = f"{site.prefix}-ops"
+    except (config.SiteError, OSError) as e:
+        print(f"{label}: {e}", file=sys.stderr)
+        return 69
+    verb, args = argv[0], argv[1:]
+    try:
+        with Context(None, os.getuid(), os.getpid(), None, site=site) as ctx:
+            cap = stdin_cap(ctx, verb, args)
+        if cap and sys.stdin.isatty():
+            print(f"{label}: pipe input on stdin; do not type it into a terminal", file=sys.stderr)
+            return 64
+        body = sys.stdin.buffer.read(cap + 1) if cap else b""
+        if len(body) > cap:
+            print(f"{label}: use at most {cap} bytes on stdin", file=sys.stderr)
+            return 64
+        header = canon.canonical({"v": 1, "verb": verb, "argv": args, "stdin_len": len(body)}) + b"\n"
+        if len(header) > HEADER_MAX:
+            print(f"{label}: reduce the arguments to a header of at most 16 KiB", file=sys.stderr)
+            return 64
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+            sock.settimeout(10)
+            sock.connect(paths.OPS_SOCKET)
+            sock.sendall(header)
+            if body:
+                sock.sendall(body)
+            sock.settimeout(None)
+            with sock.makefile("rb") as source:
+                return receive(source, sys.stdout.buffer, sys.stderr.buffer, label)
+    except (OSError, ValueError, KeyError, registry.RegistryError):
+        print(f"{label}: connection or response failed; check status before asking again", file=sys.stderr)
+        return 70
+
+
+if __name__ == "__main__":
+    sys.exit(main())
