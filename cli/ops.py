@@ -56,12 +56,15 @@ def seal_target(s: "config.Site", name: str, target: str) -> dict:
                 "dropin_dir": ""}
     if target.startswith("class:"):
         cls = target.split(":", 1)[1]
-        if not CLASS_RE.fullmatch(cls):
+        rotating_owner = s.v("credentials", "rotating").get(name)
+        if rotating_owner is not None and cls != rotating_owner:
+            raise OpError(f"{name} is a rotating credential of class {rotating_owner} only")
+        if rotating_owner is None and not CLASS_RE.fullmatch(cls):
             raise OpError(f"bad class name {cls!r}")
-        raw = s.data.get("credentials", {}).get("raw", {})
+        raw = s.v("credentials", "raw")
         if name not in raw:
             raise OpError(f"{name} is not a raw credential the site allows ([credentials.raw] in site.toml)")
-        return {"path": f"/etc/credstore.encrypted/job-{cls}/{name}", "cred_name": name, "service": "",
+        return {"path": f"{paths.table(s)['CREDSTORE']}/job-{cls}/{name}", "cred_name": name, "service": "",
                 "dropin_dir": ""}
     if target.startswith("adapter:"):
         svc = target.split(":", 1)[1]
@@ -80,6 +83,7 @@ def build_seal(s: "config.Site", name: str, target: str, pcrs: str | None = None
     b.var("FW_LINK", s.fw_lib)
     b.var("NAME", t["cred_name"])
     b.var("CRED", t["path"])
+    b.var("CLASS_SEAL", "1" if target.startswith("class:") else "0")
     b.var("SERVICE", t["service"])
     b.var("DROPIN_DIR", t["dropin_dir"])
     b.var("PCRS", "" if pcrs is None else pcrs)
@@ -112,18 +116,36 @@ fi
         b.plan += ["restart $SERVICE"]
     b.undo = r"""echo "Will: put back the sealed file $CRED as it was before $TS (or remove it), rewrite the drop-in, restart."
 confirm
-if [[ -e "$STATE/sealed-$NAME-$TS" ]]; then install -m 0600 "$STATE/sealed-$NAME-$TS" "$ROOT$CRED"; else rm -f "$ROOT$CRED"; fi
+if [[ "$CLASS_SEAL" == 1 ]]; then
+	install -d -m 0700 "${ROOT}${CRED%/*}"
+	lock_class_store
+fi
+if [[ -e "$STATE/sealed-$NAME-$TS" ]]; then
+	if [[ "$CLASS_SEAL" == 1 ]]; then
+		(
+			stage=$(mktemp "${ROOT}${CRED%/*}/.seal-XXXXXXXX")
+			trap 'rm -f -- "$stage"' EXIT
+			install -m 0600 "$STATE/sealed-$NAME-$TS" "$stage"
+			publish_class_seal "$stage"
+		)
+	else
+		install -m 0600 "$STATE/sealed-$NAME-$TS" "$ROOT$CRED"
+	fi
+else
+	rm -f "$ROOT$CRED"
+fi
 # the folder this seal created, when it is empty again (#19)
 if [[ -e "$STATE/sealed-$NAME-$TS.newdir" ]]; then
-	rmdir -- "$(dirname "$ROOT$CRED")" 2>/dev/null || true
+	# Keep the class directory inode as the lock anchor, even when the last seal is removed.
+	if [[ "$CLASS_SEAL" != 1 ]]; then rmdir -- "${ROOT}${CRED%/*}" 2>/dev/null || true; fi
 	rm -f "$STATE/sealed-$NAME-$TS.newdir"
 fi
 """ + DROPIN + r"""if [[ -n "$DROPIN_DIR" ]]; then write_dropin; fi
 if [[ -n "$SERVICE" ]]; then root_cmd systemctl daemon-reload; root_cmd systemctl restart "$SERVICE.service" || true; fi
 echo "Undone."
 """
-    b.apply = DROPIN + r"""if [[ -e "$ROOT$CRED" ]]; then install -m 0600 "$ROOT$CRED" "$STATE/sealed-$NAME-$TS"; fi
-if [[ -t 0 ]]; then
+    b.undo_prelude = CLASS_SEAL
+    b.apply = DROPIN + CLASS_SEAL + r"""if [[ -t 0 ]]; then
 	read -r -s -p "value for $NAME (not shown): " VALUE </dev/tty; echo
 else
 	VALUE="$(cat)"
@@ -131,9 +153,20 @@ fi
 [[ -n "$VALUE" ]] || die "empty value; nothing sealed (undo not needed)"
 if [[ ! -d "$(dirname "$ROOT$CRED")" ]]; then : >"$STATE/sealed-$NAME-$TS.newdir"; fi
 install -d -m 0700 "$(dirname "$ROOT$CRED")"
+if [[ "$CLASS_SEAL" == 1 ]]; then lock_class_store; fi
+if [[ -e "$ROOT$CRED" ]]; then install -m 0600 "$ROOT$CRED" "$STATE/sealed-$NAME-$TS"; fi
 pcr_args=()
 if [[ "$PCRS_SET" == 1 ]]; then pcr_args=("--tpm2-pcrs=$PCRS"); fi
-printf '%s' "$VALUE" | systemd-creds encrypt "--with-key=$KEY" "${pcr_args[@]}" "--name=$NAME" - "$ROOT$CRED"
+if [[ "$CLASS_SEAL" == 1 ]]; then
+	(
+		stage=$(mktemp "${ROOT}${CRED%/*}/.seal-XXXXXXXX")
+		trap 'rm -f -- "$stage"' EXIT
+		printf '%s' "$VALUE" | systemd-creds encrypt "--with-key=$KEY" "${pcr_args[@]}" "--name=$NAME" - "$stage"
+		publish_class_seal "$stage"
+	)
+else
+	printf '%s' "$VALUE" | systemd-creds encrypt "--with-key=$KEY" "${pcr_args[@]}" "--name=$NAME" - "$ROOT$CRED"
+fi
 unset VALUE
 chmod 0600 "$ROOT$CRED"
 chown root:root "$ROOT$CRED" 2>/dev/null || true
@@ -159,6 +192,19 @@ fi
 """
     return b
 
+
+CLASS_SEAL = r"""lock_class_store() {
+	local dir="${ROOT}${CRED%/*}"
+	[[ ! -L "$dir" && $(stat -c %u:%a "$dir") == "$(id -u):700" ]] || die 'unsafe class credential store'
+	exec {CLASS_SEAL_FD}<"$dir"
+	flock -x "$CLASS_SEAL_FD"
+}
+publish_class_seal() {
+	[[ -s "$1" ]] || die 'empty encrypted credential'
+	chmod 0600 "$1"
+	mv -fT -- "$1" "$ROOT$CRED"
+}
+"""
 
 DROPIN = r"""write_dropin() { # the service's credential drop-in from the sealed files present (names only)
 	local d="$ROOT/etc/systemd/system/$SERVICE.service.d" c
