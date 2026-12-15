@@ -6,6 +6,7 @@ change only with a migration note.
 
 ## Unreleased
 
+- Add optional [GitHub identity lanes](docs/github.md) for local users and service units, with sealed gateway credentials and approval tiers for writes and merges.
 - Add the optional [upgrade adapter](docs/upgrade.md): one Touch for a checked batch, with per-host keys and run records.
 - Add the optional [remote door](docs/remote-door.md) for approved systemd, Docker, Compose and Kubernetes changes.
 - The optional [job code store](docs/jobs-store.md) installs verified releases after approval and candidate TESTs, with one rollback.

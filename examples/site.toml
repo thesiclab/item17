@@ -107,6 +107,10 @@ push_class = ""                  # the job class that sends phone alerts (exampl
 path = ""                        # empty = no site package
 entry_points = {}                # e.g. { adapters = "mysite.adapters", compare_rules = "mysite.compare" }
 
+# [github]                       # optional GitHub identity lanes (docs/github.md)
+# identities = ""                # off; example: "/etc/i17/github/github-identities.toml"
+# git_port = 15181               # IPv4 loopback Git Smart HTTP listener
+
 [upgrade]                        # examples/upgrade/config.json and docs/upgrade.md
 enabled = false                  # set true after installing the per-host keys and the approval service
 

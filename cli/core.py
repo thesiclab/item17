@@ -361,6 +361,7 @@ def build_install_core(s: "config.Site", fw_src: str, site_toml: str, agw_bin: s
     b.array("SYSUSERS", sorted(x for x in payload if x.startswith("/etc/sysusers.d/")))
     b.array("TMPFILES", sorted(x for x in payload if x.startswith("/etc/tmpfiles.d/")))
     b.array("ALL_UNIT_FILES", sorted(x for x in payload if x.startswith("/etc/systemd/system/")))
+    b.var("GITHUB_NFT_UNIT", f"{p}-github-nft.service" if s.v("github", "identities") else "")
     b.var("SITE_ENV", f"{etc}/site.toml")
     b.var("CLIENT_STAMP_B64", client_stamp_b64(s))
     for k, v in site_files_b64(s).items():
@@ -542,7 +543,7 @@ if ((PROBE_INSTALL == 1)); then
 fi
 AGW_CFG="$ROOT$ETC/agentgateway/config.yaml"
 before_write "$ETC/agentgateway/config.yaml"
-"${SITE_PY[@]}" "$ROOT$FW_LINK/agentgateway/gen.py" --manifests "$ROOT$ETC/jobs" --out "$AGW_CFG.new" || die "agentgateway config generation failed (undo: sudo bash $UNDO)"
+"${SITE_PY[@]}" "$ROOT$FW_LINK/agentgateway/gen.py" --root "$ROOT" --manifests "$ROOT$ETC/jobs" --out "$AGW_CFG.new" || die "agentgateway config generation failed (undo: sudo bash $UNDO)"
 mv "$AGW_CFG.new" "$AGW_CFG"
 chmod 0640 "$AGW_CFG"
 chown "root:$PREFIX-agw" "$AGW_CFG" 2>/dev/null || true
@@ -601,6 +602,7 @@ root_cmd systemctl daemon-reload
 if [[ "$SIMULATE" == 1 ]] || ! systemctl is-active --quiet "$PREFIX-adapt.socket"; then
 	root_cmd systemctl stop "$PREFIX-adapt.service" || true
 fi
+if [[ -n "$GITHUB_NFT_UNIT" ]]; then root_cmd systemctl restart "$GITHUB_NFT_UNIT"; fi
 root_cmd systemctl enable --now "${UNITS[@]}"
 root_cmd systemctl restart "$PREFIX-mint.service" "$PREFIX-gate.service" "$PREFIX-agw.service" ||
 	info "   WARN a restart failed; the verify below names the unit"
@@ -610,6 +612,7 @@ if [[ "$SIMULATE" != 1 ]]; then
 	wait_sock() { local i; for ((i = 0; i < 30; i++)); do test -S "$1" && return 0; sleep 0.5; done; return 1; }
 	v "mint socket" wait_sock "/run/$PREFIX-mint/mint.sock"
 	v "gate socket" wait_sock "/run/$PREFIX-gate/api.sock"
+	if [[ -n "$GITHUB_NFT_UNIT" ]]; then v "GitHub listener rules active" systemctl is-active --quiet "$GITHUB_NFT_UNIT"; fi
 	v "alert socket" wait_sock "/run/$PREFIX-alert/alert.sock"
 fi
 v "JWKS present" test -s "$MINT_STATE/pub/jwks.json"
@@ -703,6 +706,9 @@ confirm
 if grep -qxF "new /etc/systemd/system/$PREFIX-scripts.service" "$RUNREC"; then
 	root_cmd systemctl disable --now "$PREFIX-scripts.service" "$PREFIX-run-local.socket" || true
 fi
+if grep -qxF "new /etc/systemd/system/$PREFIX-github-nft.service" "$RUNREC"; then
+	root_cmd systemctl stop "$PREFIX-github-nft.service" || true
+fi
 if ((FIRST == 1)); then
 	root_cmd systemctl stop "$PREFIX-adapt.socket" || true # the trigger first: no "triggering units are still active"
 	root_cmd systemctl disable --now "${UNITS[@]}" || true
@@ -743,7 +749,11 @@ else
 		mv "$RECORD.tmp" "$RECORD"
 		rm -f "$RECORD.drop"
 	fi
+	if [[ -n "$GITHUB_NFT_UNIT" && -f "$ROOT/etc/systemd/system/$GITHUB_NFT_UNIT" ]]; then
+		root_cmd systemctl restart "$GITHUB_NFT_UNIT" || true
+	fi
 	root_cmd systemctl try-restart "${UNITS[@]}" || true
+	if [[ -n "$GITHUB_NFT_UNIT" ]]; then root_cmd systemctl start "$PREFIX-gate.service"; fi
 fi
 for u in "${MADE_USERS[@]}"; do
 	if user_ok "$u"; then root_cmd userdel "$u" 2>/dev/null || true; else echo "    skipped account $u (not a framework account)"; fi
@@ -831,6 +841,9 @@ RECORD_COPY="$(mktemp)"
 cp "$RECORD" "$RECORD_COPY"
 root_cmd systemctl stop "$PREFIX-adapt.socket" || true # the trigger first: no "triggering units are still active"
 root_cmd systemctl disable --now "${UNITS[@]}" || true
+if grep -qxF "file /etc/systemd/system/$PREFIX-github-nft.service" "$RECORD_COPY"; then
+	root_cmd systemctl stop "$PREFIX-github-nft.service" || true
+fi
 if grep -qxF "file /etc/systemd/system/$PREFIX-scripts.service" "$RECORD_COPY"; then
 	root_cmd systemctl disable --now "$PREFIX-scripts.service" "$PREFIX-run-local.socket" || true
 fi

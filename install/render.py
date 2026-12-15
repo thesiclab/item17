@@ -107,6 +107,7 @@ def values(s: config.Site) -> dict[str, str | None]:
         "HEAL_DAILY": s.v("heal", "daily") if s.v("heal", "enabled") else None,
         "HEAL_RESTART": ("[" + ", ".join(f'"{u}"' for u in heal_restart(s)) + "]") if s.v("heal", "enabled") else None,
         "HEAL_CASE_QUEUE": os.path.basename(paths.table(s)["HEAL_CASE_QUEUE"]) if s.v("heal", "enabled") else None,
+        "GITHUB_GIT_PORT": str(s.v("github", "git_port")),
     }
     from common import paths
     from install import operator_docker
@@ -223,6 +224,14 @@ def installed_path(rel: str, s: config.Site) -> str | None:
         return f"/etc/systemd/system/{n}"
     if d.startswith("install/units/") and d.endswith(".d") and d.count("/") == 2:
         return f"/etc/systemd/system/{d.split('/')[2]}/{n}"
+    if d == "github" and n.endswith(".service"):
+        return f"/etc/systemd/system/{n}"
+    if d.startswith("github/") and d.endswith(".service.d"):
+        return f"/etc/systemd/system/{d.split('/')[1]}/{n}"
+    if d == "github" and n in ("config.yml", "git.nft"):
+        from common import paths
+        names = paths.table(s)
+        return names["GITHUB_GH_CONFIG"] + "/config.yml" if n == "config.yml" else names["GITHUB_NFT_CONFIG"]
     if d == "install/polkit":
         return f"/etc/polkit-1/rules.d/{n}"
     if d == "heal":
@@ -252,6 +261,8 @@ def render(s: config.Site | None = None) -> dict[str, str]:
         if rel.startswith("jobs-store/") and not s.v("jobs_store", "enabled"):
             continue
         if rel.startswith("run/") and not s.v("scripts", "enabled"):
+            continue
+        if rel.startswith("github/") and not s.v("github", "identities"):
             continue
         with open(os.path.join(base, rel), encoding="utf-8") as f:
             text = f.read()

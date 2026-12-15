@@ -282,6 +282,20 @@ class Park(Base):
         self.refused("grant_used", self.door({"v": 1, "op": "use", "request": rid, "args_sha256": "ab" * 32}))
         self.assertEqual(self.door({"v": 1, "op": "status", "request": rid}), {"v": 1, "state": "used"})
 
+    def test_github_merge_retry_finds_and_spends_the_same_approval(self):
+        msg = park_msg(["github-pr-merge"])
+        rid = self.door(msg)["request"]
+        self.w.now += 1
+        self.assertEqual(self.door(msg)["request"], rid)
+        other = self.door(park_msg(["github-pr-merge"], h="cd" * 32))["request"]
+        self.assertNotEqual(other, rid)
+        self.ok(self.approve(rid))
+        self.w.now += 1
+        self.assertEqual(self.door(msg)["request"], rid)
+        use = {"v": 1, "op": "use", "request": rid, "args_sha256": msg["args_sha256"]}
+        self.assertEqual(self.door(use), {"v": 1, "ok": True})
+        self.refused("grant_used", self.door(use))
+
     def test_a_grant_is_bound_to_the_door_that_parked_it(self):
         rid = self.door(park_msg(["github-issue"]))["request"]
         self.ok(self.approve(rid))

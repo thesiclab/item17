@@ -161,6 +161,10 @@ SCHEMA: dict[str, dict[str, tuple[str, Any]]] = {
         "path": ("path", ""),
         "entry_points": ("table", {}),
     },
+    "github": {
+        "identities": ("path", ""),            # root-owned GitHub grant file; empty = off
+        "git_port": ("port", 15181),
+    },
     "jobs_store": {                             # reviewed releases for job classes (docs/jobs-store.md)
         "enabled": ("bool", False),
         "repository": ("str", ""),
@@ -400,6 +404,11 @@ def parse(doc: dict, source: str = "site.toml") -> "Site":
     if bool(ss["class"]) != ("slack_socket" in out["ports"]):
         raise SiteError(f"{source}: the Slack Socket Mode door needs both [slack_socket] class and [ports] slack_socket")
     _vault_and_sas(out["vault"], out["sas"], source)
+    github = out["github"]
+    identity_path = github["identities"]
+    if identity_path and (not identity_path.startswith("/") or identity_path.startswith("//")
+                          or os.path.normpath(identity_path) != identity_path or "*" in identity_path):
+        raise SiteError(f"{source}: github.identities must be a normalized absolute file path")
     jobs = out["jobs_store"]
     if jobs["repository"] and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}",
                                                jobs["repository"]):
@@ -442,6 +451,10 @@ def parse(doc: dict, source: str = "site.toml") -> "Site":
         raise SiteError(f"{source}: [mcp] holds only [mcp.servers.<name>]")
     servers = {}
     relay_ports = set(out["ports"].values()) | {out["gateway"]["bridge_port"]}
+    if identity_path:
+        if github["git_port"] in relay_ports:
+            raise SiteError(f"{source}: github.git_port: port already in use")
+        relay_ports.add(github["git_port"])
     callback_ports = set()
     for name, spec in (mcp.get("servers") or {}).items():
         servers[name] = _mcp_server(name, spec, source, out["network"]["lan_cidrs"])
