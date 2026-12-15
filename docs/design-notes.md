@@ -139,8 +139,8 @@ rule still names its live cgroup, and reloads the table when one does not.
 Set `[egress] proxy` to the IPv4 loopback address and port of an existing HTTP proxy. Leave it empty when not
 using a proxy. This does not open network access for other operator units. If `[egress] docker = true`, the lock
 checks Docker's dedicated slice before any UID exemption. It allows loopback replies and TCP to that proxy only.
-Set `[egress] allow_dns = true` to also allow TCP and UDP port 53 to the local DNS stub. Both switches default to
-false. See [Rootless Docker](docker.md) for setup and limits.
+Set `[egress] allow_dns = true` to also allow TCP and UDP port 53 to the loopback stub at `[egress] dns_address`.
+Both switches default to false. See [Rootless Docker](docker.md) for setup and limits.
 
 ## Threat model
 

@@ -11,13 +11,15 @@ Edit the installed `/etc/<prefix>/site.toml` as root:
 [egress]
 proxy = "127.0.0.1:8080"
 allow_dns = false
+# dns_address = "127.0.0.54"
 docker = true
 docker_archive_url = "https://example.com/docker/static/linux/x86_64"
 ```
 
 - `proxy` is the IPv4 loopback address and port of an existing HTTP proxy. It defaults to empty. Docker will not
   install without it. The proxy must allow the registry traffic you want. Item 17 does not run the proxy.
-- `allow_dns` defaults to `false`. Set it to `true` to allow the slice to query the local DNS stub on port 53.
+- `allow_dns` defaults to `false`. Set it to `true` to allow the slice to query `dns_address` on port 53.
+- `dns_address` is an IPv4 loopback stub address. It defaults to `127.0.0.53` and is only used with `allow_dns`.
 - `docker` defaults to `false`. With Docker off, these settings do not change the ordinary egress table.
 - `docker_archive_url` is the HTTPS directory containing both release archives. Replace the example with the
   vendor's Linux x86-64 static archive directory or your mirror. It defaults to empty; a real install requires it.

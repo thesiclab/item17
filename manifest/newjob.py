@@ -67,7 +67,7 @@ consumes_queue = false
 reads_pub = []
 submits_to = []
 
-# [routes.telegram]   chat_id, topic, verbs, max_bytes, content = "restricted"|"text", words, link_hosts
+# [routes.telegram]   target (site.toml) or chat_id and topic; verbs, max_bytes, content, words, link_hosts
 # [routes.fetch]      hosts = ["exact.host"], max_bytes
 # [routes.anthropic]  betas = [...]
 # [routes.mcp.servers] <server> = ["read tool", ...]
@@ -109,8 +109,7 @@ publishes = true
 betas = ["@claude-code"]
 
 # [routes.telegram]
-# chat_id = "-1001234567890"
-# topic = 101
+# target = "{cls}"           # configure [telegram.targets] in site.toml
 # verbs = ["sendMessage"]
 # max_bytes = 4000
 # content = "text"

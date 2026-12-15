@@ -446,8 +446,7 @@ verbs = ["pr_list", "pr_view", "pr_files", "pr_checks", "pr_reviews", "pr_merge"
 merge_authors = ["dependabot[bot]"]
 
 [routes.telegram]
-chat_id = "-1001234567890"
-topic = 104
+target = "dep-steward"                  # configure [telegram.targets] in site.toml
 verbs = ["sendMessage"]
 max_bytes = 3000
 content = "text"

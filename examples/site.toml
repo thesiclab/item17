@@ -72,7 +72,7 @@ telegram = {}                    # with telegram: { chat_id = "-1001234567890", 
 
 [probe]
 schedule = "05:30"               # the chain probe, in the site zone
-telegram = {}
+telegram = {}                    # e.g. { chat_id = "-1001234567890", topic = 101 }; empty uses [alert] telegram
 
 [credentials]
 raw = []                         # raw credentials a manifest may load (names, or a table name -> what it is)
@@ -107,6 +107,17 @@ push_class = ""                  # the job class that sends phone alerts (exampl
 path = ""                        # empty = no site package
 entry_points = {}                # e.g. { adapters = "mysite.adapters", compare_rules = "mysite.compare" }
 
+# [telegram.targets]             # optional named job destinations (docs/site-settings.md); empty by default
+# agent-weekly = { chat_id = "-1001234567890", topic = 103 }
+# backup = { chat_id = "-1001234567890", topic = 104 }
+# claude-digest = { chat_id = "-1001234567890", topic = 102 }
+# daily-score = { chat_id = "-1001234567890", topic = 101 }
+# key-sweep = { chat_id = "-1001234567890", topic = 106 }
+# status-bot = { chat_id = "-1001234567890", topic = 103 }
+# wallet-subs = { chat_id = "-1001234567890", topic = 107 }
+# gw-probe = { chat_id = "-1001234567890", topic = 101 }
+# dep-steward = { chat_id = "-1001234567890", topic = 104 }
+
 [upgrade]                        # examples/upgrade/config.json and docs/upgrade.md
 enabled = false                  # set true after installing the per-host keys and the approval service
 
@@ -131,6 +142,7 @@ test_credentials = []           # allow names from the root-owned scripts/test_c
 [egress]                         # optional egress proxy and rootless Docker (docs/docker.md)
 proxy = ""                       # e.g. "127.0.0.1:8080"; empty = no proxy
 allow_dns = false                # allow Docker to query the local DNS stub
+# dns_address = "127.0.0.54"     # optional IPv4 loopback stub; default 127.0.0.53, only with allow_dns
 docker = false                   # true requires proxy and a separate item17 docker-install
 docker_archive_url = ""          # e.g. "https://example.com/docker/static/linux/x86_64"
 

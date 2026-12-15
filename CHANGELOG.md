@@ -6,6 +6,7 @@ change only with a migration note.
 
 ## Unreleased
 
+- Job manifests can use named [Telegram destinations](docs/site-settings.md) from site.toml; Docker's DNS stub is configurable, and the [credential-status provider interface](docs/credential-status.md) is documented.
 - [Rotating job credentials](docs/rotating-credentials.md) can re-seal a refreshed CLI session after a run.
 - Add the optional [upgrade adapter](docs/upgrade.md): one Touch for a checked batch, with per-host keys and run records.
 - Add the optional [remote door](docs/remote-door.md) for approved systemd, Docker, Compose and Kubernetes changes.

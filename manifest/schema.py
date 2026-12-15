@@ -478,12 +478,21 @@ def _route(name: str, d: dict, where: str) -> dict:
     if not isinstance(d, dict):
         raise ManifestError(f"{where}: expected a table")
     if name == "telegram":
-        _check_keys(d, {"chat_id", "topic", "max_bytes", "verbs", "content", "words", "link_hosts", "topics", "replies",
-                        "reactions"}, where)
-        chat = _req(d, "chat_id", str, where)
+        _check_keys(d, {"target", "chat_id", "topic", "max_bytes", "verbs", "content", "words", "link_hosts",
+                        "topics", "replies", "reactions"}, where)
+        if "target" in d:
+            target = _req(d, "target", str, where)
+            if "chat_id" in d or "topic" in d:
+                raise ManifestError(f"{where}.target: cannot combine with chat_id or topic")
+            destination = config.site().v("telegram", "targets").get(target)
+            if destination is None:
+                raise ManifestError(f"{where}.target: not configured in [telegram.targets]")
+            chat, topic = str(destination["chat_id"]), destination.get("topic", 0)
+        else:
+            chat = _req(d, "chat_id", str, where)
+            topic = _opt(d, "topic", int, 0, where)
         if not TOPIC_ID_RE.fullmatch(chat):
             raise ManifestError(f"{where}.chat_id: numeric chat id expected")
-        topic = _opt(d, "topic", int, 0, where)
         verbs = _strlist(d, "verbs", where, default=("sendMessage",))
         for v in verbs:
             if v not in ("sendMessage", "sendDocument"):
