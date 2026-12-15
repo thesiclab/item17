@@ -320,6 +320,10 @@ def exec_start(m: Manifest, command: list[str], helper: str | None = None) -> st
 
 
 def service(m: Manifest, helper: str | None = None) -> str:
+    return _service(m, helper, test_release=helper == "test")
+
+
+def _service(m: Manifest, helper: str | None, *, test_release: bool) -> str:
     for e in _exts():
         text = e.service(m, helper)
         if text is not None:
@@ -354,7 +358,14 @@ def service(m: Manifest, helper: str | None = None) -> str:
           "Environment=PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1",
           "Environment=DISABLE_AUTOUPDATER=1",
           f"Environment={_env()}_CLASS={m.job_class}"]
+    layout = paths.table()
+    current = layout["JOBS_CURRENT"] + "/"
+    target = layout["JOBS_RUN"]
+    release_bound = bool(m.code_roots)
     for k, v in sorted(m.environment.items()):
+        if v.startswith(current):
+            v = target + "/" + v[len(current):]
+            release_bound = True
         L.append(f"Environment={k}={_q([v]) if ' ' in v else v}")
     if m.claude:
         # the Claude classes: the pinned Claude Code and the root-owned job settings (lib/claude.py in the operator's job tree reads both; the
@@ -425,8 +436,20 @@ def service(m: Manifest, helper: str | None = None) -> str:
         L.append("IOSchedulingClass=idle")
     # host IPC hidden: an empty read-only /run, then only the framework's sockets bound back (run_binds)
     L.append(f"TemporaryFileSystem={RUN_HIDE}")
+    if config.site().v("jobs_store", "enabled"):
+        # Hide the live pointers and release directories; expose only this unit's pinned release view.
+        L.append(f"TemporaryFileSystem={layout['JOBS_STORE']}:ro {layout['JOBS_PRIVATE_STORE']}:ro")
     run_ro, run_rw = run_binds(m)
-    ro = run_ro + list(m.bind_read_only) + [p for e in _exts() for p in e.bind_read_only(m)]
+    ro = run_ro
+    if release_bound:
+        source = layout["JOBS_CANDIDATE" if test_release else "JOBS_CURRENT"]
+        ro.append(f"{source}:{target}")
+        if m.private_code:
+            part = m.private_code
+            pointer = "candidate" if test_release else "current"
+            ro.append(f"{layout['JOBS_PRIVATE_STORE']}/{part}/{pointer}:{target}/{part}")
+    ro += m.bind_read_only
+    ro.extend(p for e in _exts() for p in e.bind_read_only(m))
     L.append("BindReadOnlyPaths=" + " ".join(ro))
     if m.bind_read_write or run_rw:
         L.append("BindPaths=" + " ".join(run_rw + list(m.bind_read_write)))
@@ -620,7 +643,7 @@ def unit_properties(m: Manifest) -> list[str]:
     in_service = False
     # a plugin may name the helper whose lines a shell gets (e.g. its TEST unit's, never the tty or the grant)
     helper = next((h for h in (e.shell_helper(m) for e in _exts()) if h), None)
-    for line in (service(m, helper) if helper and helper in m.helpers else service(m)).splitlines():
+    for line in _service(m, helper if helper in m.helpers else None, test_release=False).splitlines():
         if line == "[Service]":
             in_service = True
             continue

@@ -84,6 +84,19 @@ def table(s: "config.Site | None" = None) -> dict:
         "REMOTE_RUNTIME": f"/run/{p}-remote",
         "REMOTE_SOCKET": f"/run/{p}-remote/remote.sock",
         "APPROVE_GATE_STATE": f"/var/lib/{p}-approve/gate",
+        "JOBS_STORE": f"/usr/local/lib/{p}-jobs",
+        "JOBS_PRIVATE_STORE": f"/usr/local/lib/{p}-jobs-private",
+        "JOBS_RUN": f"/usr/local/lib/{p}-jobs/run",
+        "JOBS_CURRENT": f"/usr/local/lib/{p}-jobs/current",
+        "JOBS_CANDIDATE": f"/usr/local/lib/{p}-jobs/candidate",
+        "JOBS_INSTALL_USER": f"{p}-jobs-install",
+        "JOBS_INSTALL_QUEUE": f"/srv/queue/{p}-jobs-install",
+        "JOBS_INSTALL_STATE": f"/var/lib/{p}-jobs-install",
+        "JOBS_REVIEW_IN": f"/srv/queue/{p}-jobs-install-review",
+        "JOBS_REVIEW_OUT": "/srv/pub/script-review/jobs",
+        "JOBS_REVIEW_PRIVATE_OUT": "/var/lib/script-review/state/jobs-private",
+        "JOBS_RELEASE_SPOOL": "/var/lib/jobs-release/state",
+        "INSTALL_LOCK": f"/run/{p}-lock/install.lock",
     }
 
 

@@ -205,7 +205,8 @@ def installed_path(rel: str, s: config.Site) -> str | None:
         if p:
             return p
     d, n = os.path.split(rel)
-    if d in ("install/units", "alert/units", "jread/units"):
+    if d in ("install/units", "alert/units", "jread/units") or (
+            d == "jobs-store" and n.endswith((".service", ".path", ".timer"))):
         return f"/etc/systemd/system/{n}"
     if d.startswith("install/units/") and d.endswith(".d") and d.count("/") == 2:
         return f"/etc/systemd/system/{d.split('/')[2]}/{n}"
@@ -217,6 +218,9 @@ def installed_path(rel: str, s: config.Site) -> str | None:
         return f"{s.etc}/nft/{n}"
     if d == "install/sysusers":
         return f"/etc/sysusers.d/{n}"
+    if d == "jobs-store" and n.endswith((".sysusers.conf", ".tmpfiles.conf")):
+        base, kind, _ = n.rsplit(".", 2)
+        return f"/etc/{kind}.d/{base}.conf"
     if d == "jread" and n.startswith("sysusers-"):
         return f"/etc/sysusers.d/{n.removeprefix('sysusers-')}"
     if d == "install/queues":
@@ -230,6 +234,8 @@ def render(s: config.Site | None = None) -> dict[str, str]:
     s = s or config.site()
     out = {}
     for base, rel in sources(s):
+        if rel.startswith("jobs-store/") and not s.v("jobs_store", "enabled"):
+            continue
         with open(os.path.join(base, rel), encoding="utf-8") as f:
             text = f.read()
         # a site service's file renders only on a site that has it: its adapter table ([adapters.<name>]) or its port

@@ -33,11 +33,12 @@ class TestLaptopPolicy(unittest.TestCase):
                           ("github-comment", "touch"), ("github-pr", "touch"), ("github-push", "touch"),
                           ("route-write", "touch"), ("key-lend", "touch"), ("remote-systemctl", "touch"),
                           ("remote-docker", "touch"), ("remote-compose", "touch"), ("remote-reboot", "touch"),
-                          ("k8s-delete-pod", "touch"), ("k8s-scale", "touch"), ("k8s-apply-edit", "touch")):
+                          ("k8s-delete-pod", "touch"), ("k8s-scale", "touch"), ("k8s-apply-edit", "touch"),
+                          ("jobs-install", "window"), ("jobs-rollback", "window")):
             r = tiers.row(doc, rid)
             self.assertEqual((r["tier"], r["fixed"], r["set_by"]), (tier, False, "answers"), rid)
         fixed = {r["id"] for r in doc["rows"] if r["fixed"]}
-        self.assertEqual(fixed, {"github-pr-merge", "sas-on", "upgrade-gate-approve"})
+        self.assertEqual(fixed, {"github-pr-merge", "sas-on", "upgrade-gate-approve", "jobs-install-watch"})
         self.assertTrue(all(tiers.row(doc, i)["tier"] == "touch" for i in fixed))
 
     def test_seed_refusals(self):
@@ -120,7 +121,7 @@ class TestChange(unittest.TestCase):
             tiers.change(self.doc, "headless-claude", "touch", by="touch:x", record_sha256="ab" * 32, now=5)
 
     def test_fixed_rows_never_loosen(self):
-        for rid in ("github-pr-merge", "sas-on"):
+        for rid in ("github-pr-merge", "sas-on", "jobs-install-watch"):
             for to in ("window", "free"):
                 with self.assertRaises(tiers.TierError) as cm:
                     tiers.change(self.doc, rid, to, by="master", record_sha256="ab" * 32, now=1)

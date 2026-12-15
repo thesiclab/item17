@@ -112,6 +112,15 @@ enabled = false                  # set true after installing the per-host keys a
 
 [remote]                         # examples/remote/config.json and docs/remote-door.md
 enabled = false                  # set true after installing the isolated door and the approval service
+
+# [jobs_store]                   # optional: approved releases for job classes (docs/jobs-store.md)
+# enabled = false
+# repository = ""                # for release polling, e.g. "example-org/jobs"; empty = local staging only
+# release_tag_re = 'r-[0-9a-f]{7}' # release tags end in the first seven hex digits of their commit
+# watch_classes = []             # e.g. ["weekly-report"]; these changes always need a touch
+# private_parts = []             # e.g. ["private-report"]; one group-readable store per named class
+# review = false                 # wait for the separate script-review class when enabled
+
 [slack_socket]                   # optional: the Slack Socket Mode door (docs/slack-socket.md); on with [ports] slack_socket
 class = ""                       # the one class whose queue gets the events (example: "chat-bot"); empty = off
 events = ["app_mention"]         # Events API event types written to the queue; the rest are acknowledged and dropped
