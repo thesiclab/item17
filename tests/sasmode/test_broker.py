@@ -1,18 +1,23 @@
 # SPDX-License-Identifier: Apache-2.0
 import os
+from pathlib import Path
 import socket
 import struct
 import subprocess
 import sys
+import tempfile
 import threading
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+from common import approve_canon as canon, config, paths, tiers
 from common.peer import PeerIdentity
+from common.approve_verify import read_checked
 from sasmode import read_wire, status
 from sasmode.broker import Broker, LeaseRefused
 from sasmode.providers import Item, ProviderFailure
+from tests.test_tiers import seeded
 
 _UID = 1234
 _SCOPE = "item17-operator-11111111-2222-3333-4444-555555555555.scope"
@@ -89,7 +94,10 @@ class Provider:
         self.lookups.append(vault)
         return Item(vault, "internal-id", "Resolved title")
 
-    def read(self, gate, item, field, reason):
+    def field(self, gate, item, selector):
+        return selector
+
+    def read_id(self, gate, item, field, reason):
         if self.fail:
             raise ProviderFailure()
         if not self.pause:
@@ -113,6 +121,18 @@ class Provider:
 
 class BrokerTests(unittest.TestCase):
     def setUp(self):
+        site = config.parse({'schema': 1, 'site': {'name': 'box'},
+                             'vault': {'vaults': {'work': 'pass:fixed-vault-id'}},
+                             'sas': {'vault_provider': 'pass', 'vaults': ['work'], 'provider_sha256': 'a' * 64}})
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(config.using(site))
+        self.enterContext(patch.object(paths, 'VAULT_ETC', str(self.root)))
+        self.enterContext(patch.object(paths, 'TIERS', str(self.root / 'tiers.json')))
+        self.enterContext(patch('adapt.vault_policy.verify.read_checked',
+                                side_effect=lambda path, owner, limit: read_checked(path, os.geteuid(), limit)))
+        self.catalog = seeded()[0]
+        self.enterContext(patch.object(tiers, 'read', return_value=self.catalog))
+        self.write_policy()
         self.provider = Provider()
         # The launcher also checks the real boot clock.
         self.time = status.boottime_ns()
@@ -138,6 +158,13 @@ class BrokerTests(unittest.TestCase):
         self.addCleanup(self.broker.off)
         self.broker.activate(lambda: b"fixture credential")
 
+    def write_policy(self, *, protected=(), retired=(), fields=('field',), deliver='pipe'):
+        (self.root / 'auth.json').write_bytes(canon.canonical(dict(v=1, key_provider='env',
+                                                                  protected=list(protected), retired=list(retired))))
+        entry = dict(vault='work', item='demo', item_id='internal-id', fields=list(fields), row='vault-read',
+                     deliver=deliver, needed_by='test', decided='operator')
+        (self.root / 'keep.json').write_bytes(canon.canonical(dict(v=1, items=[entry])))
+
     def request(self, packet, *, sender=None):
         client, server = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
         client.settimeout(3)
@@ -151,9 +178,10 @@ class BrokerTests(unittest.TestCase):
 
     def test_exec_delivers_value_only_to_command_stdin_and_audits_resolved_title(self):
         cmd = [sys.executable, '-I', '-c',
-               f'import os,sys; sys.exit(42 if os.getuid() != 0 and sys.stdin.buffer.read() == {_VALUE!r} else 43)']
+               f'import os,sys; sys.exit(42 if os.getuid() != 0 and sys.stdin.buffer.read() == {_VALUE!r} '
+               f'and {_VALUE!r} not in os.environb.values() else 43)']
         packet = read_wire.encode_exec_request('purpose', 'demo item', 'field', cmd)
-        reply = self.request(packet).recv(read_wire.REPLY_LIMIT)
+        reply = self.request(packet).recv(read_wire.EXEC_REPLY_LIMIT)
         self.assertEqual(reply, read_wire.EXIT_TAG + bytes((42,)))
         self.assertEqual(self.provider.lookups, ['fixed-vault-id'])
         self.assertEqual([(e.unit, e.item, e.outcome) for e in self.audit],
@@ -161,17 +189,37 @@ class BrokerTests(unittest.TestCase):
                           (_SCOPE, 'Resolved title', 'executed')])
         self.assertEqual(self.served, [_VALUE])
 
-    def test_encrypted_read_and_door_note_feed_the_same_sweep(self):
-        packet, key = read_wire.encode_read_request('purpose', 'demo', 'field', vault='work')
-        reply = self.request(packet).recv(read_wire.REPLY_LIMIT)
-        self.assertEqual(read_wire.open_value(reply, key), _VALUE)
+    def test_value_reply_is_not_an_admitted_operation(self):
+        # Check protocol admission only; do not send a value-returning request to a broker.
+        from sasmode.broker import _request
+
         with self.assertRaises(ValueError):
-            read_wire.open_value(reply, key, clock=lambda: self.deadline)
+            _request(b'{"v":2,"op":"read","reason":"fixture","item":"demo","field":"field",'
+                     b'"reply_key":"' + b'0' * 64 + b'"}')
+
+    def test_broker_refuses_policy_exclusions_before_value_read(self):
+        protected = dict(provider='pass', vault_id='fixed-vault-id', item_id='internal-id')
+        with patch.object(self.provider, 'read_id', side_effect=ProviderFailure()) as read:
+            for policy, reason in ((dict(protected=[protected]), b'not_exportable'),
+                                   (dict(retired=[protected]), b'not_exportable'),
+                                   (dict(fields=['other']), b'not_listed'),
+                                   (dict(deliver='door-only'), b'touch_required')):
+                with self.subTest(reason=reason):
+                    self.write_policy(**policy)
+                    self.assertEqual(self.request(_packet()).recv(64), read_wire.ERROR_TAG + reason)
+            self.write_policy()
+            tiers.row(self.catalog, 'vault-read').update(fixed=True, tier='touch')
+            self.assertEqual(self.request(_packet()).recv(64), read_wire.ERROR_TAG + b'touch_required')
+            (self.root / 'auth.json').unlink()
+            self.assertEqual(self.request(_packet()).recv(64), read_wire.ERROR_TAG + b'bad_config')
+            read.assert_not_called()
+
+    def test_door_note_feeds_the_sweep_without_reading_a_value(self):
         door_value = b'x' * read_wire.VALUE_LIMIT
         note = read_wire.encode_note_request('purpose', 'door item', door_value)
         self.assertEqual(self.request(note).recv(64), read_wire.NOTED)
-        self.assertEqual(self.served, [_VALUE, door_value])
-        self.assertEqual(self.provider.lookups, ['fixed-vault-id'])
+        self.assertEqual(self.served, [door_value])
+        self.assertEqual(self.provider.lookups, [])
 
     def test_unknown_vault_provider_failure_and_bad_shape(self):
         packet = _packet(vault='outside')

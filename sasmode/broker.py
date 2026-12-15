@@ -7,6 +7,7 @@ import base64
 from dataclasses import dataclass
 import json
 import os
+from pathlib import Path
 import select
 import signal
 import re
@@ -17,6 +18,9 @@ import sys
 import threading
 import time
 
+from adapt import vault_policy
+from adapt.vault_types import VaultError
+from common import config, paths, tiers
 from common.peer import PeerInspector
 from common.session_scope import is_session_scope
 from sasmode import access, read_wire as wire, status
@@ -63,14 +67,6 @@ def _request(packet):
         if not 0 < len(value) <= wire.VALUE_LIMIT:
             raise ValueError("invalid vault note value")
         return "note", (value,)
-    if msg["v"] == 2 and msg.get("op") == "read":
-        fields = {"v", "op", "reason", "item", "field", "reply_key"}
-        if (not fields <= msg.keys() <= fields | {"vault"}
-                or not all(_text(msg[k]) for k in ("reason", "item", "field"))
-                or msg["field"].startswith("-") or ("vault" in msg and not _text(msg["vault"]))
-                or not isinstance(msg["reply_key"], str) or not re.fullmatch(r"[0-9a-f]{64}", msg["reply_key"])):
-            raise ValueError("invalid vault read")
-        return "read", (msg["item"], msg["reason"], msg["field"], msg.get("vault"), None, bytes.fromhex(msg["reply_key"]))
     fields = {"v", "op", "reason", "item", "field", "command"}
     if (len(packet) > wire.EXEC_REQUEST_LIMIT or not fields <= msg.keys() <= fields | {"vault"}
             or msg["v"] != 3 or msg["op"] != "exec"
@@ -404,7 +400,7 @@ class Broker:
         except Exception:
             self._audit_failed(gate)
 
-    def _read(self, gate, conn, item, reason, field, vault, command, reply_key=None):
+    def _read(self, gate, conn, item, reason, field, vault, command):
         self._record(gate, "", "started")
         audit_item = ""
         try:
@@ -412,18 +408,38 @@ class Broker:
             name = self._default if vault is None else vault
             if name not in self._vaults:
                 raise ProviderFailure("unknown_vault")
-            selected = self._session.resolve(gate, self._vaults[name], item)
-            if not _text(selected.title):
+            provider, vault_id = vault_policy.vaults()[name]
+            if vault_id != self._vaults[name] or provider != config.site().v('sas', 'vault_provider'):
+                raise VaultError('bad_config')
+            policy_dir = Path(paths.VAULT_ETC)
+            _, protected = vault_policy.config_file(policy_dir / 'auth.json')
+            selected = self._session.resolve(gate, vault_id, item)
+            if selected.share_id != vault_id or not vault_policy.opaque(selected.item_id) or not _text(selected.title):
                 raise ProviderFailure()
+            if vault_policy.item_key(provider, selected.share_id, selected.item_id) in protected:
+                raise VaultError('not_exportable')
             audit_item = selected.title
             gate.checkpoint()
-            value = self._session.read(gate, selected, field, reason)
+            field_id = self._session.field(gate, selected, field)
+            if field_id == '*' or not vault_policy.field_ok(provider, field_id):
+                raise VaultError('not_listed')
+            keep = vault_policy.Keep(policy_dir / 'keep.json', paths.TIERS)
+            row, entry = keep.row(name, selected.item_id, field_id)
+            tier = tiers.row(keep.catalog, row)
+            if entry['deliver'] == 'door-only' or tier['fixed']:
+                raise VaultError('touch_required')
+            gate.checkpoint()
+            value = self._session.read_id(gate, selected, field_id, reason)
             if not isinstance(value, bytes) or len(value) > wire.VALUE_LIMIT:
                 raise ProviderFailure()
             outcome = "value_ready" if value and value != b"\n" else "empty_value"
         except (OSError, LeaseRefused):
             self._record(gate, audit_item, "cancelled")
             return
+        except VaultError as exc:
+            outcome = exc.reason
+        except (KeyError, config.SiteError):
+            outcome = 'bad_config'
         except ProviderFailure as exc:
             outcome = exc.code if exc.code in _RESOLUTION_ERRORS else "provider_error"
         except CleanupFailure:
@@ -434,9 +450,6 @@ class Broker:
             gate.send(conn, wire.ERROR_TAG, outcome.encode("ascii"))
             return
         self._remember(gate, value)
-        if reply_key is not None:
-            gate.send(conn, wire.seal_value(reply_key, value, self.deadline))
-            return
         try:
             code = _run_command(gate, conn, self._account, command, value)
         except OSError:

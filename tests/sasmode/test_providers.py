@@ -87,9 +87,12 @@ else:
     if args == ['item', 'list', '--vault', 'fixture-vault', '--format', 'json']:
         print(json.dumps(rows))
         sys.exit(0)
-    if args == ['item', 'get', '--vault=fixture-vault', '--fields', 'label=secret label',
-                '--reveal', '--format', 'json', '--', '-immutable']:
-        print(json.dumps(field_response))
+    if args in (['item', 'get', '--vault=fixture-vault', '--format', 'json', '--', '-immutable'],
+                ['item', 'get', '--vault=fixture-vault', '--reveal', '--format', 'json', '--', '-immutable']):
+        fields = field_response if isinstance(field_response, list) else [field_response]
+        if '--reveal' not in args:
+            fields = [{k: v for k, v in row.items() if k != 'value'} for row in fields]
+        print(json.dumps({'id': '-immutable', 'vault': {'id': 'fixture-vault'}, 'fields': fields}))
         sys.exit(0)
 sys.exit(15)
 '''
@@ -132,7 +135,7 @@ class Providers(unittest.TestCase):
             rows = [{"id": "-immutable", "title": "Fixture Item", "share_id": "fixture-vault",
                      "vault": {"id": "fixture-vault"}}]
         if field_response is None:
-            field_response = {"label": "secret label", "value": "fixture value"}
+            field_response = {"id": "immutable-field", "label": "secret label", "value": "fixture value"}
         exe = self.bin / name
         self.scripts[str(exe)] = (f"provider = {name!r}\nvisible_vaults = {visible_vaults!r}\n"
                                   f"rows = {rows!r}\nfield_response = {field_response!r}\n" + _FAKE)
@@ -251,10 +254,20 @@ class Providers(unittest.TestCase):
         finally:
             session.close()
 
+    def test_op_selects_a_field_by_immutable_id_not_just_label(self):
+        cli, _ = self._provider('op', field_response={'id': 'immutable-field', 'label': 'secret label',
+                                                       'value': 'fixture value'})
+        gate = _Gate()
+        session = cli.open(gate, lambda: b'fixture-op')
+        try:
+            item = session.resolve(gate, 'fixture-vault', 'Fixture Item')
+            self.assertEqual(session.read(gate, item, 'immutable-field', 'fixture read'), b'fixture value')
+        finally:
+            session.close()
+
     def test_op_rejects_unexpected_field_output(self):
-        field = {"label": "secret label", "value": "fixture value"}
-        for response in ([field, field], {"label": "other label", "value": "fixture value"},
-                         {"label": "secret label", "value": "x" * (VALUE_LIMIT + 1)}):
+        field = {"id": "immutable-field", "label": "secret label", "value": "fixture value"}
+        for response in ([field, field], dict(field, label="other label"), dict(field, value="x" * (VALUE_LIMIT + 1))):
             cli, _ = self._provider("op", field_response=response)
             gate = _Gate()
             session = cli.open(gate, lambda: b"fixture-op")

@@ -47,9 +47,15 @@ class _PassSession(CLISession):
                 raise ProviderFailure(detail="conflicting Proton Pass item IDs")
             yield uid, row.get("title"), row.get("share_id", share)
 
+    @staticmethod
+    def field(gate, item, field):
+        return field
+
     def read(self, gate, item, field, reason):
         return self._command(gate, ("item", "view", f"--share-id={item.share_id}", f"--item-id={item.item_id}",
                                     f"--field={field}"), reason, VALUE_LIMIT)
+
+    read_id = read
 
 
 class PassCLI(PinnedCLI):

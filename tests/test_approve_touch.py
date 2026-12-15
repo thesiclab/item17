@@ -113,6 +113,23 @@ class DeskTouch(DeskBase):
         self.t.step()
         self.assertEqual(self.circle()["state"], "grey")
 
+    def test_browser_only_sas_stays_first_in_the_public_circle(self):
+        oldest = 'q20261204101010-01234567'
+        newer = 'q20261204101011-01234567'
+        entries = [dict(request=oldest, since=NOW, text='Browser approval', batch=False,
+                        sas_device={'policy': 'platform-uv'}),
+                   dict(request=newer, since=NOW + 1, text='Ordinary approval', batch=True)]
+        with (mock.patch.object(self.t, 'call', return_value=dict(ok=True, entries=entries, waiting=[oldest, newer])),
+              mock.patch.object(self.t, 'desk_ready', side_effect=lambda: [('key', 'Desk')] if self.plugged else []),
+              mock.patch.object(self.t, 'touch_one') as touch_one):
+            for plugged in (False, True):
+                with self.subTest(plugged=plugged):
+                    self.plugged = plugged
+                    self.step()
+                    doc = self.circle()
+                    self.assertEqual((doc['request'], doc['touch'], doc['more']), (oldest, 'page', 1))
+        touch_one.assert_not_called()
+
     def test_closed_window_items_fold_into_one_entry_that_one_touch_opens(self):
         w1 = self.park("headless-claude")
         self.park("headless-claude", h="cd" * 32)

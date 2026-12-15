@@ -37,12 +37,13 @@ The other words need no Sas Mode and return no values:
   interactive session scope); every other read is refused with `sas_only` before any provider lookup, rate count,
   park or grant spend.
 - **The Sas broker** (docs/sas-mode.md): with `[sas] vault_provider` set, Sas On also opens that provider's
-  vaults in a root broker for the hour. Reads of `[sas] vaults` go to the broker; reads of any other vault go to
-  the door, and the client tells the broker about the value so the end-of-lease sweep can look for it. Without a
-  broker, door reads in Sas Mode are not swept.
+  vaults in a root broker for the hour. Broker execution uses stdin, not named environment variables.
+  Named reads always use the vault door, including for `[sas] vaults`. When a broker is configured, the client
+  tells it about each door value so the end-of-lease sweep can look for it.
 - **The masked runner** (`adapt/sas_exec.py`) runs the command in a transient scope
   `<prefix>-sas-run-<uuid>.scope` directly under the operator's user manager, so it keeps the session's egress.
-  When the lease ends, every such scope is killed.
+  It checks that the lease that granted the read is still live after joining the scope. When the lease ends,
+  every such scope is killed.
 
 ## Setup
 
@@ -96,8 +97,9 @@ the source of a sealed key): `{"key_provider": "env", "protected": [...], "retir
 list. `key_provider` is the Proton Pass session key provider: `env` (the sealed `vault-pass-key`) or `fs`.
 
 A running door compares the registry on disk with the one it loaded on every request; once they differ it refuses
-everything (`restart_required`) until restarted. To protect a new credential item: stop the door, register the item
-ID, start the door, check `registry_sha256` in `item17 vault status`, and only then put the credential in the item.
+everything (`restart_required`) until restarted. To protect a new credential item: turn Sas Mode Off, stop the
+door, register the item ID, start the door, check `registry_sha256` in `item17 vault status`, and only then put
+the credential in the item.
 
 ## Approvals and audit
 

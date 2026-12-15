@@ -280,9 +280,6 @@ class Touch:
         rows = q.get("entries") if q and q.get("ok") is True else None
         entries = [e for e in rows if isinstance(e, dict)] if isinstance(rows, list) else []
         if entries:
-            # Keep browser-only Sas requests visible without letting them block an actionable desk request.
-            entries.sort(key=lambda e: e.get("sas_device", {}).get("policy") not in (None, "desk-touch"))
-            q = dict(q, entries=entries)
             device = entries[0].get("sas_device")
             if device is None:
                 creds = self.desk_ready()
@@ -295,7 +292,7 @@ class Touch:
         if not self.show(doc) or doc["state"] != "red":
             return
         if vault_desk:
-            sas_touch(self.client, q["entries"][0], self.rp_id, self.key_path, self.log, self.run)
+            sas_touch(self.client, entries[0], self.rp_id, self.key_path, self.log, self.run)
             return
         if not creds:
             return

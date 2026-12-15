@@ -2,12 +2,8 @@
 """Read one 1Password field under a lease's service account."""
 import json
 
-from sasmode.providers.runtime import LIST_LIMIT, CLISession, PinnedCLI, ProviderFailure
+from sasmode.providers.runtime import LIST_LIMIT, CLISession, PinnedCLI, ProviderFailure, id_ok
 from sasmode.read_wire import VALUE_LIMIT
-
-
-# An escaped JSON string can take six bytes per byte of value, plus metadata.
-_FIELD_LIMIT = 6 * VALUE_LIMIT + 8192
 
 
 class _OpSession(CLISession):
@@ -32,24 +28,53 @@ class _OpSession(CLISession):
             vault = row.get("vault", {"id": vault_id})
             yield row.get("id"), row.get("title"), vault.get("id") if isinstance(vault, dict) else None
 
-    def read(self, gate, item, field, reason):
-        # op treats comma-delimited field selectors as a request for multiple
-        # fields. Never let one broker read turn into such a request.
-        if "," in field:
-            raise ProviderFailure(detail="1Password field selector must name one field")
-        raw = self._command(gate, ("item", "get", f"--vault={item.share_id}", "--fields", f"label={field}",
-                                   "--reveal", "--format", "json", "--", item.item_id), _FIELD_LIMIT)
+    def _field(self, gate, item, selector, *, by_id=False):
+        reveal = ('--reveal',) if by_id else ()
+        raw = self._command(gate, ("item", "get", f"--vault={item.share_id}", *reveal,
+                                   "--format", "json", "--", item.item_id), LIST_LIMIT)
         try:
             result = json.loads(raw)
-            if isinstance(result, list) and len(result) == 1:
-                result = result[0]
-            if isinstance(result, dict) and result.get("label") == field and isinstance(result.get("value"), str):
-                value = result["value"].encode("utf-8")
-                if len(value) <= VALUE_LIMIT:
-                    return value
+            if (isinstance(result, dict) and result.get('id') == item.item_id
+                    and isinstance(result.get('vault'), dict) and result['vault'].get('id') == item.share_id
+                    and isinstance(result.get('fields'), list)):
+                # Label lookup must be unambiguous; the final read matches only the authorized ID.
+                match = None
+                seen = set()
+                for row in result['fields']:
+                    if not isinstance(row, dict) or not id_ok(row.get('id')) or row['id'] in seen:
+                        break
+                    seen.add(row['id'])
+                    if row['id'] == selector or (not by_id and row.get('label') == selector):
+                        if match is not None:
+                            break
+                        match = row
+                else:
+                    if match is not None:
+                        return match
         except (ValueError, RecursionError):
             pass
-        raise ProviderFailure(detail="invalid 1Password field response") from None
+        raise ProviderFailure(detail="invalid or ambiguous 1Password field")
+
+    def field(self, gate, item, field):
+        # Keep accepting only one field selector, never a comma-delimited list.
+        if ',' in field:
+            raise ProviderFailure(detail="1Password field selector must name one field")
+        return self._field(gate, item, field)['id']
+
+    def read_id(self, gate, item, field, reason):
+        value = self._field(gate, item, field, by_id=True).get('value')
+        if isinstance(value, str):
+            try:
+                data = value.encode('utf-8')
+            except UnicodeError:
+                pass
+            else:
+                if len(data) <= VALUE_LIMIT:
+                    return data
+        raise ProviderFailure(detail="invalid 1Password field value")
+
+    def read(self, gate, item, field, reason):
+        return self.read_id(gate, item, self.field(gate, item, field), reason)
 
 
 class OpCLI(PinnedCLI):

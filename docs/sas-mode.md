@@ -94,10 +94,12 @@ the operator's home from this sandbox. Use only commands you trust with the valu
 on a command line or send them to the conversation. Check that a read outside the approved foreground
 session is refused. Turn Sas Mode Off between key tests.
 
-The credential and provider cache stay in the lease service's private runtime. The broker reads one field
-at a time and accepts only the configured vaults. The root-private read audit records the caller's scope,
-outcome and resolved item title when available, not the supplied selector, command, reason or value.
-An unsafe or full audit stops the broker.
+The credential and provider cache stay in the lease service's private runtime. The broker serves one field
+at a time, from the configured vaults only. Set up the vault registry and keep list as described in
+[Vault setup](vault.md#setup) before reading: the broker refuses protected or retired items, unlisted items
+or fields, and reads that require a fresh touch. Use the vault door's named form for those touch approvals.
+The root-private read audit records the caller's scope, outcome and resolved item title when available,
+not the supplied selector, command, reason or value. An unsafe or full audit stops the broker.
 
 Off, expiry, Lock up, or service failure stops the provider, vault commands and their descendants in the
 lease service, and the root runner, without killing the operator session. Off cannot recall a copied value

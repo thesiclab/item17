@@ -97,7 +97,7 @@ class Keep:
             if canon.canonical(doc) != raw or not isinstance(doc, dict) or set(doc) != {'v', 'items'} or \
                     type(doc['v']) is not int or doc['v'] != 1 or not isinstance(doc['items'], list):
                 return
-            catalog = tiers.read(str(tiers_path), owner_uid=owner)
+            self.catalog = tiers.read(str(tiers_path), owner_uid=owner)
             for r in doc['items']:
                 if not isinstance(r, dict) or set(r) != {'vault', 'item', 'item_id', 'fields', 'row', 'deliver',
                                                          'needed_by', 'decided'} or r['vault'] not in known or \
@@ -106,7 +106,7 @@ class Keep:
                         not all(field_ok(known[r['vault']][0], f) for f in r['fields']) or \
                         len(r['fields']) != len(set(r['fields'])) or ('*' in r['fields'] and r['fields'] != ['*']) or \
                         not isinstance(r['row'], str) or not (ROW.fullmatch(r['row']) or r['row'] == GENERIC_ROW) or \
-                        not tiers.row(catalog, r['row']) or r['deliver'] not in ('pipe', 'door-only') or \
+                        not tiers.row(self.catalog, r['row']) or r['deliver'] not in ('pipe', 'door-only') or \
                         r['decided'] not in ('operator', 'proposed') or not text(r['needed_by'], 120):
                     self.entries = {}
                     return
