@@ -42,11 +42,7 @@ from typing import Callable
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-<<<<<<< HEAD
-from common import github_identities, tokens  # noqa: E402
-=======
-from common import config, tokens  # noqa: E402
->>>>>>> origin/dev
+from common import config, github_identities, tokens  # noqa: E402
 from common.log import Log  # noqa: E402
 from common.peer import PeerError, PeerInspector, parse_systemd_address  # noqa: E402
 from common import paths  # noqa: E402
@@ -228,7 +224,7 @@ class Mint:
         except (ManifestError, tokens.TokenError) as e:
             self.log.event("refuse", socket="mint", reason=str(e))
             return None
-        if m.rotating_credential and len(tok) > config.RUN_TOKEN_BYTES:
+        if not isinstance(m, _GitHubRun) and m.rotating_credential and len(tok) > config.RUN_TOKEN_BYTES:
             self.log.event("refuse", socket="mint", reason="rotating unit run-token exceeds its credential budget")
             return None
         self.log.event("mint", unit=claim.unit, cls=m.job_class, uid=m.uid, pid=ident.pid)
@@ -239,7 +235,7 @@ class Mint:
     def issue_session(self, caller_uid: int, req: dict) -> dict:
         """{"op": "issue"} from the operator's own uid: a short pass for the operator's session, scoped to the doors
         installed now (common/doors.py). Nobody else gets one; a door's route admits only this identity."""
-        from common import config, doors
+        from common import doors
         if set(req) != {"op"}:
             raise Refused("bad issue request")
         operator = config.site().operator
