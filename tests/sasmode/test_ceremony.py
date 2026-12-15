@@ -42,7 +42,7 @@ class SasCeremony(gate_tests.Base):
                                                   approval_dir=str(root), owner=os.geteuid())
         self.now_ns = 0
         self.w.ex.sas_ceremony = ceremony.Ceremony(clock_ns=lambda: self.now_ns)
-        document = {"v": 1, "rp_id": RP_ID, "tpm_sealed_sha256": "42" * 32, "credentials": [
+        document = {"v": 2, "rp_id": RP_ID, "tpm_sealed_sha256": "42" * 32, "tpm_pcrs": [7], "credentials": [
             self.web.entry(policy="web-fingerprint-only", enrolled_by="page", proven="page-add"),
             self.desk.entry(policy="desk-touch"),
         ]}
@@ -54,6 +54,8 @@ class SasCeremony(gate_tests.Base):
         self.enterContext(mock.patch.object(ceremony.status, "root_directory",
                                           side_effect=lambda path: os.open(path, os.O_DIRECTORY | os.O_RDONLY)))
         self.enterContext(mock.patch.object(ceremony.status, "operator_status", return_value={"on": False}))
+        self.session = ('/fixture.scope', 11, 19)
+        self.enterContext(mock.patch('sasmode.broker.capture_session', return_value=self.session))
         self.start = self.enterContext(mock.patch.object(service, "start", side_effect=self.open_vault))
 
     def save_envelope(self, key, factor, generation=1):
@@ -63,7 +65,8 @@ class SasCeremony(gate_tests.Base):
         target.write_bytes(Envelope.seal(meta, CREDENTIAL, TPM_SHARE, factor).encode())
         target.chmod(0o600)
 
-    def open_vault(self, activation, envelope, factor, *, still_current):
+    def open_vault(self, activation, envelope, factor, *, session, still_current, commit_guard):
+        self.assertEqual(session, self.session)
         self.assertTrue(still_current())
         try:
             opened = envelope.unwrap(TPM(), factor)
@@ -137,12 +140,14 @@ class SasCeremony(gate_tests.Base):
             self.refused("expired", self.finish(pending))
             inflight = self.begin()
 
-            def start(_activation, _envelope, _factor, *, still_current):
+            def start(_activation, _envelope, _factor, *, session, still_current, commit_guard):
                 self.assertTrue(still_current())
                 self.now_ns += TTL * 10**9
                 self.assertTrue(still_current())  # the proof was fresh when consumed
                 self.ok(self.op("lock_up"))
                 self.assertFalse(still_current())
+                with self.assertRaises(OSError), commit_guard():
+                    self.fail('cancelled activation reached the commit boundary')
                 raise OSError("test activation cancelled")
 
             self.start.side_effect = start

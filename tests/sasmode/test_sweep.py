@@ -62,9 +62,12 @@ class SweepTests(LeaseFiles):
         report = self._scan(matchers, since)
         self.assertEqual(report["values"], 2)
         self.assertEqual(report["unchecked_values"], 1)
-        expected = [{"path": "~/[redacted]", "rule": "served-value"},
-                    {"path": "~/trace.txt", "rule": "served-value"},
-                    {"path": "~/gate.txt", "rule": "github-token"}]
+        expected = []
+        for name, rule in ((token.decode(), 'served-value'), ('trace.txt', 'served-value'),
+                           ('gate.txt', 'github-token')):
+            info = (self.home / name).stat()
+            expected.append({'device': info.st_dev, 'inode': info.st_ino, 'rule': rule})
+        expected.sort(key=lambda hit: (hit['rule'] != 'served-value', hit['device'], hit['inode'], hit['rule']))
         self.assertEqual(report["hits"], expected)
         with patch.object(sweep.pwd, "getpwnam", return_value=self.account) as lookup:
             sweep.write_report(report)
@@ -74,11 +77,32 @@ class SweepTests(LeaseFiles):
         self.assertEqual(json.loads(data)["hits"], expected)
         self.assertNotIn(value, data)
         self.assertNotIn(token, data)
-        self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o640)
-        self.assertEqual(target.stat().st_gid, self.gid)
+        self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o600)
+        self.assertEqual(target.stat().st_uid, self.account.pw_uid)
 
     def test_scan_indicates_byte_cap_instead_of_claiming_complete(self):
         (self.home / "big.txt").write_bytes(b"x" * 16)
         report = self._scan([], time.time_ns(), total_cap=15)
         self.assertFalse(report["complete"])
         self.assertEqual(report["files"], 0)
+
+    def test_short_served_marker_is_never_in_a_persisted_filename(self):
+        marker = b'demoxy'
+        start = time.time_ns()
+        log = served.Served('/runtime', since_ns=start)
+        log.add(marker)
+        log.close()
+        self.assertTrue(sweep.handoff('/runtime'))
+        since, matchers = sweep.take_pending()
+        (self.home / marker.decode()).write_bytes(b'token: ghp_' + b'Z' * 35)
+        report = self._scan(matchers, since)
+        self.assertEqual(len(report['hits']), 1)
+        sweep.write_report(report, account=self.account)
+        self.assertNotIn(marker, (self.root / 'mode/sweep.json').read_bytes())
+
+    def test_report_is_not_group_readable(self):
+        sweep.write_report({}, account=self.account)
+        meta = (self.root / 'mode/sweep.json').stat()
+        self.assertEqual(stat.S_IMODE(meta.st_mode), 0o600)
+        self.assertEqual(meta.st_uid, self.account.pw_uid)
+

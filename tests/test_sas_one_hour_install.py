@@ -100,6 +100,8 @@ tpm_pcrs = "{pcrs}"
                 self.assertEqual(mount, f"{names['SAS_RUN_DIR']}/provider")
                 self.assertTrue({'noswap', 'noexec', 'nodev', 'nosuid', 'mode=0700'} <= set(opts.split(',')))
                 self.assertEqual(sas['Service']['MemorySwapMax'], '0')
+                self.assertEqual(sas['Service']['ProtectControlGroups'], 'yes')
+                self.assertEqual(sas['Service']['KillMode'], 'control-group')
                 self.assertEqual(sas['Service']['LimitCORE'], '0')
                 self.assertEqual(sas['Service']['PrivateDevices'], 'no' if pcrs else 'yes')
                 timer_conf = unit(timer)
@@ -114,6 +116,7 @@ tpm_pcrs = "{pcrs}"
                 directories = payload[tmpfiles]
                 self.assertIn(f"d {names['SAS_SWEEP_DIR']} 0700 root root -", directories)
                 self.assertIn(f"d {Path(names['SAS_SWEEP_REPORT']).parent} 0755 root root -", directories)
+                self.assertIn(f"z {names['SAS_SWEEP_REPORT']} 0600 {site.operator} root -", directories)
                 self.assertIn(f"d {names['SAS_AUDIT_DIR']} 0700 root root -", directories)
                 self.assertNotIn(mount, directories)
                 for rel in ('tools/item17', 'cli/main.py', 'sasmode/providers/__init__.py',

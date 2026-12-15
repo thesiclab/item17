@@ -163,7 +163,7 @@ tpm_pcrs="7+11"
         finger = hashlib.sha256(pub).hexdigest()[:8]
         self.enroll("y", "desk", "Desk key: spare", "web-touch-uv", "Travel key", finger, "", browser=self.browser)
         registry = canon.parse_canonical(self.registry.read_bytes())
-        tpm = SystemdTPM.from_site(registry["tpm_sealed_sha256"])
+        tpm = SystemdTPM.from_site(registry["tpm_sealed_sha256"], enrolled_pcrs=tuple(registry["tpm_pcrs"]))
         self.assertEqual([entry["policy"] for entry in registry["credentials"]], ["desk-touch", "web-touch-uv"])
         self.assertEqual([entry["label"] for entry in registry["credentials"]], ["Desk key: spare", "Travel key"])
         for cid in (self.cid, self.web_cid):
@@ -183,6 +183,38 @@ tpm_pcrs="7+11"
         self.assertIn("TEST passed", self.output.getvalue())
         self.assertFalse(any(any(data) for data in self.buffers))
         self.stop.assert_called_once()
+
+    def test_recovery_replaces_lost_device_without_asking_for_provider_credential(self):
+        self.enroll()
+        old = self.files()
+        legacy = canon.parse_canonical(self.registry.read_bytes())
+        legacy['v'] = 1
+        del legacy['tpm_pcrs']
+        self.registry.write_bytes(canon.canonical(legacy))
+        original_prompts = self.fake_secret
+
+        def secret(tty, prompt, limit):
+            self.assertFalse(prompt.startswith('Provider'))
+            return original_prompts(tty, prompt, limit)
+
+        self.cid = b'replacement desk after loss'
+        self.stop.reset_mock()
+        answers = iter(('y', 'desk', 'Replacement desk', ''))
+        with (patch.object(enroll, 'read_secret', side_effect=secret),
+              patch.object(enroll.ceremony.status, 'root_directory',
+                           side_effect=lambda path: os.open(path, os.O_RDONLY | os.O_DIRECTORY)),
+              patch.object(av, 'read_checked', side_effect=lambda path, *_args, **_kwargs: Path(path).read_bytes())):
+            with self.assertRaises(ValueError):
+                enroll.ceremony.Registry().tpm()
+            enroll.commission(False, None, lambda _: next(answers), recover=True)
+        self.stop.assert_called_once()
+        self.assertNotEqual(self.files(), old)
+        self.assertEqual(len(list(self.envelopes.glob('*.bin'))), 2)
+        envelope = Envelope.decode((self.envelopes / (hashlib.sha256(self.cid).hexdigest() + '.bin')).read_bytes())
+        registry = canon.parse_canonical(self.registry.read_bytes())
+        tpm = SystemdTPM.from_site(registry['tpm_sealed_sha256'], enrolled_pcrs=tuple(registry['tpm_pcrs']))
+        self.assertEqual(envelope.unwrap(tpm, FACTOR), CREDENTIAL)
+        self.assertNotIn(CREDENTIAL.decode(), self.output.getvalue())
 
     def test_undo_is_saved_before_the_initial_publication(self):
         def check_before_stop():

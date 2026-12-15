@@ -71,11 +71,11 @@ def core_snippets(s: config.Site) -> dict[str, str]:
             "TimeoutStartSec=230s\nTimeoutStopSec=20s\n"
             "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK\n"
             + tpm +
-            "ProtectControlGroups=no\nReadOnlyPaths=/sys/fs/cgroup\n"
+            "ProtectControlGroups=yes\n"
             f"RuntimeDirectory={s.prefix}-sas-approval {s.prefix}-mode {os.path.basename(run)} {os.path.basename(run)}/provider\n"
             f"TemporaryFileSystem={run}/provider:rw,nosuid,nodev,noexec,noswap,mode=0700\n"
             "MemorySwapMax=0\nKillMode=control-group\nKillSignal=SIGKILL\nOOMPolicy=stop\n"
-            f"ReadWritePaths={public} {names['SAS_AUDIT_DIR']} {sweep} {report} -/sys/fs/cgroup/user.slice\n"
+            f"ReadWritePaths={public} {names['SAS_AUDIT_DIR']} {sweep} {report}\n"
         )
     else:
         sas_service = (
@@ -121,6 +121,7 @@ def values(s: config.Site) -> dict[str, str]:
     for key in ("SAS_AUDIT_DIR", "SAS_EVENTS", "SAS_SWEEP_DIR", "SAS_UNIT"):
         v[key] = names[key]
     v["SAS_SWEEP_PUB"] = os.path.dirname(names["SAS_SWEEP_REPORT"])
+    v["SAS_SWEEP_REPORT"] = names["SAS_SWEEP_REPORT"]
     for k, p in ports.items():
         v[f"PORT_{k.upper()}"] = str(p)
     return v

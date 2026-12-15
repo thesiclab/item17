@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import array
-import base64
-import binascii
 from dataclasses import dataclass
 import json
+import os
+import select
+import signal
 import re
 import socket
 import struct
+import subprocess
+import sys
 import threading
 import time
 
@@ -20,7 +23,14 @@ from sasmode.audit import AuditEvent
 from sasmode.providers import CleanupFailure, ProviderFailure
 
 ACTIVATION_ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}")
-_REPLY_KEY = re.compile(r"[0-9a-f]{64}")
+_LAUNCH = """
+import os, sys, time
+permit, deadline = map(int, sys.argv[1:3])
+if os.read(permit, 1) != b'\\x01' or time.clock_gettime_ns(time.CLOCK_BOOTTIME) >= deadline:
+    os._exit(125)
+os.close(permit)
+os.execv(sys.argv[3], sys.argv[3:])
+"""
 _CREDS = struct.Struct("3i")
 _RESOLUTION_ERRORS = {"unknown_vault", "not_in_vault", "ambiguous_item"}
 
@@ -42,35 +52,50 @@ def _unique(pairs):
 
 def _request(packet):
     msg = json.loads(packet.decode("utf-8"), object_pairs_hook=_unique)
-    if not isinstance(msg, dict) or type(msg.get("v")) is not int or msg["v"] != 2:
-        raise ValueError("invalid request version")
-    if not _text(msg.get("reason")) or not _text(msg.get("item")):
-        raise ValueError("invalid read description")
-    if msg.get("op") == "note":
-        if msg.keys() != {"v", "op", "reason", "item", "value"} or not isinstance(msg["value"], str):
-            raise ValueError("invalid note")
-        try:
-            value = base64.b64decode(msg["value"], validate=True)
-        except binascii.Error:
-            raise ValueError("invalid note encoding") from None
-        if not 0 < len(value) <= wire.VALUE_LIMIT:
-            raise ValueError("invalid note size")
-        return "note", msg["item"], value
-    fields = {"v", "op", "reason", "item", "field", "reply_key"}
-    if msg.get("op") != "read" or not fields <= msg.keys() <= fields | {"vault"}:
-        raise ValueError("invalid read fields")
-    field, key = msg["field"], msg["reply_key"]
-    if (not _text(field) or field.startswith("-") or ("vault" in msg and not _text(msg["vault"]))
-            or not isinstance(key, str) or not _REPLY_KEY.fullmatch(key)):
-        raise ValueError("invalid read request")
-    return "read", msg["item"], (msg["reason"], field, msg.get("vault"), bytes.fromhex(key))
+    fields = {"v", "op", "reason", "item", "field", "command"}
+    if (not isinstance(msg, dict) or not fields <= msg.keys() <= fields | {"vault"}
+            or type(msg["v"]) is not int or msg["v"] != 3 or msg["op"] != "exec"
+            or not all(_text(msg[k]) for k in ("reason", "item", "field"))
+            or msg["field"].startswith("-") or ("vault" in msg and not _text(msg["vault"]))):
+        raise ValueError("invalid vault exec request")
+    command = msg["command"]
+    if (not isinstance(command, list) or not 0 < len(command) <= 128
+            or any(not isinstance(arg, str) or "\0" in arg for arg in command)
+            or not os.path.isabs(command[0])):
+        raise ValueError("invalid vault command")
+    for arg in command:
+        os.fsencode(arg)
+    return msg["item"], msg["reason"], msg["field"], msg.get("vault"), command
+
+
+def _foreground(ident, inspector):
+    pid, fd = ident.pid, ident.pidfd
+    cgroups = [s[3:] for s in inspector.cgroup(pid).splitlines() if s.startswith("0::")]
+    sid, tty, group, foreground = inspector.terminal(pid)
+    if (len(cgroups) != 1 or not is_session_scope(cgroups[0], ident.uid)
+            or sid <= 0 or tty == 0 or group <= 0 or group != foreground
+            or not inspector.alive(fd) or inspector.pidfd_pid(fd) != pid):
+        raise LeaseRefused()
+    return cgroups[0], sid, tty
+
+
+def capture_session(conn, uid):
+    """Bind a local Sas On request to the kernel identity of its foreground terminal."""
+    inspector = PeerInspector()
+    ident = access.interactive_peer(conn, operator_uid=uid, inspector=inspector) if conn is not None else None
+    if ident is None:
+        raise LeaseRefused()
+    try:
+        return _foreground(ident, inspector)
+    finally:
+        inspector.close(ident.pidfd)
 
 
 class ReadPeer:
     """Pin the connected interactive peer, then authenticate the packet's actual sender."""
 
-    def __init__(self, conn, uid, inspector):
-        self.conn, self.uid, self.inspector = conn, uid, inspector
+    def __init__(self, conn, uid, inspector, *, session=None):
+        self.conn, self.uid, self.inspector, self.session = conn, uid, inspector, session
 
     def __enter__(self):
         if (self.conn.family != socket.AF_UNIX
@@ -85,12 +110,9 @@ class ReadPeer:
         self.inspector.close(self.ident.pidfd)
 
     def verify(self):
-        pid, fd = self.ident.pid, self.ident.pidfd
-        cgroups = [s[3:] for s in self.inspector.cgroup(pid).splitlines() if s.startswith("0::")]
-        if (len(cgroups) != 1 or not is_session_scope(cgroups[0], self.uid)
-                or not self.inspector.alive(fd) or self.inspector.pidfd_pid(fd) != pid):
+        if self.session is None or _foreground(self.ident, self.inspector) != self.session:
             raise LeaseRefused()
-        self.unit = cgroups[0].rsplit("/", 1)[-1]
+        self.unit = self.session[0].rsplit("/", 1)[-1]
 
     def receive(self):
         # SO_PASSCRED is set on the listener before bind. Close any returned
@@ -155,21 +177,82 @@ class _Gate:
             finally:
                 self.broker._child = None
 
+    def write(self, fd, data):
+        with self.broker._lock:
+            self._check()
+            return os.write(fd, data)
+
     def send(self, conn, *buffers):
         with self.broker._lock:
             self._check()
             conn.sendmsg(buffers, [], socket.MSG_DONTWAIT | socket.MSG_NOSIGNAL)
 
 
+def _kill_job(child):
+    try:
+        os.killpg(child.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+
+
+def _run_command(gate, conn, account, command, value):
+    # All descendants stay in the lease service cgroup for systemd teardown.
+    reader, permit = os.pipe2(os.O_CLOEXEC)
+    try:
+        with os.fdopen(permit, 'wb', buffering=0) as release:
+            launcher = (sys.executable, '-I', '-S', '-c', _LAUNCH, str(reader), str(gate.deadline), *command)
+            child = gate.dispatch(lambda: subprocess.Popen(
+                launcher, executable='/proc/self/exe', pass_fds=(reader,), stdin=subprocess.PIPE,
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, bufsize=0, cwd='/',
+                user=account.pw_uid, group=account.pw_gid, extra_groups=(), start_new_session=True,
+                env={'PATH': '/usr/bin:/bin', 'HOME': account.pw_dir, 'LANG': 'C.UTF-8'}), _kill_job)
+            try:
+                os.close(reader)
+                reader = None
+                gate.write(release.fileno(), b'\x01')
+                with child.stdin as stream:
+                    fd = stream.fileno()
+                    os.set_blocking(fd, False)
+                    remaining = memoryview(value)
+                    while remaining:
+                        gate.checkpoint()
+                        disconnected, writable, _ = select.select((conn,), (fd,), (), 0.05)
+                        if disconnected:
+                            raise LeaseRefused()
+                        if not writable:
+                            continue
+                        try:
+                            remaining = remaining[gate.write(fd, remaining):]
+                        except BlockingIOError:
+                            continue
+                while True:
+                    gate.checkpoint()
+                    result = os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+                    if result is not None:
+                        return result.si_status if result.si_code == os.CLD_EXITED else 128 + result.si_status
+                    if select.select((conn,), (), (), 0.05)[0]:
+                        raise LeaseRefused()
+            finally:
+                try:
+                    gate.retire_child(child)
+                finally:
+                    child.stdin.close()
+                    child.wait()
+    finally:
+        if reader is not None:
+            os.close(reader)
+
+
 class Broker:
     """A one-shot lease, not a server; the controller owns sockets and teardown."""
 
     def __init__(self, provider, audit, served, *, activation_id, uid, vaults, default, deadline,
-                 clock=status.boottime_ns, inspector=None):
+                 account=None, session=None, clock=status.boottime_ns, inspector=None):
         if not ACTIVATION_ID.fullmatch(activation_id) or uid <= 0:
             raise LeaseRefused()
         self.deadline, self._clock = deadline, clock
         self._id, self._uid = activation_id, uid
+        self._account, self._approved_session = account, session
         self._vaults, self._default = vaults, default
         self._provider, self._audit, self._served = provider, audit, served
         self._inspector = inspector if inspector is not None else PeerInspector()
@@ -261,22 +344,17 @@ class Broker:
                     self._lock.wait(0.1)
             try:
                 conn.settimeout(2)
-                with ReadPeer(conn, self._uid, self._inspector) as peer:
+                with ReadPeer(conn, self._uid, self._inspector, session=self._approved_session) as peer:
                     gate = _Gate(self, peer)
                     packet = peer.receive()
                     gate.checkpoint()
                     try:
-                        op, item, args = _request(packet)
+                        args = _request(packet)
                     except (ValueError, RecursionError):
                         self._record(gate, "", "bad_request")
                         gate.send(conn, wire.ERROR_TAG, b"bad_request")
                         return
-                    if op == "note":
-                        self._record(gate, item, "noted")
-                        self._remember(gate, args)
-                        gate.send(conn, wire.NOTED)
-                    else:
-                        self._read(gate, conn, item, *args)
+                    self._read(gate, conn, *args)
             except (OSError, LeaseRefused):
                 pass
             finally:
@@ -303,8 +381,9 @@ class Broker:
         except Exception:
             self._audit_failed(gate)
 
-    def _read(self, gate, conn, item, reason, field, vault, key):
-        self._record(gate, item, "started")
+    def _read(self, gate, conn, item, reason, field, vault, command):
+        self._record(gate, "", "started")
+        audit_item = ""
         try:
             gate.checkpoint()
             name = self._default if vault is None else vault
@@ -313,23 +392,30 @@ class Broker:
             selected = self._session.resolve(gate, self._vaults[name], item)
             if not _text(selected.title):
                 raise ProviderFailure()
-            item = selected.title
+            audit_item = selected.title
             gate.checkpoint()
             value = self._session.read(gate, selected, field, reason)
             if not isinstance(value, bytes) or len(value) > wire.VALUE_LIMIT:
                 raise ProviderFailure()
             outcome = "value_ready" if value and value != b"\n" else "empty_value"
         except (OSError, LeaseRefused):
-            self._record(gate, item, "cancelled")
+            self._record(gate, audit_item, "cancelled")
             return
         except ProviderFailure as exc:
             outcome = exc.code if exc.code in _RESOLUTION_ERRORS else "provider_error"
         except CleanupFailure:
             self.off()
             raise LeaseRefused() from None
-        self._record(gate, item, outcome)
-        if outcome == "value_ready":
-            self._remember(gate, value)
-            gate.send(conn, wire.seal_value(key, value, self.deadline))
-        else:
+        self._record(gate, audit_item, outcome)
+        if outcome != "value_ready":
             gate.send(conn, wire.ERROR_TAG, outcome.encode("ascii"))
+            return
+        self._remember(gate, value)
+        try:
+            code = _run_command(gate, conn, self._account, command, value)
+        except OSError:
+            self._record(gate, audit_item, "exec_error")
+            gate.send(conn, wire.ERROR_TAG, b"exec_error")
+        else:
+            self._record(gate, audit_item, "executed")
+            gate.send(conn, wire.EXIT_TAG, bytes((code,)))

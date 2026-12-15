@@ -143,6 +143,18 @@ def parser() -> argparse.ArgumentParser:
     p = sas.add_parser("enroll")
     p.add_argument("--site", default=argparse.SUPPRESS, help="site.toml (same as on item17 sas)")
     p.add_argument("--re-enroll", action="store_true", help="replace the entire Sas enrollment")
+    p = sas.add_parser("recover", help="replace lost Sas devices using the recovery passphrase")
+    p.add_argument("--site", default=argparse.SUPPRESS, help="site.toml (same as on item17 sas)")
+    p = sas.add_parser("devices", parents=[common], help="list commissioned vault authenticators")
+    p = sas.add_parser("begin", parents=[common], help="request Sas On from this foreground terminal")
+    p.add_argument("credential_id")
+    vault = sub.add_parser("vault").add_subparsers(dest="vault_action", required=True)
+    p = vault.add_parser("get", parents=[common], help="run a command with one vault field on stdin")
+    p.add_argument("--reason", required=True)
+    p.add_argument("--field", default="password")
+    p.add_argument("--vault")
+    p.add_argument("item")
+    p.add_argument("--exec", dest="command", nargs=argparse.REMAINDER, required=True)
     return ap
 
 
@@ -243,9 +255,21 @@ def main(argv=None) -> int:
                   f"sudo tools/item17 install-core --site {a.path} --run (it installs the file as /etc/<prefix>/site.toml)")
             return 0
         s = _site(a)
-        if a.cmd == "sas" and a.sas_action == "enroll":
+        if a.cmd == "sas":
+            if a.sas_action in ("devices", "begin"):
+                import json
+                from adapt.approve_touch import Client
+                from common import paths
+                approval = Client(paths.APPROVE_SOCKET)
+                reply = (approval.call("sas/devices") if a.sas_action == "devices" else
+                         approval.call("sas/begin", credential_id=a.credential_id))
+                print(json.dumps(reply))
+                return 0 if reply.get("ok") is True else 1
             from sasmode import enroll
-            return enroll.run(a.re_enroll)
+            return enroll.run(True, recover=True) if a.sas_action == "recover" else enroll.run(a.re_enroll)
+        if a.cmd == "vault":
+            from sasmode import exec_client
+            return exec_client.run(a.reason, a.item, a.field, a.command, vault=a.vault)
         if a.cmd == "preflight":
             from cli import preflight
             res = preflight.checks(preflight.Host(root=a.root), s, a.agw_bin)

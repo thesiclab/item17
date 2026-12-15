@@ -33,12 +33,13 @@ def _systemctl(*args: str, timeout: int = 30) -> None:
     subprocess.run(["/usr/bin/systemctl", *args], check=True, timeout=timeout)
 
 
-def start(activation_id=None, envelope=None, factor=None, *, still_current=None) -> None:
+def start(activation_id=None, envelope=None, factor=None, *, session=None, still_current=None, commit_guard=None) -> None:
     _require_root()
     if config.site().v("sas", "vault_provider"):
         from sasmode.vault_lease import start_vault
 
-        start_vault(activation_id, envelope, factor, still_current=still_current)
+        start_vault(activation_id, envelope, factor, session=session, still_current=still_current,
+                    commit_guard=commit_guard)
         return
     try:
         _systemctl("start", paths.SAS_UNIT, paths.SAS_ELEVATE_UNIT)

@@ -304,7 +304,7 @@ def _stage(path, data):
         _private_write(path, data)
 
 
-def _publish(outputs, *, replace, test):
+def _publish(outputs, *, replace, test, expected_registry=None):
     with _publication_lock():
         seal = outputs[0][0]
         missing = [p for p in (seal.parent.parent, seal.parent) if not os.path.lexists(p)]
@@ -312,6 +312,8 @@ def _publish(outputs, *, replace, test):
             if folder not in missing:
                 os.close(root_directory(folder))
         old = [_private_read(p, isinstance(data, dict)) if os.path.lexists(p) else None for p, data in outputs]
+        if expected_registry is not None and old[-1] != expected_registry:
+            raise Refused("Enrollment changed during recovery; nothing was replaced.")
         if not replace and any(data is not None for data in old):
             raise Refused("Enrollment already exists; use --re-enroll to replace it.")
         undo = _make_undo(outputs, old, missing)
@@ -352,7 +354,22 @@ def _restore(path, new, previous):
     _sync_directory(path.parent)
 
 
-def commission(re_enroll, tty, ask, *, browser=None, web_uid=None):
+def _recover_credential(tty):
+    registry = ceremony.Registry()
+    with registry.locked():
+        snapshot = _private_read(Path(paths.SAS_DEVICES))
+        tpm = registry.tpm(recovery=True)
+        data = av.read_checked(str(Path(paths.SAS_ENVELOPES) / "recovery.bin"), 0, 66 * 1024, private=True)
+        envelope = Envelope.decode(data)
+        if (envelope.metadata.installation_id != paths.PREFIX or envelope.metadata.factor_id != "recovery"
+                or envelope.metadata.factor_type is not FactorType.PASSPHRASE):
+            raise Refused("Invalid Sas Mode recovery envelope.")
+        with read_secret(tty, "Existing recovery passphrase: ", MAX_PASSPHRASE_SIZE) as phrase:
+            return PassphraseFactor(bytes(phrase)).open(envelope, tpm), snapshot
+
+
+def commission(re_enroll, tty, ask, *, browser=None, web_uid=None, recover=False):
+    replace = re_enroll or recover
     provider = providers.configured()
     if provider is None:
         raise Refused("Set [sas] vault_provider before enrollment.")
@@ -362,7 +379,7 @@ def commission(re_enroll, tty, ask, *, browser=None, web_uid=None):
               site.v("approve", "window_s")).check()
     tpm = SystemdTPM.from_site()
     seal_path, envelope_dir, registry = map(Path, (paths.SAS_TPM_SHARE, paths.SAS_ENVELOPES, paths.SAS_DEVICES))
-    if not re_enroll and any(os.path.lexists(path) for path in (seal_path, envelope_dir, registry)):
+    if not replace and any(os.path.lexists(path) for path in (seal_path, envelope_dir, registry)):
         raise Refused("Enrollment already exists; use --re-enroll to replace it.")
     provider.check_executable()
     # systemd-creds may otherwise create a host-wide key while sealing, before
@@ -373,7 +390,9 @@ def commission(re_enroll, tty, ask, *, browser=None, web_uid=None):
     print("      Seal a fresh share using " + ("host+TPM (PCRs " + "+".join(map(str, tpm.pcrs)) + ")"
                                              if tpm.pcrs else "the host key only (no TPM binding)") + ".")
     print("      Save undo first; turn Sas Mode Off, publish the encrypted set, and run a local TEST.")
-    if re_enroll:
+    if recover:
+        print("      Open the previous recovery envelope without displaying the provider credential.")
+    if replace:
         print("      Replace the entire previous enrollment, including recovery.")
     if ask("Go ahead? [y/N] ").strip().lower() != "y":
         print("Stopped. Nothing was changed.")
@@ -383,13 +402,17 @@ def commission(re_enroll, tty, ask, *, browser=None, web_uid=None):
     allowed = ("desk", "web-touch-uv", "web-fingerprint-only") if browser is not None else ("desk",)
     generation = time.time_ns()
     entries, envelopes, factors = {}, {}, {}
-    with read_secret(tty, "Provider credential: ", 4094) as value:
-        if any(not 33 <= ch <= 126 for ch in value):
+    with ExitStack() as input_scope:
+        if recover:
+            credential, expected = _recover_credential(tty)
+        else:
+            credential = bytes(input_scope.enter_context(read_secret(tty, "Provider credential: ", 4094)))
+            expected = None
+        if any(not 33 <= ch <= 126 for ch in credential):
             raise Refused("Enter a single printable provider credential without spaces.")
-        credential = bytes(value)
         share, sealed = seal_new_tpm_share(tpm)
         pin = hashlib.sha256(sealed).hexdigest()
-        pinned = SystemdTPM.from_site(pin)
+        pinned = SystemdTPM.from_site(pin, enrolled_pcrs=tpm.pcrs)
         if not secrets.compare_digest(share, pinned.unseal_blob(sealed)):
             raise Refused("The sealed share did not round-trip.")
         while len(entries) < ceremony.MAX_DEVICES:
@@ -423,8 +446,8 @@ def commission(re_enroll, tty, ask, *, browser=None, web_uid=None):
             recovery = PassphraseFactor(passphrase)
             meta = Metadata(paths.PREFIX, generation, "recovery", FactorType.PASSPHRASE)
             envelopes["recovery.bin"] = recovery.seal(meta, credential, share).encode()
-            registry_data = canon.canonical(dict(v=1, rp_id=rp, tpm_sealed_sha256=pin,
-                                                 credentials=list(entries.values())))
+            registry_data = canon.canonical(dict(v=2, rp_id=rp, tpm_sealed_sha256=pin,
+                                                 tpm_pcrs=list(tpm.pcrs), credentials=list(entries.values())))
 
             enrolled_ids = {entry["id"] for entry in entries.values()}
 
@@ -450,14 +473,15 @@ def commission(re_enroll, tty, ask, *, browser=None, web_uid=None):
                 print("TEST passed: the saved seal and all envelopes open locally. No live vault read was made.")
 
             _publish(((seal_path, sealed), (envelope_dir, envelopes), (registry, registry_data)),
-                     replace=re_enroll, test=test)
+                     replace=replace, test=test, expected_registry=expected)
     print(f"Enrolled {len(entries)} device(s) and a recovery factor. Sas Mode is Off.")
 
 
-def run(re_enroll: bool) -> int:
+def run(re_enroll: bool, *, recover=False) -> int:
+    action = "recover" if recover else "enroll"
     try:
         if os.geteuid() != 0 or not sys.stdin.isatty() or not sys.stdout.isatty():
-            raise Refused("Run sudo item17 sas enroll from the operator's terminal.")
+            raise Refused(f"Run sudo item17 sas {action} from the operator's terminal.")
         previous_umask = os.umask(0o077)
         handlers = {}
         try:
@@ -465,16 +489,16 @@ def run(re_enroll: bool) -> int:
                 for sig in (signal.SIGHUP, signal.SIGTERM, signal.SIGQUIT):
                     handlers[sig] = signal.signal(sig, signal.default_int_handler)
                 lock_memory()
-                commission(re_enroll, tty, input)
+                commission(re_enroll, tty, input, recover=recover)
         finally:
             for sig, handler in handlers.items():
                 signal.signal(sig, handler)
             os.umask(previous_umask)
     except Refused as exc:
-        print(f"item17 sas enroll: {exc}", file=sys.stderr)
+        print(f"item17 sas {action}: {exc}", file=sys.stderr)
         return 1
     except (Exception, KeyboardInterrupt):
         # Device tools, subprocesses and crypto exceptions may carry input in their payloads.
-        print("item17 sas enroll: enrollment stopped; check the device, TPM and site settings.", file=sys.stderr)
+        print(f"item17 sas {action}: operation stopped; check the device, TPM and site settings.", file=sys.stderr)
         return 1
     return 0

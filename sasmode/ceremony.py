@@ -55,22 +55,33 @@ class Registry:
         finally:
             os.close(fd)
 
-    def _read(self) -> dict:
+    def _read(self, *, recovery=False) -> dict:
         raw = av.read_checked(self.path or paths.SAS_DEVICES, self.owner, av.APPROVERS_MAX, private=True)
         doc = canon.parse_canonical(raw)
-        if (not isinstance(doc, dict) or set(doc) != {"v", "rp_id", "credentials", "tpm_sealed_sha256"}
-                or type(doc["v"]) is not int or doc["v"] != 1 or not isinstance(doc["rp_id"], str)
-                or not isinstance(doc["credentials"], list) or not 1 <= len(doc["credentials"]) <= MAX_DEVICES
-                or not av._hex64(doc["tpm_sealed_sha256"])):
+        fields = {"v", "rp_id", "credentials", "tpm_sealed_sha256"}
+        if (not isinstance(doc, dict) or type(doc.get("v")) is not int
+                or not ((doc["v"] == 2 and set(doc) == fields | {"tpm_pcrs"}
+                         and isinstance(doc["tpm_pcrs"], list))
+                        or (recovery and doc["v"] == 1 and set(doc) == fields))
+                or not isinstance(doc["rp_id"], str) or not isinstance(doc["credentials"], list)
+                or not 1 <= len(doc["credentials"]) <= MAX_DEVICES or not av._hex64(doc["tpm_sealed_sha256"])):
             raise ValueError("invalid Sas Mode registry")
         return doc
 
-    def seal_pin(self) -> bytes:
-        return bytes.fromhex(self._read()["tpm_sealed_sha256"])
+    def tpm(self, *, recovery=False):
+        from sasmode.factors import SystemdTPM
+
+        doc = self._read(recovery=recovery)
+        if recovery:
+            # Terminal recovery uses the original pinned blob's TPM policy.
+            # It must publish a fresh seal under the current policy, never a live lease.
+            return SystemdTPM(tuple(doc.get("tpm_pcrs", ())), bytes.fromhex(doc["tpm_sealed_sha256"]))
+        return SystemdTPM.from_site(doc["tpm_sealed_sha256"], enrolled_pcrs=tuple(doc["tpm_pcrs"]))
 
     def choices(self, rp_id: str, origin: str, ordinary: dict, state: av.State) -> dict[str, Choice]:
         doc = self._read()
-        del doc["tpm_sealed_sha256"]
+        del doc["tpm_sealed_sha256"], doc["tpm_pcrs"]
+        doc["v"] = 1  # the ordinary approver loader consumes version 1
         policies = []
         for entry in doc["credentials"]:
             if not isinstance(entry, dict):
@@ -170,6 +181,7 @@ class Ticket:
     choice: Choice
     challenge: bytes
     deadline: int
+    session: tuple[str, int, int]
 
     @property
     def activation(self) -> str:
@@ -182,12 +194,12 @@ class Ceremony:
     def __init__(self, *, clock_ns=status.boottime_ns):
         self.clock = clock_ns
         self.pending = None
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()
         self.ticket = self.starting = None
         self.cancelled = False
         self.stopping = 0
 
-    def issue(self, record: dict, choice: Choice, envelope: Envelope) -> Ticket:
+    def issue(self, record: dict, choice: Choice, envelope: Envelope, session) -> Ticket:
         from sasmode.challenge import ChallengeError, PendingChallenge, TTL
 
         with self.lock:
@@ -196,7 +208,7 @@ class Ceremony:
             if self.pending is None:
                 self.pending = PendingChallenge(clock_ns=self.clock)
             challenge = av.challenge_of(record)
-            ticket = Ticket(record, choice, challenge, self.clock() + TTL * 10**9)
+            ticket = Ticket(record, choice, challenge, self.clock() + TTL * 10**9, session)
             try:
                 self.pending.issue(envelope, activation_id=ticket.activation, challenge=challenge)
             except ChallengeError:
@@ -250,6 +262,14 @@ class Ceremony:
     def current(self, ticket: Ticket) -> bool:
         with self.lock:
             return self.starting is ticket and not self.cancelled
+
+    @contextmanager
+    def committing(self, ticket):
+        """Cancellation and the broker's readiness commit are mutually exclusive."""
+        with self.lock:
+            if not self.current(ticket):
+                raise OSError("Sas Mode activation cancelled")
+            yield
 
     @contextmanager
     def stop(self):

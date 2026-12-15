@@ -1,4 +1,5 @@
 """Offline native profile checks; no host units, accounts, firewall, or public upstream."""
+import configparser
 from contextlib import contextmanager
 import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -76,6 +77,25 @@ class NativeTests(unittest.TestCase):
         self.assertIn('LoadCredential=desk_key:/etc/deskbox/approve/desk/key.pem', unit)
         self.assertNotIn('trailcam', rule + unit)
         self.assertIsNone(render.PLACEHOLDER_RE.search(rule + unit))
+
+    def test_installed_approval_services_keep_prf_memory_out_of_swap(self):
+        base = native.site_text(REPO, 'nobody').replace('trailcam', 'deskbox')
+        text = base + f'''
+[vault]
+vaults = {{ work = "op:abc123" }}
+[sas]
+vault_provider = "op"
+vaults = ["work"]
+provider_sha256 = "{'1' * 64}"
+'''
+        site = config.loads(text)
+        payload = native.build_install(site, REPO, 65534, b'test gateway payload', site_config=text).files
+        for name in ('approve', 'approve-touch'):
+            with self.subTest(unit=name):
+                ini = configparser.ConfigParser(interpolation=None)
+                ini.read_string(payload[f'/etc/systemd/system/deskbox-{name}.service'])
+                self.assertEqual(ini['Service'].get('MemorySwapMax'), '0')
+                self.assertEqual(ini['Service'].get('LimitCORE'), '0')
 
     def test_transaction_empty_uninstall_and_undo(self):
         with tempfile.TemporaryDirectory(dir=REPO) as scratch:

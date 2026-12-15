@@ -82,7 +82,7 @@ class SystemdTPMTests(unittest.TestCase):
             with self.subTest(pcrs=pcrs), config.using(site), patch("sasmode.factors.subprocess.run", side_effect=[
                 subprocess.CompletedProcess([], 0, blob), subprocess.CompletedProcess([], 0, T),
             ]) as run:
-                tpm = SystemdTPM.from_site(pin)
+                tpm = SystemdTPM.from_site(pin, enrolled_pcrs=(7, 11) if pcrs else ())
                 self.assertEqual(tpm.seal(T), blob)
                 with self.assertRaises(EnvelopeError):
                     tpm.unseal_blob(b"substituted ciphertext")

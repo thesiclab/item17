@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """The optional vault path of the public Sas lease unit."""
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager, nullcontext, suppress
 import os
 from pathlib import Path
 import pwd
@@ -14,28 +14,30 @@ import time
 
 from adapt import approve_operator_wire as wire
 from common import approve_canon as canon, config, paths
-from sasmode import events, runscope, service, status, sweep
+from sasmode import events, service, status, sweep
 from sasmode.audit import DurableAudit
 from sasmode.broker import ACTIVATION_ID, Broker
 from sasmode.ceremony import Registry
 from sasmode.envelope import MAX_ENVELOPE_SIZE, Envelope, SHARE_SIZE
-from sasmode.factors import SystemdTPM
 from sasmode.providers import configured
 from sasmode.served import Served
 
 _READY_SECONDS = 10
 _ACTIVATE_SECONDS = 210
-_CONTROL_LIMIT = (MAX_ENVELOPE_SIZE * 4 + 2) // 3 + 256
+_CONTROL_LIMIT = (MAX_ENVELOPE_SIZE * 4 + 2) // 3 + 1024
 _ACK = b"sas-ready-v1"
+_PREPARED = b"sas-prepared-v1"
+_COMMIT = b"sas-commit-v1"
 _QUEUED_READS = 8
 _COMMITTED = "active-lease"
 
 
-def start_vault(activation_id, envelope, factor, *, still_current):
+def start_vault(activation_id, envelope, factor, *, session, still_current, commit_guard):
     if (not isinstance(activation_id, str) or not ACTIVATION_ID.fullmatch(activation_id)
-            or not isinstance(envelope, Envelope) or type(factor) is not bytes or len(factor) != SHARE_SIZE):
-        raise ValueError("Sas Mode needs a verified activation")
-    packet = canon.canonical({"v": 1, "activation": activation_id,
+            or not isinstance(envelope, Envelope) or type(factor) is not bytes or len(factor) != SHARE_SIZE
+            or not session):
+        raise ValueError("Sas Mode needs a verified activation and operator session")
+    packet = canon.canonical({"v": 1, "activation": activation_id, "session": list(session),
                               "envelope": canon.b64u_encode(envelope.encode()), "factor": canon.b64u_encode(factor)})
 
     def check_current():
@@ -70,8 +72,13 @@ def start_vault(activation_id, envelope, factor, *, still_current):
                 time.sleep(0.025)
             del packet
             control.settimeout(_ACTIVATE_SECONDS)
-            if control.recv(len(_ACK) + 1) != _ACK:
-                raise OSError("Sas Mode activation not committed")
+            if control.recv(len(_PREPARED) + 1) != _PREPARED:
+                raise OSError("Sas Mode activation not prepared")
+            with service._START_LOCK, commit_guard() if commit_guard is not None else nullcontext():
+                check_current()
+                control.settimeout(2)
+                if control.send(_COMMIT) != len(_COMMIT) or control.recv(len(_ACK) + 1) != _ACK:
+                    raise OSError("Sas Mode activation not committed")
         with service._START_LOCK:
             check_current()
             service._systemctl("start", paths.SAS_ELEVATE_UNIT)
@@ -93,7 +100,7 @@ def _receive_activation(control):
     if flags & (socket.MSG_TRUNC | socket.MSG_CTRUNC):
         raise ValueError("truncated Sas Mode activation")
     msg = canon.parse_canonical(packet)
-    if (not isinstance(msg, dict) or msg.keys() != {"v", "activation", "envelope", "factor"}
+    if (not isinstance(msg, dict) or msg.keys() != {"v", "activation", "envelope", "factor", "session"}
             or type(msg["v"]) is not int or msg["v"] != 1
             or not isinstance(msg["activation"], str) or not ACTIVATION_ID.fullmatch(msg["activation"])
             or not isinstance(msg["factor"], str) or len(msg["factor"]) != 43):
@@ -101,7 +108,11 @@ def _receive_activation(control):
     envelope = Envelope.decode(canon.b64u_decode(msg["envelope"]))
     if envelope.metadata.installation_id != paths.PREFIX:
         raise ValueError("wrong Sas Mode installation")
-    return msg["activation"], envelope, canon.b64u_decode(msg["factor"])
+    session = msg["session"]
+    if (not isinstance(session, list) or len(session) != 3 or not isinstance(session[0], str)
+            or type(session[1]) is not int or session[1] <= 0 or type(session[2]) is not int or not session[2]):
+        raise ValueError("invalid Sas Mode operator session")
+    return msg["activation"], envelope, canon.b64u_decode(msg["factor"]), tuple(session)
 
 
 @contextmanager
@@ -146,17 +157,18 @@ def serve_vault():
     refs = site.v("vault", "vaults")
     vaults = {name: refs[name].split(":", 1)[1] for name in site.v("sas", "vaults")}
     default = site.v("vault", "default")
-    tpm = SystemdTPM.from_site(Registry().seal_pin())
+    tpm = Registry().tpm()
     status.publish(paths.SAS_BOOT_ID, (lease.boot_id + "\n").encode("ascii"))
     with _listener(paths.SAS_CONTROL_SOCKET) as activation:
         activation.settimeout(_READY_SECONDS)
         control, _ = activation.accept()
     with control:
-        activation_id, envelope, factor = _receive_activation(control)
+        activation_id, envelope, factor, session = _receive_activation(control)
         served = Served(paths.SAS_RUN_DIR)
         try:
             broker = Broker(configured(), DurableAudit(), served, activation_id=activation_id,
-                            uid=account.pw_uid, vaults=vaults, default=default, deadline=lease.deadline, clock=lease.clock)
+                            uid=account.pw_uid, vaults=vaults, default=default, deadline=lease.deadline,
+                            account=account, session=session, clock=lease.clock)
             try:
                 broker.activate(lambda: envelope.unwrap(tpm, factor))
                 del envelope, factor
@@ -179,6 +191,11 @@ def _serve_reads(broker, lease, reader, admin, control):
 
     if not broker.active():
         raise OSError("Sas Mode expired before readiness")
+    control.settimeout(2)
+    if control.send(_PREPARED) != len(_PREPARED) or control.recv(len(_COMMIT) + 1) != _COMMIT:
+        raise OSError("Sas Mode activation cancelled before readiness")
+    if not broker.active():
+        raise OSError("Sas Mode expired before commit")
     # Keep even an expired lease discoverable by ExecStopPost for sweeping.
     # Mark before publication, so a stop between publication and notification cannot lose cleanup.
     with open(Path(paths.SAS_RUN_DIR) / _COMMITTED, "xb"):
@@ -225,10 +242,6 @@ def teardown_vault():
     try:
         service._systemctl("--no-block", "stop", paths.SAS_ELEVATE_UNIT)
     except (OSError, subprocess.SubprocessError):
-        failed = True
-    try:
-        runscope.kill_run_scopes(pwd.getpwnam(config.site().operator).pw_uid)
-    except (KeyError, OSError):
         failed = True
     try:
         marker = Path(paths.SAS_RUN_DIR) / _COMMITTED

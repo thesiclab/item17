@@ -12,6 +12,7 @@ import selectors
 import shutil
 import signal
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -37,9 +38,7 @@ if os.read(0, 1) != b'\x01':
 null = os.open('/dev/null', os.O_RDONLY)
 os.dup2(null, 0)
 os.close(null)
-# A shebang interpreter must be able to open the sealed script by descriptor.
-# Native executables need no inherited descriptor.
-os.set_inheritable(image, os.pread(image, 2, 0) == b'#!')
+os.set_inheritable(image, False)
 if time.clock_gettime_ns(time.CLOCK_BOOTTIME) >= deadline:
     os._exit(1)
 os.execve(image, sys.argv[3:], os.environb)
@@ -93,6 +92,72 @@ def _verified_runtime(root):
         os.close(fd)
 
 
+def _trusted_loader(path):
+    # Check each directory before following links, not just the final realpath.
+    if not path.startswith('/') or path.startswith('//'):
+        raise OSError('invalid provider ELF interpreter')
+    resolved = Path('/')
+    parts = list(reversed(Path(path).parts[1:]))
+    links = 0
+    while parts:
+        name = parts.pop()
+        if name == '..':
+            resolved = resolved.parent
+            continue
+        directory = open_root_directory(resolved)
+        try:
+            info = os.stat(name, dir_fd=directory, follow_symlinks=False)
+            if stat.S_ISLNK(info.st_mode):
+                if info.st_uid or links == 40:
+                    raise OSError('provider ELF interpreter link is not trusted')
+                links += 1
+                target = Path(os.readlink(name, dir_fd=directory))
+                if target.is_absolute():
+                    resolved = Path('/')
+                parts.extend(reversed(target.parts[1:] if target.is_absolute() else target.parts))
+                continue
+        finally:
+            os.close(directory)
+        if not parts:
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid or info.st_mode & 0o6022
+                    or not info.st_mode & stat.S_IXUSR):
+                raise OSError('provider ELF interpreter is not root-controlled')
+            return
+        resolved /= name
+    raise OSError('invalid provider ELF interpreter')
+
+
+def _verify_elf(image):
+    header = os.pread(image, 64, 0)
+    if (len(header) < 52 or header[:4] != b'\x7fELF'
+            or header[4] not in (1, 2) or header[5] not in (1, 2)):
+        raise OSError('provider executable must be a native ELF image, not a script')
+    endian = '<' if header[5] == 1 else '>'
+    wide = header[4] == 2
+    offset_fmt, layout, count_offset = ('Q', 'IIQQQQQQ', 54) if wide else ('I', 'IIIIIIII', 42)
+    segment = struct.Struct(endian + layout)
+    try:
+        offset, = struct.unpack_from(endian + offset_fmt, header, 32 if wide else 28)
+        stride, count = struct.unpack_from(endian + 'HH', header, count_offset)
+        if stride != segment.size or not 0 < count <= 65536 // stride:
+            raise OSError('invalid provider ELF program headers')
+        headers = os.pread(image, stride * count, offset)
+        if len(headers) != stride * count:
+            raise OSError('incomplete provider ELF program headers')
+        interpreters = [row for row in segment.iter_unpack(headers) if row[0] == 3]  # PT_INTERP
+        if interpreters:
+            row, = interpreters
+            start, length = (row[2], row[5]) if wide else (row[1], row[4])
+            if not 2 <= length <= 4096:
+                raise OSError('invalid provider ELF interpreter length')
+            name = os.pread(image, length, start)
+            if len(name) != length or not name.endswith(b'\0') or b'\0' in name[:-1]:
+                raise OSError('invalid provider ELF interpreter name')
+            _trusted_loader(os.fsdecode(name[:-1]))
+    except (ValueError, OverflowError, struct.error):
+        raise OSError('invalid provider ELF image') from None
+
+
 def _pinned_executable(path, expected_sha256):
     parent, name = os.path.split(path)
     directory = open_root_directory(parent)
@@ -105,10 +170,6 @@ def _pinned_executable(path, expected_sha256):
         if (not stat.S_ISREG(meta.st_mode) or meta.st_uid != 0 or meta.st_mode & 0o6022
                 or not meta.st_mode & stat.S_IXUSR):
             raise OSError("provider executable is not root-controlled")
-        header = infile.peek(256)[:256]
-        if not (header.startswith(b"\x7fELF") or
-                (header.startswith(b"#!") and header[2:].lstrip(b" \t").startswith(b"/"))):
-            raise OSError("provider executable needs an ELF image or an absolute shebang")
         image = os.memfd_create("sas-provider", os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING | _MFD_EXEC)
         try:
             digest = hashlib.sha256()
@@ -118,6 +179,7 @@ def _pinned_executable(path, expected_sha256):
                     outfile.write(chunk)
             if digest.hexdigest() != expected_sha256:
                 raise OSError("provider executable does not match its SHA-256 pin")
+            _verify_elf(image)
             os.fchmod(image, 0o500)
             fcntl.fcntl(image, fcntl.F_ADD_SEALS, fcntl.F_SEAL_WRITE | fcntl.F_SEAL_GROW
                         | fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_SEAL)

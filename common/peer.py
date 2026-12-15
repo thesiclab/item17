@@ -118,6 +118,15 @@ class PeerInspector:
         with open(f"/proc/{pid}/cgroup") as f:
             return f.read()
 
+    def terminal(self, pid: int) -> tuple[int, int, int, int]:
+        """Return the session ID, controlling terminal, group and tty foreground group."""
+        with open(f"/proc/{pid}/stat", "rb") as stream:
+            fields = stream.read().rsplit(b")", 1)[-1].split()
+        try:
+            return int(fields[3]), int(fields[4]), int(fields[2]), int(fields[5])
+        except (ValueError, IndexError):
+            raise OSError("cannot read peer terminal identity") from None
+
     def exe(self, pid: int) -> str | None:
         try:
             return os.readlink(f"/proc/{pid}/exe")

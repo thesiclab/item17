@@ -126,6 +126,18 @@ class SasMode(Base):
     def start(self):
         self.published = {"on": True, "until": self.w.now + 3600}
 
+    def test_only_the_operator_can_queue_sas_on(self):
+        signer = 20004
+        self.g.signer_uids |= {signer}
+        with mock.patch.object(ag.sas_ceremony, "enabled", return_value=False):
+            for uid in (signer, 0):
+                with self.subTest(uid=uid):
+                    self.refused("not_eligible", self.op("sas/begin", uid=uid))
+            self.assertEqual(self.op("pending", uid=signer)["pending"], [])
+            rid = self.ok(self.op("sas/begin"))["request"]
+            self.assertEqual(self.op("pending", uid=signer)["pending"][0]["request"], rid)
+            self.assertIn("record_b64u", self.ok(self.op("begin", {"request": rid}, uid=signer)))
+
     def test_phone_approval_starts_sas_and_status_reports_the_lease(self):
         self.assertEqual(self.op("sas/status"), {"v": 1, "ok": True, "on": False, "until": None})
         begin = self.ok(self.op("sas/begin"))

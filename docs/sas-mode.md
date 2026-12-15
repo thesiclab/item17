@@ -37,8 +37,8 @@ made as root or recall processes deliberately started outside the runner's unit.
 The same one-hour lease can also let the interactive session read from a vault. Leave `[sas] vault_provider`
 empty to keep the laptop setup above. For a vault, set it to `pass` (Proton Pass) or `op` (1Password). Install the
 matching CLI, set its absolute path in `[vault]`, and put its reviewed SHA-256 in `[sas] provider_sha256`.
-The broker runs the pinned image, not a later replacement at that path. Pass proxy settings to the lease unit
-only if the provider needs them.
+Use a native executable, not a script or shim. The broker runs the pinned ELF image and requires any
+ELF interpreter to be root-controlled. Pass proxy settings to the lease unit only if the provider needs them.
 
 Map vault names to provider IDs in `[vault] vaults`. List the names the lease may read in `[sas] vaults`.
 Set `[vault] default` to an allowed name to omit the name in a read. For Proton Pass, take the share IDs from
@@ -57,51 +57,62 @@ From the operator's own terminal, run `sudo item17 sas enroll`. If `item17` is n
 use `sudo <FW_LIB>/tools/item17 sas enroll`, where `<FW_LIB>` is the installed framework directory.
 Do not use a terminal that records input. Read the plan and confirm it. Enter the provider credential,
 enroll a dedicated desk key with hmac-secret, and enter a recovery passphrase twice. The prompts hide the
-secrets. Keep the recovery passphrase offline;
-it does not turn Sas Mode on from an approval card. Use `--re-enroll` to replace the whole set. Keep the
-printed undo information until you have tested the keys with a restricted credential.
+secrets. Keep the recovery passphrase offline. If all devices are lost, run `sudo item17 sas recover` from
+the operator's terminal with the passphrase and intact sealed share. Recovery replaces the devices and
+recovery factor without printing the provider credential or turning Sas Mode on. Use `--re-enroll` instead
+if you have the provider credential. Keep the printed undo information until you have tested the new keys.
 
 The enrollment stores only an encrypted provider credential per key and an encrypted recovery envelope.
 The other share is sealed by systemd. `[sas] tpm_pcrs` selects the PCRs; an empty value uses the host key
-without a TPM. Changing the PCR policy, replacing the host or TPM, or changing `[sas] prf_input` can make
-existing envelopes unusable. Re-enroll with a known-good credential rather than bypass the factor check.
+without a TPM. The selected PCR policy must match enrollment before a live lease can unseal the share.
+If you change it, renew enrollment. Older enrollments without a recorded PCR policy can be migrated using
+terminal recovery, but cannot start a lease directly.
+Replacing the host or TPM, or changing `[sas] prf_input`, can also make existing envelopes unusable.
 
-Use the **Sas Mode On** card and select an enrolled key. The desk key needs a fresh touch. A WebAuthn client
+From the foreground operator terminal that will use the vault, run `item17 sas devices` and then
+`item17 sas begin CREDENTIAL_ID`. The desk key needs a fresh touch. A WebAuthn client
 must send a PRF result from the selected credential and require user verification. Use only a security key
 with verified touch and UV, or a platform authenticator verified to be fingerprint-only without a PIN or
 passcode fallback. WebAuthn does not prove which UV method it used. Browser enrollment is implemented
-as a protocol; it is not wired to a page. For a compatible approval client, `sas/devices` lists the enrolled
-devices and `sas/begin` takes the selected `credential_id`. Use its `challenge` and `prf_input` for the
-assertion, then send `request`, `assertion`, and the base64url PRF result (`results.first`) to `finish`.
+as a protocol; it is not wired to a page. A local client can submit `sas/begin` from that foreground
+session, but a separate signer can only relay proof. Use the returned `challenge` and `prf_input`
+for the assertion, then send `request`, `assertion`, and the base64url PRF result (`results.first`) to `finish`.
 The web client and TLS terminator must not log approval bodies: the PRF result is confidential.
 
 ### Read and turn off
 
-Use the vault client from the same supported interactive session. For example, pass the selected value to
-a foreground command with `item17 vault get --exec ...`. Prefer a non-secret canary and discard output for
-your first TEST. Do not print real values, put them on a command line, or send them to the conversation.
-Check that a read from outside the interactive session is refused. Turn Sas Mode Off between key tests.
+Run the vault client in the same terminal and session, in the foreground. For a non-secret canary:
+
+```sh
+item17 vault get --reason 'commissioning test' --field password 'Canary' --exec /bin/cat
+```
+
+The broker starts the command as the operator inside the lease service. The value goes only to its stdin;
+stdout and stderr are discarded, and the client receives only the command's exit status. Commands have a
+minimal environment, no supplementary groups, and start at `/` in the lease sandbox. They cannot access
+the operator's home from this sandbox. Use only commands you trust with the value, and do not put values
+on a command line or send them to the conversation. Check that a read outside the approved foreground
+session is refused. Turn Sas Mode Off between key tests.
 
 The credential and provider cache stay in the lease service's private runtime. The broker reads one field
-at a time and accepts only the configured vaults. It records the caller's scope, item and outcome in a
-root-private read audit. It does not log the returned value. An unsafe or full audit stops the broker.
+at a time and accepts only the configured vaults. The root-private read audit records the caller's scope,
+outcome and resolved item title when available, not the supplied selector, command, reason or value.
+An unsafe or full audit stops the broker.
 
-Off, expiry, Lock up, or service failure stops the provider and removes its runtime. Teardown stops the root
-runner and kills the operator's `<prefix>-sas-run-*.scope` processes without killing the session. A command
-admitted just before Off can run until systemd kills it. Off cannot recall a copied value or undo changes
-made as root. Root can start work outside the units and can change the audit. Command text is logged and
-may be visible in process arguments; stdin is not logged.
+Off, expiry, Lock up, or service failure stops the provider, vault commands and their descendants in the
+lease service, and the root runner, without killing the operator session. Off cannot recall a copied value
+or undo changes made as root. Root can start work outside the units and can change the audit.
 
 ### Sweep report and limits
 
 After the lease, the sweep looks for delivered values and lines that match the gate's secret patterns in
-recent operator-owned files. Read `/srv/pub/<prefix>-sas-sweep/report.json` as the operator. It reports paths
-and rule names, not file contents or values. The scan is bounded. It can miss short, encoded or concatenated
-values, files outside the scanned locations, and unscanned parts of large files. A clean report is not proof
-that a value was never copied. A failed or incomplete sweep is reported separately and does not delay Off.
+recent operator-owned files. The resulting `/srv/pub/<prefix>-sas-sweep/report.json` is readable by the
+operator, not other members of the operator's group. It reports device and inode numbers with rule names,
+never pathnames or file contents. The scan is bounded. It can miss short, encoded or concatenated values,
+files outside the scanned locations, and unscanned parts of large files. A clean report is not proof that a
+value was never copied. A failed or incomplete sweep does not delay Off.
 
-The session check trusts the operator's Unix identity and the exact scope, not the program that created it.
-A same-UID process with access to the user manager can create a matching scope. A background process in a
-permitted pane shares its scope. Do not run background work there during a lease. Session services that keep
-panes inside their own service cgroup do not qualify. Test the actual scope layout and suspend, expiry,
-and Lock up on the target before relying on vault access.
+The broker binds reads to the requesting foreground terminal's kernel session and exact scope at Sas On.
+A matching scope name elsewhere or a background job in the approved pane is not enough. This is not
+isolation from programs that already control the approved terminal or operator process. Test the actual
+scope layout, suspend, expiry and Lock up on the target before relying on vault access.

@@ -73,13 +73,16 @@ class SystemdTPM:
             require_bytes(self.sealed_sha256, 32, 32, "TPM seal pin")
 
     @classmethod
-    def from_site(cls, pin: bytes | str | None = None) -> SystemdTPM:
-        pcrs = config.site().v("sas", "tpm_pcrs")
+    def from_site(cls, pin: bytes | str | None = None, *, enrolled_pcrs=None) -> SystemdTPM:
+        policy = config.site().v("sas", "tpm_pcrs")
+        pcrs = tuple(int(pcr) for pcr in policy.split("+")) if policy else ()
         if isinstance(pin, str):
             if not re.fullmatch(r"[0-9a-f]{64}", pin):
                 raise EnvelopeError("invalid TPM seal pin")
             pin = bytes.fromhex(pin)
-        return cls(tuple(int(pcr) for pcr in pcrs.split("+")) if pcrs else (), pin)
+        if pin is not None and (enrolled_pcrs is None or cls(enrolled_pcrs).pcrs != pcrs):
+            raise EnvelopeError("TPM PCR policy differs from enrollment")
+        return cls(pcrs, pin)
 
     def seal(self, share: bytes) -> bytes:
         require_bytes(share, SHARE_SIZE, SHARE_SIZE, "TPM share")

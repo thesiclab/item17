@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import stat
 import sys
 import tempfile
@@ -117,6 +118,13 @@ class Providers(unittest.TestCase):
             "UNRELATED_PARENT_SETTING": "ignore", "HTTP_PROXY": "fixture-proxy", "http_proxy": "ignore",
             "PROTON_PASS_PERSONAL_ACCESS_TOKEN": "ignore", "OP_SERVICE_ACCOUNT_TOKEN": "ignore",
         }, clear=True))
+        self.scripts = {}
+        run = runtime._run
+
+        def with_fixture(gate, argv, *args, **kwargs):
+            return run(gate, (argv[0], '-I', '-S', '-c', self.scripts[argv[0]], *argv[1:]), *args, **kwargs)
+
+        self.enterContext(patch.object(runtime, '_run', side_effect=with_fixture))
 
     def _provider(self, name, *, rows=None, visible_vaults=("fixture-vault",), aliases=("alias",),
                   field_response=None):
@@ -126,8 +134,9 @@ class Providers(unittest.TestCase):
         if field_response is None:
             field_response = {"label": "secret label", "value": "fixture value"}
         exe = self.bin / name
-        exe.write_text(f"#!{sys.executable} -I\nprovider = {name!r}\nvisible_vaults = {visible_vaults!r}\n"
-                       f"rows = {rows!r}\nfield_response = {field_response!r}\n" + _FAKE)
+        self.scripts[str(exe)] = (f"provider = {name!r}\nvisible_vaults = {visible_vaults!r}\n"
+                                  f"rows = {rows!r}\nfield_response = {field_response!r}\n" + _FAKE)
+        shutil.copyfile(os.path.realpath(sys.executable), exe)
         exe.chmod(0o700)
         site = config.parse({"schema": 1, "site": {"name": "box"},
                              "vault": {"vaults": {"alias": f"{name}:fixture-vault", "hidden": f"{name}:hidden-vault"},

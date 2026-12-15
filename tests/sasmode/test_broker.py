@@ -2,9 +2,12 @@
 import os
 import socket
 import struct
+import subprocess
+import sys
 import threading
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 from common.peer import PeerIdentity
 from sasmode import read_wire, status
@@ -14,6 +17,10 @@ from sasmode.providers import Item, ProviderFailure
 _UID = 1234
 _SCOPE = "item17-operator-11111111-2222-3333-4444-555555555555.scope"
 _VALUE = b"vault-value-for-test"
+
+
+def _packet(item='demo', **kwargs):
+    return read_wire.encode_exec_request('purpose', item, 'field', ['/bin/true'], **kwargs)
 
 
 class Inspector:
@@ -33,6 +40,9 @@ class Inspector:
 
     def cgroup(self, pid):
         return self.group
+
+    def terminal(self, pid):
+        return 11, 19, 4, 4
 
     def close(self, fd):
         pass
@@ -77,7 +87,7 @@ class Provider:
 
     def resolve(self, gate, vault, item):
         self.lookups.append(vault)
-        return Item(vault, "internal-id", item)
+        return Item(vault, "internal-id", "Resolved title")
 
     def read(self, gate, item, field, reason):
         if self.fail:
@@ -103,15 +113,27 @@ class Provider:
 
 class BrokerTests(unittest.TestCase):
     def setUp(self):
-        self.time = 100 * status.NS
-        self.deadline = self.time + 12 * status.NS
         self.provider = Provider()
+        # The launcher also checks the real boot clock.
+        self.time = status.boottime_ns()
+        self.deadline = self.time + 12 * status.NS
         self.inspector = Inspector()
         self.audit = []
         self.served = []
+        account = SimpleNamespace(pw_uid=_UID if os.geteuid() == 0 else os.geteuid(),
+                                  pw_gid=_UID if os.geteuid() == 0 else os.getegid(), pw_dir='/')
+        if os.geteuid() != 0:
+            spawn = subprocess.Popen
+
+            def unprivileged(*args, user, group, extra_groups, **kwargs):
+                self.assertEqual((user, group, extra_groups), (os.getuid(), os.getgid(), ()))
+                return spawn(*args, **kwargs)
+
+            self.enterContext(patch('sasmode.broker.subprocess.Popen', side_effect=unprivileged))
         self.broker = Broker(self.provider, SimpleNamespace(record=self.audit.append),
                              SimpleNamespace(add=self.served.append), activation_id="activation-1", uid=_UID,
                              vaults={"work": "fixed-vault-id"}, default="work", deadline=self.deadline,
+                             account=account, session=(self.inspector.group.splitlines()[0][3:], 11, 19),
                              inspector=self.inspector, clock=lambda: self.time)
         self.addCleanup(self.broker.off)
         self.broker.activate(lambda: b"fixture credential")
@@ -127,32 +149,30 @@ class BrokerTests(unittest.TestCase):
         self.addCleanup(worker.join, 4)
         return client
 
-    def test_read_and_note_use_wire_and_audit_metadata(self):
-        packet, key = read_wire.encode_read_request("purpose", "demo item", "field")
+    def test_exec_delivers_value_only_to_command_stdin_and_audits_resolved_title(self):
+        cmd = [sys.executable, '-I', '-c',
+               f'import os,sys; sys.exit(42 if os.getuid() != 0 and sys.stdin.buffer.read() == {_VALUE!r} else 43)']
+        packet = read_wire.encode_exec_request('purpose', 'demo item', 'field', cmd)
         reply = self.request(packet).recv(read_wire.REPLY_LIMIT)
-        self.assertEqual(read_wire.open_value(reply, key, clock=lambda: self.time), _VALUE)
-        with self.assertRaises(ValueError):
-            read_wire.open_value(reply, bytes(32), clock=lambda: self.time)
-        self.assertEqual(self.provider.lookups, ["fixed-vault-id"])
+        self.assertEqual(reply, read_wire.EXIT_TAG + bytes((42,)))
+        self.assertEqual(self.provider.lookups, ['fixed-vault-id'])
         self.assertEqual([(e.unit, e.item, e.outcome) for e in self.audit],
-                         [(_SCOPE, "demo item", "started"), (_SCOPE, "demo item", "value_ready")])
-        note = b"a value from an ordinary door"
-        self.assertEqual(self.request(read_wire.encode_note_request("purpose", "demo item", note)).recv(20),
-                         read_wire.NOTED)
-        self.assertEqual(self.served, [_VALUE, note])
+                         [(_SCOPE, '', 'started'), (_SCOPE, 'Resolved title', 'value_ready'),
+                          (_SCOPE, 'Resolved title', 'executed')])
+        self.assertEqual(self.served, [_VALUE])
 
     def test_unknown_vault_provider_failure_and_bad_shape(self):
-        packet, _ = read_wire.encode_read_request("purpose", "demo", "field", vault="outside")
+        packet = _packet(vault='outside')
         self.assertEqual(self.request(packet).recv(64), read_wire.ERROR_TAG + b"unknown_vault")
         self.assertEqual(self.provider.lookups, [])
         self.provider.fail = True
-        packet, _ = read_wire.encode_read_request("purpose", "demo", "field")
+        packet = _packet()
         self.assertEqual(self.request(packet).recv(64), read_wire.ERROR_TAG + b"provider_error")
         self.assertEqual(self.request(b'{"v":2,"v":2}').recv(64), read_wire.ERROR_TAG + b"bad_request")
         self.assertEqual(self.served, [])
 
     def test_foreign_scope_and_packet_sender_are_never_audited_or_served(self):
-        packet, _ = read_wire.encode_read_request("purpose", "demo", "field")
+        packet = _packet()
         self.assertEqual(self.request(packet, sender=os.getpid() + 1).recv(64), b"")
         self.inspector.group = "0::/outside.scope\n"
         client = self.request(packet)
@@ -179,7 +199,7 @@ class BrokerTests(unittest.TestCase):
     def _interrupted_read(self, stop):
         self.provider.pause = True
         self.addCleanup(self.provider.released.set)
-        packet, _ = read_wire.encode_read_request("purpose", "demo", "field")
+        packet = _packet()
         client = self.request(packet)
         self.assertTrue(self.provider.started.wait(3))
         stop()

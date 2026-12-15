@@ -15,8 +15,9 @@ kernel names the caller (SO_PEERCRED); its user decides what it may ask:
       cancel  {"request"} -> {"ok":true} before the grant is spent, only for the door that parked it
   the operator ([operator] user) and root: {"v":1,"op":...,"body":{...}} with op
       reviews, pending, state, status, approvers, tiers, window/begin, tier/begin, lock_up, cancel, cancel/all,
-      sas/devices, sas/begin, sas/off, sas/status. Only the operator can also use the door's park shape, and only
-      for an ordinary Touch call that can run without a grant during Sas Mode in their verified session scope.
+      sas/devices, sas/off, sas/status. These ops are also available to signers for the approval protocol.
+  only the configured operator UID: sas/begin, and the door's park shape for an ordinary Touch call that can run
+      without a grant during Sas Mode in their verified session scope. Root is not an alternate Sas initiator.
   root and the signer users ([approve] signer_users, a touch service): also begin, finish, finish_batch (a key's
       proof; never the recovery phrase). Vault Sas On adds an in-memory PRF result to its one-request finish.
 A peer with no role is closed at accept; at most WORKERS_MAX connections are served at once.
@@ -395,13 +396,13 @@ class Gate:
             raise Bad("not_eligible", "Sas Mode enrollment unavailable") from None
         return {"v": 1, "ok": True, "devices": devices}
 
-    def _sas_issue(self, rid: str, request: dict, now: int, choice: sas_ceremony.Choice) -> None:
+    def _sas_issue(self, rid: str, request: dict, now: int, choice: sas_ceremony.Choice, session) -> None:
         from sasmode.challenge import TTL
 
         record = self.make_record(rid, request, now)
         record["not_after"] = min(now + TTL, request["not_after"])
         envelope = self.ex.sas_registry.envelope(choice)
-        self.ex.sas_ceremony.issue(record, choice, envelope)
+        self.ex.sas_ceremony.issue(record, choice, envelope, session)
         request.update(record=record, state="begun", not_after=record["not_after"])
 
     def _expire_sas(self) -> bool:
@@ -419,7 +420,7 @@ class Gate:
                 "activation": ticket.activation, "challenge": canon.b64u_encode(ticket.challenge),
                 "device": self._sas_device(ticket.choice), "prf_input": canon.b64u_encode(prf_input())}
 
-    def op_sas_begin(self, body: dict) -> dict:
+    def op_sas_begin(self, body: dict, *, conn=None) -> dict:
         vault = sas_ceremony.enabled()
         self._keys(body, {"credential_id"} if vault else set())
         with self.lock:
@@ -440,6 +441,12 @@ class Gate:
             cid = body["credential_id"]
             if not isinstance(cid, str):
                 raise Bad("bad_shape", "Sas Mode credential ID")
+            from sasmode.broker import LeaseRefused, capture_session
+
+            try:
+                session = capture_session(conn, self.operator_uid)
+            except (LeaseRefused, OSError):
+                raise Bad("not_eligible", "request Sas On from the foreground operator session") from None
             if self._expire_sas():
                 self.save()
             try:
@@ -449,7 +456,7 @@ class Gate:
                         raise Bad("unknown_credential", "device not commissioned for Sas Mode")
                     subject.update(activation=secrets.token_hex(16), credential_id=cid)
                     rid, _r = self._new("sas-on", subject, text, sas_cards=cards, tier="touch",
-                                       sas_issue=lambda rid, r, now: self._sas_issue(rid, r, now, choice))
+                                       sas_issue=lambda rid, r, now: self._sas_issue(rid, r, now, choice, session))
             except BlockingIOError:
                 raise Bad("busy", "Sas Mode enrollment is being installed") from None
             except (OSError, ValueError, av.FileCheck):
@@ -995,8 +1002,12 @@ class Gate:
             if set(msg) != {"v", "op", "body"} or not isinstance(msg["body"], dict):
                 raise Bad("bad_shape", "line keys")
             op = msg["op"]
+            if op == "sas/begin" and uid != self.operator_uid:
+                raise Bad("not_eligible", "Sas On must be requested by the operator")
             if op not in OPERATOR_OPS + (SIGNER_OPS if role == "signer" else ()):
                 raise Bad("not_eligible", "op")
+            if op == "sas/begin":
+                return self.op_sas_begin(msg["body"], conn=conn)
             return getattr(self, "op_" + op.replace("/", "_"))(msg["body"])
         except Bad as e:
             return {"v": 1, "ok": False, "reason": e.reason, "text": printable(e.text, 200)}

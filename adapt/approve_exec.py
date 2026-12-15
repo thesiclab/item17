@@ -197,7 +197,8 @@ class Executor(GateExec):
                     return False  # an unreadable revocation state cannot authorize activation
 
             try:
-                sas_service.start(ticket.activation, envelope, factor, still_current=still_current)
+                sas_service.start(ticket.activation, envelope, factor, session=ticket.session,
+                                  still_current=still_current, commit_guard=lambda: ceremony.committing(ticket))
                 if not still_current():
                     sas_service.stop()
                     raise Refuse("expired", "Sas Mode activation no longer current")

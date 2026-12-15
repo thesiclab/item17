@@ -37,6 +37,8 @@ MemoryDenyWriteExecute=yes
 RemoveIPC=yes
 UMask=0077
 LimitCORE=0
+# Keep the Sas On PRF result out of swap, including in the FIDO helper.
+MemorySwapMax=0
 SystemCallFilter=@system-service
 SystemCallArchitectures=native
 

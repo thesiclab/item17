@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Scan recently changed operator files after Sas Mode. Report paths and rules, never contents."""
+"""Scan recently changed operator files after Sas Mode without reporting filenames or contents."""
 from __future__ import annotations
 
 import json
@@ -78,13 +78,12 @@ def _same_file(before, after):
 
 
 class _Scanner:
-    def __init__(self, matchers, uid, since, deadline, budget, home):
+    def __init__(self, matchers, uid, since, deadline, budget):
         self.matchers = matchers
         self.uid = uid
         self.since = since - _SLACK_NS
         self.deadline = deadline
         self.budget = budget
-        self.home = home
 
     def _reserve(self, size):
         with self.budget.get_lock():
@@ -127,18 +126,6 @@ class _Scanner:
         if shape:
             rules.append(shape)
         return len(data), tail, rules
-
-    def _display(self, path):
-        # Do not echo credentials accidentally pasted into path components either.
-        if self.home != "/" and path.startswith(self.home + "/"):
-            path = "~" + path[len(self.home):]
-        return "/".join(self._display_part(part) for part in path.split("/"))[:240]
-
-    def _display_part(self, part):
-        encoded = os.fsencode(part)
-        if _shape_rule(encoded) or any(matcher.found(encoded) for matcher in self.matchers):
-            return "[redacted]"
-        return "".join(char if char.isascii() and char.isprintable() else "?" for char in part)
 
     def scan(self, place):
         path, recursive, respect_tag = place
@@ -187,10 +174,8 @@ class _Scanner:
                         checked, tail, rules = self._file(directory, name, info)
                         result.files += checked > 0
                         result.tail_only += tail
-                        if rules:
-                            display = self._display(os.path.join(path, name))
-                            for rule in rules:
-                                result.hit(display, rule)
+                        for rule in rules:
+                            result.hit(info, rule)
                 except OSError:
                     # The operator may remove or replace a file during the walk.
                     continue
@@ -208,9 +193,10 @@ class _ScanResult:
         self.count = 0
         self.hits = []
 
-    def hit(self, path, rule):
+    def hit(self, info, rule):
         self.count += 1
-        entry = (rule != SERVED_RULE, path, rule)
+        # Paths are untrusted data, including when the served matcher has no anchor.
+        entry = (rule != SERVED_RULE, info.st_dev, info.st_ino, rule)
         if len(self.hits) < MAX_HITS or entry < self.hits[-1]:
             self.hits.append(entry)
             self.hits.sort()
@@ -281,7 +267,7 @@ def sweep(matchers, since_ns, account, *, home=None, workers=WORKERS, seconds=SC
     budget = ctx.Value("q", total_cap)
     result = _ScanResult()
     if work:
-        args = (matchers, account.pw_uid, since_ns, deadline, budget, home)
+        args = (matchers, account.pw_uid, since_ns, deadline, budget)
         with ctx.Pool(min(workers, len(work)), initializer=_init_worker, initargs=args) as pool:
             results = pool.imap_unordered(_scan_place, work)
             for _ in work:
@@ -294,7 +280,7 @@ def sweep(matchers, since_ns, account, *, home=None, workers=WORKERS, seconds=SC
             "files": result.files, "tail_only": result.tail_only, "complete": result.complete,
             "seconds": round(time.monotonic() - start), "values": sum(m.values for m in matchers),
             "unchecked_values": sum(m.unchecked for m in matchers),
-            "hits": [{"path": path, "rule": rule} for _, path, rule in result.hits],
+            "hits": [{"device": dev, "inode": ino, "rule": rule} for _, dev, ino, rule in result.hits],
             "more": result.count - len(result.hits)}
 
 
@@ -394,10 +380,12 @@ def write_report(report, *, account=None):
         fd = os.open(staging, _CREATE, 0o600, dir_fd=directory)
         try:
             try:
-                os.fchown(fd, -1, account.pw_gid)
-                os.fchmod(fd, 0o640)
                 if os.write(fd, data) != len(data):
                     raise OSError("incomplete Sas sweep report")
+                # Do not grant write access to the report directory or expose the
+                # staging file to the operator before its contents are complete.
+                os.fchmod(fd, 0o600)
+                os.fchown(fd, account.pw_uid, -1)
                 os.fsync(fd)
             finally:
                 os.close(fd)

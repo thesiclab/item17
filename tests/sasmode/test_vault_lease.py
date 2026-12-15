@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import patch
 
 from common import config, paths
-from sasmode import events, runscope, service, status, vault_lease
+from sasmode import events, service, status, vault_lease
 from sasmode.envelope import Envelope, FactorType, Metadata
 
 
@@ -30,17 +30,25 @@ provider_sha256 = "''' + "a" * 64 + '"')
         self.enterContext(patch.object(paths, "SAS_RUN_DIR", str(self.dir)))
         self.enterContext(patch.object(status, "boot_id", return_value="11111111-2222-3333-4444-555555555555"))
 
-    def test_control_activation_sends_the_envelope_and_waits_for_commit(self):
+    def test_control_activation_checks_cancellation_at_commit(self):
+        for cancel in (False, True):
+            with self.subTest(cancel=cancel):
+                self._activation(cancel)
+
+    def _activation(self, cancel):
         share, factor = b"t" * 32, b"f" * 32
         envelope = Envelope.seal(Metadata(paths.PREFIX, 5, "device-1", FactorType.PRF), b"test-credential", share, factor)
-        control_path = str(self.dir / "control.sock")
+        control_path = str(self.dir / f"control-{int(cancel)}.sock")
         commands = []
         result = []
         received = []
+        session = ('/fixture.scope', 11, 19)
+        current = threading.Event()
+        current.set()
 
         def activate():
             try:
-                service.start("activation-1", envelope, factor)
+                service.start("activation-1", envelope, factor, session=session, still_current=current.is_set)
             except Exception as exc:
                 result.append(exc)
 
@@ -58,45 +66,46 @@ provider_sha256 = "''' + "a" * 64 + '"')
             worker.start()
             connection, _ = listener.accept()
             with connection:
-                self.assertEqual(vault_lease._receive_activation(connection), ("activation-1", envelope, factor))
+                connection.settimeout(3)
+                self.assertEqual(vault_lease._receive_activation(connection), ("activation-1", envelope, factor, session))
                 self.assertEqual(commands, [("start", "--no-block", paths.SAS_UNIT)])
-                received.append(True)
-                connection.send(vault_lease._ACK)
+                if cancel:
+                    current.clear()
+                connection.send(vault_lease._PREPARED)
+                if cancel:
+                    self.assertEqual(connection.recv(64), b'')
+                else:
+                    self.assertEqual(connection.recv(64), vault_lease._COMMIT)
+                    received.append(True)
+                    connection.send(vault_lease._ACK)
             worker.join(3)
             self.assertFalse(worker.is_alive())
-        self.assertEqual(result, [])
-        self.assertEqual(commands[-1], ("start", paths.SAS_ELEVATE_UNIT))
+        if cancel:
+            self.assertEqual(len(result), 1)
+            self.assertIsInstance(result[0], OSError)
+            self.assertEqual(commands[-1], ('stop', paths.SAS_UNIT))
+        else:
+            self.assertEqual(result, [])
+            self.assertEqual(commands[-1], ('start', paths.SAS_ELEVATE_UNIT))
 
-    def test_teardown_kills_only_run_scopes_and_hands_off_once(self):
-        uid = 1500
-        cgroot = self.dir / "cgroup"
-        manager = Path(runscope.user_manager(uid, root=cgroot))
-        run_scope = manager / "app.slice" / (
-            runscope.scope_prefix() + "11111111-2222-3333-4444-555555555555.scope")
-        unrelated = manager / "normal.scope"
-        for scope in (run_scope, unrelated):
-            scope.mkdir(parents=True)
-            (scope / "cgroup.kill").touch()
+    def test_teardown_stops_root_runner_and_hands_off_once(self):
         (self.dir / vault_lease._COMMITTED).touch()
         seen = []
-        kill = runscope.kill_run_scopes
+        # The service cgroup, including vault commands, has already stopped.
 
         def handoff(directory):
-            self.assertEqual((run_scope / "cgroup.kill").read_bytes(), b"1")
-            self.assertEqual((unrelated / "cgroup.kill").read_bytes(), b"")
             seen.append(("sweep", directory))
             return True
 
-        with (patch.object(vault_lease.pwd, "getpwnam", return_value=SimpleNamespace(pw_uid=uid)),
-              patch.object(service, "_clear", side_effect=lambda *_: seen.append("clear")),
+        with (patch.object(service, "_clear", side_effect=lambda *_: seen.append("clear")),
               patch.object(service, "_require_root"),
-              patch.object(service, "_systemctl"),
-              patch.object(runscope, "kill_run_scopes", side_effect=lambda u: kill(u, root=cgroot)),
+              patch.object(service, "_systemctl", side_effect=lambda *cmd: seen.append(cmd)),
               patch.object(vault_lease.sweep, "handoff", side_effect=handoff),
               patch.object(events, "publish", side_effect=seen.append)):
             service.teardown()
             service.teardown()
-        self.assertEqual(seen, ["clear", ("sweep", str(self.dir)), events.OFF, "clear"])
+        stop = ("--no-block", "stop", paths.SAS_ELEVATE_UNIT)
+        self.assertEqual(seen, ["clear", stop, ("sweep", str(self.dir)), events.OFF, "clear", stop])
 
     def test_readiness_requires_live_provider_and_lease(self):
         ready, read, admin = threading.Event(), socket.socket(), socket.socket()
@@ -122,6 +131,7 @@ provider_sha256 = "''' + "a" * 64 + '"')
             self.assertFalse(ready.is_set())
             self.assertFalse(renewed)
             live = True
+            cli.send(vault_lease._COMMIT)
             # Commit and stop after one loop, modeling systemd expiry after readiness.
             def stop_after_select(*_):
                 nonlocal live
@@ -131,5 +141,6 @@ provider_sha256 = "''' + "a" * 64 + '"')
             with patch.object(vault_lease.select, "select", side_effect=stop_after_select):
                 vault_lease._serve_reads(broker, lease, read, admin, srv)
             self.assertTrue(ready.is_set())
+            self.assertEqual(cli.recv(64), vault_lease._PREPARED)
             self.assertEqual(cli.recv(64), vault_lease._ACK)
             self.assertEqual(renewed, [True])
