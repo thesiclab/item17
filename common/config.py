@@ -227,6 +227,8 @@ SCHEMA: dict[str, dict[str, tuple[str, Any]]] = {
         # "" = Sas Mode is root only (no vault). "pass" or "op": Sas On also unseals that provider's credential
         # (TPM share + the operator's key) and a root broker serves reads of `vaults` during the lease.
         "vault_provider": ("str", ""),
+        "default_minutes": ("int", 60),
+        "max_minutes": ("int", 240),
         "vaults": ("wordlist", []),             # names from [vault] vaults that the broker reads
         "provider_sha256": ("str", ""),         # the provider executable's pinned SHA-256 (required with a provider)
         "tpm_pcrs": ("str", "7"),               # PCRs the TPM share is sealed to ("" = host key only, no TPM)
@@ -527,6 +529,12 @@ VAULT_REF_RE = re.compile(r"^(pass|op):([A-Za-z0-9_+=.-]{1,256})$")
 
 
 def _vault_and_sas(vault: dict, sas: dict, source: str) -> None:
+    from sasmode.lease import Policy
+
+    try:
+        Policy(sas["default_minutes"], sas["max_minutes"])
+    except ValueError as e:
+        raise SiteError(f"{source}: sas duration: {e}") from None
     for name, ref in vault["vaults"].items():
         if not WORD_RE.fullmatch(name) or not isinstance(ref, str) or not VAULT_REF_RE.fullmatch(ref):
             raise SiteError(f'{source}: vault.vaults.{name}: a short lower-case name = "pass:<id>" or "op:<id>"')

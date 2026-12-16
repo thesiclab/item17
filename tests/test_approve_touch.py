@@ -151,9 +151,9 @@ class DeskTouch(DeskBase):
 
         with mock.patch("sasmode.status.operator_status", return_value={"on": False, "until": None}), \
                 mock.patch("sasmode.service.start") as start:
-            rid = self.op("sas/begin")["request"]
+            rid = self.op("sas/begin", {"minutes": 35})["request"]
             self.step(asking)
-            start.assert_called_once_with()
+            start.assert_called_once_with(minutes=35)
         self.assertEqual(self.status(rid)["state"], "ok")
 
     def test_empty_queue_never_arms_the_key(self):

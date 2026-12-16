@@ -87,7 +87,6 @@ def table(s: "config.Site | None" = None) -> dict:
         "SAS_DEVICES": f"{s.etc}/approve/sas-devices.json",
         "SAS_TPM_SHARE": f"/etc/credstore.encrypted/{p}-sas/{p}-sas-tpm-share",
         "SAS_EVENTS": f"/srv/pub/{p}-mode/events",
-        "SAS_STOP_TIMER": f"{p}-sas-stop.timer",
         "UPGRADE_CONFIG": f"{s.etc}/upgrade/config.json",
         "UPGRADE_STATE": f"/var/lib/{p}-upgrade",
         "REMOTE_CONFIG": f"{s.etc}/remote/config.json",

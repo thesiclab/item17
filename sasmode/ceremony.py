@@ -100,10 +100,14 @@ class Registry:
                 if cid not in revoked and cred.alg in av.ALGS}
 
     def envelope(self, choice: Choice) -> Envelope:
+        cid = canon.b64u_decode(choice.credential.id)
+        return self.device_envelope(hashlib.sha256(cid).hexdigest())
+
+    def device_envelope(self, factor_id: str) -> Envelope:
         from sasmode.envelope import Envelope, FactorType
 
-        cid = canon.b64u_decode(choice.credential.id)
-        factor_id = hashlib.sha256(cid).hexdigest()
+        if not av._hex64(factor_id):
+            raise ValueError("invalid Sas Mode factor ID")
         target = os.path.join(self.envelopes or paths.SAS_ENVELOPES, factor_id + ".bin")
         envelope = Envelope.decode(av.read_checked(target, self.owner, 66 * 1024, private=True))
         meta = envelope.metadata
