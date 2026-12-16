@@ -4,10 +4,6 @@ schema = 1
 name = "host1"
 
 [tiers.answers]
-fixed = ["github-pr-merge"]
 add = [
-  { id = "github-read", area = "github", action = "Read through the example door", what = "Reads project metadata.", tier = "free" },
-  { id = "github-issue", area = "github", action = "Open an issue", what = "Creates an issue in example/repo.", tier = "touch" },
-  { id = "github-push", area = "github", action = "Push commits", what = "Updates the branch in example/repo.", tier = "touch" },
-  { id = "github-pr-merge", area = "github", action = "Merge a pull request", what = "Changes the base branch in example/repo.", tier = "touch" },
+  { id = "example-publish", area = "example", action = "Publish a report", what = "Replaces the public report.", tier = "touch" },
 ]
