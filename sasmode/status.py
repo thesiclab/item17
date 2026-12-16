@@ -12,8 +12,9 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from common import paths
+from sasmode.lease import MAX_MINUTES
 
-MAX_LEASE_SECONDS = 60 * 60
+MAX_LEASE_SECONDS = MAX_MINUTES * 60
 NS = 10**9
 _BOOT = Path("/proc/sys/kernel/random/boot_id")
 _UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")

@@ -65,7 +65,7 @@ class SasCeremony(gate_tests.Base):
         target.write_bytes(Envelope.seal(meta, CREDENTIAL, TPM_SHARE, factor).encode())
         target.chmod(0o600)
 
-    def open_vault(self, activation, envelope, factor, *, session, still_current, commit_guard):
+    def open_vault(self, activation, envelope, factor, *, session, still_current, commit_guard, minutes):
         self.assertEqual(session, self.session)
         self.assertTrue(still_current())
         try:
@@ -112,6 +112,35 @@ class SasCeremony(gate_tests.Base):
         self.assertEqual(self.result(wrong_factor), "busy")
         self.start.assert_called_once()
 
+    def test_vault_renew_requires_the_authenticated_factor_and_never_reopens_provider(self):
+        lease = service.Lease(clock=lambda: self.now_ns)
+        registry = self.w.ex.sas_registry
+        broker = mock.Mock()
+        broker.renew_deadline.side_effect = lambda session, deadline, arm: arm()
+        with mock.patch.object(ceremony.status, "read_status", return_value=mock.Mock(
+                mode="sas", generation=lease.generation)), mock.patch.object(service, "_require_root"), \
+                mock.patch.object(service.wire, "exchange", side_effect=lambda path, req, **kw:
+                                  service._renew(req, lease, broker)), \
+                mock.patch.object(ceremony, "Registry", return_value=registry), \
+                mock.patch.object(registry, "tpm", return_value=TPM()), \
+                mock.patch.object(lease, "arm") as arm, \
+                mock.patch.object(lease, "refresh", return_value=True):
+            def request():
+                return self.ok(self.op("sas/renew", {"credential_id": self.web.id, "minutes": 20}))
+
+            bad = request()
+            self.ok(self.finish(bad, factor=DESK_FACTOR))
+            self.assertEqual(self.result(bad), "not_eligible")
+            arm.assert_not_called()
+            good = request()
+            self.ok(self.finish(good))
+            self.assertEqual(self.result(good), "SAS renewed")
+            broker.renew_deadline.assert_called_once()
+            self.assertEqual(broker.renew_deadline.call_args.args[:2], (self.session, 20 * 60 * 10**9))
+            arm.assert_called_once_with(20 * 60 * 10**9)
+            self.refused("not_eligible", self.finish(good))
+        self.start.assert_not_called()
+
     def test_boottime_expiry_and_replacement_reject_old_proofs(self):
         card = self.begin()
         self.now_ns += TTL * 10**9
@@ -140,7 +169,7 @@ class SasCeremony(gate_tests.Base):
             self.refused("expired", self.finish(pending))
             inflight = self.begin()
 
-            def start(_activation, _envelope, _factor, *, session, still_current, commit_guard):
+            def start(_activation, _envelope, _factor, *, session, still_current, commit_guard, minutes):
                 self.assertTrue(still_current())
                 self.now_ns += TTL * 10**9
                 self.assertTrue(still_current())  # the proof was fresh when consumed

@@ -310,6 +310,21 @@ class Broker:
                 return False
             return self._session is not None
 
+    def renew_deadline(self, session, deadline, prepare):
+        with self._lock:
+            self._check()
+            if session != self._approved_session or self._session is None:
+                raise LeaseRefused()
+            try:
+                self._audit.record(AuditEvent(time.time_ns(), self._id, self._uid, session[0], "", "renew_authorized"))
+            except OSError:
+                # Renewal does not tear down the current lease on audit contention.
+                raise LeaseRefused() from None
+            self._check()
+            prepare()
+            self._check()
+            self.deadline = deadline
+
     def _finish(self):
         self._busy = False
         if self._revoked and self._session is not None:

@@ -25,6 +25,7 @@ from common import config, paths
 from common import tiers as tiersmod
 from common.log import Log
 from sasmode import ceremony as sas_ceremony, service as sas_service, status as sas_status
+from sasmode.lease import DEFAULT_MINUTES, DurationError, Terms
 
 GRANT_LIFE_RANGE = (300, 7200)     # tiers_decide.grant_matches refuses a grant that lives longer
 OPTIONAL_HEADERS = {"tier_tighten": {"from"}}   # the tier the operator saw; a row that moved since is refused
@@ -166,6 +167,26 @@ class Executor(GateExec):
         except (OSError, ValueError, av.FileCheck):
             raise Refuse("not_eligible", "Sas Mode enrollment unavailable") from None
 
+    @staticmethod
+    def _sas_terms(record):
+        fields = record["subject"].get("terms")
+        settings = sas_service.policy()
+        terms = Terms.parse(fields) if fields is not None else Terms("on", DEFAULT_MINUTES)
+        try:
+            settings.check(terms.minutes)
+        except DurationError as e:
+            raise Refuse(e.reason, str(e)) from None
+        return terms
+
+    @staticmethod
+    def _renew_sas(terms, **factor_context):
+        try:
+            reply = sas_service.renew(terms, **factor_context)
+        except (FileNotFoundError, ConnectionRefusedError):
+            raise Refuse("sas_off", "Sas Mode is off; use /sas on") from None
+        if reply != {"v": 1, "ok": True}:
+            raise Refuse(reply.get("reason", "busy"), "Sas Mode renewal refused")
+
     def _start_sas_vault(self, payload: bytes) -> list[str]:
         env = av.parse_envelope(payload)
         cfg = av.Config(host=self.cfg["host"], rp_id=self.cfg["rp_id"], origin=self.cfg["origin"],
@@ -174,8 +195,9 @@ class Executor(GateExec):
         with ceremony.claim(env.record) as ticket, self._sas_enrollment():
             v, proof = sas_ceremony.verify_record(env, cfg, ticket.choice, ticket.challenge, self.now(),
                                                  self._desk_key() if ticket.choice.desk else None)
+            terms = self._sas_terms(v.record)
             with self.state.locked() as lock:
-                if sas_status.operator_status()["on"]:
+                if terms.purpose == "on" and sas_status.operator_status()["on"]:
                     raise Refuse("sas_on", "Sas Mode is already on")
                 if tiersmod.row(self._tiers(), "sas-on") is None:
                     raise Refuse("not_eligible", "Sas On is missing from the tier list")
@@ -197,31 +219,45 @@ class Executor(GateExec):
                     return False  # an unreadable revocation state cannot authorize activation
 
             try:
-                sas_service.start(ticket.activation, envelope, factor, session=ticket.session,
-                                  still_current=still_current, commit_guard=lambda: ceremony.committing(ticket))
-                if not still_current():
-                    sas_service.stop()
-                    raise Refuse("expired", "Sas Mode activation no longer current")
+                if terms.purpose == "renew":
+                    with ceremony.committing(ticket):
+                        if not still_current():
+                            raise Refuse("expired", "Sas Mode renewal no longer current")
+                        self._renew_sas(terms, session=ticket.session, factor=factor,
+                                        factor_id=envelope.metadata.factor_id)
+                else:
+                    sas_service.start(ticket.activation, envelope, factor, session=ticket.session,
+                                      still_current=still_current, commit_guard=lambda: ceremony.committing(ticket),
+                                      minutes=terms.minutes)
+                    if not still_current():
+                        sas_service.stop()
+                        raise Refuse("expired", "Sas Mode activation no longer current")
             except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as e:
                 self.ev("exec_sas_start_failed", why=type(e).__name__)
-                raise Refuse("busy", "Sas Mode could not be turned on") from None
-        self.ev("exec_gate", record_kind="sas-on", request=v.record["request"], by=self._by(v), batch="-")
-        return ["SAS on"]
+                raise Refuse("busy", "Sas Mode transition failed") from None
+        self.ev("exec_gate", record_kind="sas-on", request=v.record["request"], by=self._by(v), batch="-",
+                sas_action=terms.purpose, minutes=terms.minutes)
+        return ["SAS renewed" if terms.purpose == "renew" else "SAS on"]
 
     def _start_sas(self, v: av.Verified) -> list[str]:
+        terms = self._sas_terms(v.record)
         with self.sas_lifecycle:
             with self.state.locked() as lock:
-                if sas_status.operator_status()["on"]:
+                if terms.purpose == "on" and sas_status.operator_status()["on"]:
                     raise Refuse("sas_on", "Sas Mode is already on")
                 if tiersmod.row(self._tiers(), "sas-on") is None:
                     raise Refuse("not_eligible", "Sas On is missing from the tier list")
                 self._commit(v, lock, self.now())
             try:
-                sas_service.start()  # returns only when ready; stops the units on failure
-            except (OSError, RuntimeError, subprocess.SubprocessError) as e:
+                if terms.purpose == "renew":
+                    self._renew_sas(terms)
+                else:
+                    sas_service.start(minutes=terms.minutes)
+            except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as e:
                 self.ev("exec_sas_start_failed", why=type(e).__name__)
-                raise Refuse("busy", "Sas Mode could not be turned on") from None
-        return ["SAS on"]
+                raise Refuse("busy", "Sas Mode transition failed") from None
+        self.ev("exec_sas", request=v.record["request"], by=self._by(v), action=terms.purpose, minutes=terms.minutes)
+        return ["SAS renewed" if terms.purpose == "renew" else "SAS on"]
 
     def v_sas_off(self, _h: dict, _p: bytes) -> tuple[list[str], int]:
         if sas_ceremony.enabled():

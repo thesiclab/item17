@@ -10,19 +10,56 @@ import socket
 import subprocess
 import sys
 import threading
+import time
 
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from adapt import approve_operator_wire as wire  # noqa: E402
+from common import approve_canon as canon  # noqa: E402
 from common import config, paths  # noqa: E402
 from sasmode import access, runscope, status  # noqa: E402
+from sasmode.lease import DEFAULT_MINUTES, Policy, Terms  # noqa: E402
 
-MAX_LEASE_NS = status.MAX_LEASE_SECONDS * status.NS
 HEARTBEAT_S = 5
 _START_LOCK = threading.Lock()
 _transition = 0  # serializes dispatch/stop without holding a lock while a provider starts
 
+
+def policy():
+    site = config.site()
+    return Policy(site.v("sas", "default_minutes"), site.v("sas", "max_minutes"))
+
+
+def _arm_deadline(deadline, prior=None):
+    stem = f"{paths.PREFIX}-sas-deadline-{secrets.token_hex(16)}"
+    timer = stem + ".timer"
+    # systemd 255 cannot set Unit on a transient timer; supply its same-name service.
+    subprocess.run(
+        ["/usr/bin/busctl", "--system", "--timeout=5s", "call", "org.freedesktop.systemd1",
+         "/org/freedesktop/systemd1", "org.freedesktop.systemd1.Manager", "StartTransientUnit",
+         "ssa(sv)a(sa(sv))", timer, "fail", "7",
+         "Description", "s", "Sas Mode signed deadline",
+         "PartOf", "as", "1", paths.SAS_UNIT, "BindsTo", "as", "1", paths.SAS_UNIT,
+         "TimersMonotonic", "a(st)", "1", "OnBootSec",
+         str((deadline + 999) // 1000), "WakeSystem", "b", "true", "AccuracyUSec", "t", "1",
+         "RemainAfterElapse", "b", "false", "1", stem + ".service", "4",
+         "Type", "s", "oneshot", "Conflicts", "as", "1", paths.SAS_UNIT,
+         "After", "as", "1", paths.SAS_UNIT,
+         "ExecStart", "a(sasb)", "1", "/usr/bin/true", "1", "/usr/bin/true", "false"],
+        check=True, timeout=6)
+    _systemctl("start", timer, timeout=6)
+    result = subprocess.run(["/usr/bin/systemctl", "show", "--property=ActiveState,SubState", timer],
+                            check=True, stdout=subprocess.PIPE, timeout=5)
+    if set(result.stdout.splitlines()) != {b"ActiveState=active", b"SubState=waiting"}:
+        raise OSError("Sas Mode deadline timer is not armed")
+    if prior is not None:
+        _systemctl("stop", prior, timeout=6)
+    remaining = deadline - status.boottime_ns()
+    if remaining <= 0:
+        raise OSError("Sas Mode deadline expired while arming")
+    _notify(f"WATCHDOG_USEC={(remaining + 999) // 1000 + 300_000_000}\nWATCHDOG=1".encode())
+    return timer
 
 def _require_root() -> None:
     if os.geteuid() != 0:
@@ -33,21 +70,40 @@ def _systemctl(*args: str, timeout: int = 30) -> None:
     subprocess.run(["/usr/bin/systemctl", *args], check=True, timeout=timeout)
 
 
-def start(activation_id=None, envelope=None, factor=None, *, session=None, still_current=None, commit_guard=None) -> None:
+def start(activation_id=None, envelope=None, factor=None, *, session=None, still_current=None, commit_guard=None,
+          minutes=None) -> None:
     _require_root()
+    settings = policy()
+    minutes = settings.check(settings.default_minutes if minutes is None else minutes)
     if config.site().v("sas", "vault_provider"):
         from sasmode.vault_lease import start_vault
 
         start_vault(activation_id, envelope, factor, session=session, still_current=still_current,
-                    commit_guard=commit_guard)
+                    commit_guard=commit_guard, minutes=minutes)
         return
-    try:
-        _systemctl("start", paths.SAS_UNIT, paths.SAS_ELEVATE_UNIT)
-        if not status.operator_status()["on"]:
-            raise RuntimeError("Sas Mode did not publish a live lease")
-    except (OSError, RuntimeError, subprocess.SubprocessError):
-        stop()
-        raise
+    with _START_LOCK:
+        if status.operator_status()["on"]:
+            raise RuntimeError("Sas Mode is already on")
+        try:
+            _systemctl("start", "--no-block", paths.SAS_UNIT)
+            end = time.monotonic() + 6
+            while True:
+                try:
+                    reply = wire.exchange(paths.SAS_APPROVAL_SOCKET,
+                                          {"v": 1, "op": "start", "body": {"minutes": minutes}}, timeout=25)
+                    break
+                except (FileNotFoundError, ConnectionRefusedError):
+                    if time.monotonic() >= end:
+                        raise TimeoutError("Sas Mode actor did not open its socket") from None
+                    time.sleep(0.025)
+            if reply != {"v": 1, "ok": True}:
+                raise RuntimeError("Sas Mode actor refused start")
+            _systemctl("start", paths.SAS_ELEVATE_UNIT)
+            if not status.operator_status()["on"]:
+                raise RuntimeError("Sas Mode did not publish a live lease")
+        except (OSError, RuntimeError, subprocess.SubprocessError):
+            _systemctl("stop", paths.SAS_UNIT)
+            raise
 
 
 def stop() -> None:
@@ -58,23 +114,40 @@ def stop() -> None:
         _systemctl("stop", paths.SAS_UNIT)
 
 
-def ready() -> None:
+def _notify(data):
     address = os.environ.get("NOTIFY_SOCKET")
     if address:
         if address.startswith("@"):
             address = "\0" + address[1:]
         with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as conn:
-            conn.sendto(b"READY=1", address)
+            conn.sendto(data, address)
 
+
+def ready() -> None:
+    _notify(b"READY=1")
+
+
+def renew(terms, *, session=None, factor=None, factor_id=None) -> dict:
+    _require_root()
+    policy().check(terms.minutes)
+    with _START_LOCK:
+        return wire.exchange(paths.SAS_APPROVAL_SOCKET, {"v": 1, "op": "renew",
+                             "body": {"terms": terms.fields(), "session": list(session) if session else None,
+                                      "factor_id": factor_id,
+                                      "factor": canon.b64u_encode(factor) if factor is not None else None}}, timeout=45)
 
 class Lease:
-    """The deadline is fixed at creation. Each refresh observes CLOCK_BOOTTIME anew."""
+    """The published deadline and hard-stop timer for one generation."""
 
-    def __init__(self, *, clock=status.boottime_ns, path=None):
+    def __init__(self, *, clock=status.boottime_ns, path=None, minutes=DEFAULT_MINUTES):
         self.clock, self.path = clock, path
-        self.deadline = clock() + MAX_LEASE_NS
+        self.deadline = clock() + minutes * 60 * status.NS
+        self.timer = None
         self.generation = secrets.randbits(64)
         self.boot_id = status.boot_id()
+
+    def arm(self, deadline):
+        self.timer = _arm_deadline(deadline, self.timer)
 
     def refresh(self) -> bool:
         now = self.clock()
@@ -102,7 +175,7 @@ def _clear(now, boot_id, generation, path=None) -> None:
         raise
 
 
-def _control(conn, lease: Lease, revoke=None) -> bool:
+def _control(conn, lease: Lease, broker=None) -> bool:
     """Return True to end the lease, even if the Off acknowledgement cannot be sent."""
     if wire.peer_uid(conn) != 0:
         return False
@@ -112,12 +185,14 @@ def _control(conn, lease: Lease, revoke=None) -> bool:
         return False
     off = req == {"v": 1, "op": "off", "body": {}}
     if off:
-        if revoke is not None:
-            revoke()
+        if broker is not None:
+            broker.off()
         lease.clear()
         reply = {"v": 1, "ok": True}
     elif req == {"v": 1, "op": "status", "body": {}}:
         reply = {"v": 1, "ok": True, **status.operator_status(clock=lease.clock, path=lease.path)}
+    elif req.get("op") == "renew":
+        reply = _renew(req, lease, broker)
     else:
         reply = {"v": 1, "ok": False, "reason": "bad_shape"}
     try:
@@ -126,6 +201,53 @@ def _control(conn, lease: Lease, revoke=None) -> bool:
     except OSError:
         pass
     return off
+
+
+def _renew(req, lease, broker):
+    try:
+        if req.keys() != {"v", "op", "body"} or type(req["v"]) is not int or req["v"] != 1:
+            raise ValueError("invalid renewal version")
+        body = req["body"]
+        if not isinstance(body, dict) or body.keys() != {"terms", "session", "factor_id", "factor"}:
+            raise ValueError("invalid renewal body")
+        terms = Terms.parse(body["terms"])
+        policy().check(terms.minutes)
+        session = body["session"]
+        if (terms.purpose != "renew" or ((broker is None) != (session is None))
+                or (session is not None and (not isinstance(session, list) or len(session) != 3
+                    or not isinstance(session[0], str) or type(session[1]) is not int or type(session[2]) is not int))
+                or (broker is None and (body["factor_id"] is not None or body["factor"] is not None))):
+            raise ValueError("invalid renewal terms")
+    except ValueError:
+        return {"v": 1, "ok": False, "reason": "bad_shape"}
+    now = lease.clock()
+    if terms.generation != lease.generation or now >= lease.deadline:
+        return {"v": 1, "ok": False, "reason": "sas_off"}
+    deadline = now + terms.minutes * 60 * status.NS
+    if broker is None:
+        lease.arm(deadline)
+    else:
+        from sasmode.broker import LeaseRefused
+        from sasmode.ceremony import Registry
+
+        if not isinstance(body["factor"], str) or len(body["factor"]) != 43:
+            return {"v": 1, "ok": False, "reason": "not_eligible"}
+        registry = Registry()
+        try:
+            registry.device_envelope(body["factor_id"]).unwrap(registry.tpm(), canon.b64u_decode(body["factor"]))
+        except (ValueError, OSError, subprocess.SubprocessError):
+            return {"v": 1, "ok": False, "reason": "not_eligible"}
+
+        try:
+            broker.renew_deadline(tuple(session), deadline, lambda: lease.arm(deadline))
+        except LeaseRefused:
+            return {"v": 1, "ok": False, "reason": "not_eligible"}
+    if lease.clock() >= lease.deadline:
+        raise OSError("Sas Mode expired while renewing")
+    lease.deadline = deadline
+    if not lease.refresh():
+        raise OSError("Sas Mode renewal expired before publication")
+    return {"v": 1, "ok": True}
 
 
 def serve() -> None:
@@ -146,19 +268,34 @@ def serve() -> None:
         os.fchmod(directory, 0o700)
     finally:
         os.close(directory)
-    lease = Lease()
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
         server.bind(path)
+        lease = None
         try:
-            status.publish(paths.SAS_BOOT_ID, (lease.boot_id + "\n").encode("ascii"))
             server.listen(8)
-            next_heartbeat = 0
+            server.settimeout(8)
+            conn, _ = server.accept()
+            with conn:
+                if wire.peer_uid(conn) != 0:
+                    raise PermissionError("Sas Mode startup requires root")
+                req = wire.receive(conn, 1)
+                if (req.keys() != {"v", "op", "body"} or type(req["v"]) is not int or req["v"] != 1
+                        or req["op"] != "start" or not isinstance(req["body"], dict)
+                        or req["body"].keys() != {"minutes"}):
+                    raise ValueError("invalid Sas Mode start request")
+                lease = Lease(minutes=policy().check(req["body"]["minutes"]))
+                lease.arm(lease.deadline)
+                status.publish(paths.SAS_BOOT_ID, (lease.boot_id + "\n").encode("ascii"))
+                if not lease.refresh():
+                    raise OSError("Sas Mode expired before readiness")
+                ready()
+                conn.settimeout(1)
+                wire.send(conn, {"v": 1, "ok": True})
+            next_heartbeat = lease.clock() + HEARTBEAT_S * status.NS
             while (now := lease.clock()) < lease.deadline:
                 if now >= next_heartbeat:
                     if not lease.refresh():
                         return
-                    if next_heartbeat == 0:
-                        ready()
                     next_heartbeat = now + HEARTBEAT_S * status.NS
                 delay = min(next_heartbeat, lease.deadline) - lease.clock()
                 if delay <= 0:
@@ -173,7 +310,8 @@ def serve() -> None:
                         return
         finally:
             try:
-                lease.clear()
+                if lease is not None:
+                    lease.clear()
             finally:
                 os.unlink(path)
 

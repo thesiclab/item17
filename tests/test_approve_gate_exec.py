@@ -247,7 +247,7 @@ class SasLifecycle(Base):
         with mock.patch.object(ax.sas_service, "start", side_effect=OSError) as start:
             self.refused("busy", self.w.call(*args))
             self.refused("nonce_used", self.w.call(*args))
-            start.assert_called_once_with()
+            start.assert_called_once_with(minutes=60)
 
     def test_sas_start_releases_approval_state_and_second_signed_request_cannot_renew(self):
         rec, rec2 = self.rec("sas-on"), self.rec("sas-on", issued=NOW - 9)
@@ -261,7 +261,7 @@ class SasLifecycle(Base):
                 checked.set()
             return v
 
-        def start():
+        def start(*, minutes):
             # State writers other than the Sas transitions still run while systemd starts Sas.
             self.ok(self.call("gate_state"))
             starting.set()
@@ -276,7 +276,7 @@ class SasLifecycle(Base):
             b = pool.submit(self.w.call, *second)
             self.ok(a.result(timeout=3))
             self.refused("sas_on", b.result(timeout=3))
-            service.assert_called_once_with()
+            service.assert_called_once_with(minutes=60)
         self.assertEqual(set(self.nonces()), {rec["nonce"]})
 
     def test_lock_up_revokes_an_in_flight_sas_approval_before_it_starts(self):

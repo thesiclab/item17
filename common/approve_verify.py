@@ -63,6 +63,15 @@ SAS_CARD_TEXT = {
              "can last after the hour ends. Everything is logged."),
     "short": "Sas Mode on: touch YubiKey",
 }
+
+
+def sas_card_text(card, terms=None):
+    if terms is None:
+        return SAS_CARD_TEXT[card]
+    action = "Renew Sas Mode" if terms.purpose == "renew" else "Turn Sas Mode on"
+    warning = (" Your agent can use root and read sealed keys during the lease. "
+               "Changes can last after it ends. Everything is logged.") if card == "full" else ""
+    return f"{action} for {terms.minutes} minutes.{warning}"
 TIERS = ("free", "window", "touch")          # loosest first
 HOST_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")   # the site's host label ([operator] host_label)
 ALG_ES256 = -7
@@ -104,7 +113,7 @@ REASONS = frozenset((
     "rate busy too_big not_eligible last_credential record_replaced "
     "master_wrong master_locked master_unset master_spent fixed_row not_loosening tier_moved already_enrolled "
     "row_refused grant_used grant_expired grant_mismatch window_closed key_mismatch "
-    "desk_only desk_sig sas_on").split())
+    "desk_only desk_sig sas_on sas_off length_invalid length_below_min length_over_max").split())
 
 RECORD_KEYS = frozenset(("v", "kind", "request", "host", "target_credential", "subject", "issued", "not_after",
                          "nonce", "rp_id", "origin"))
@@ -381,6 +390,15 @@ def check_subject(kind: str, subj, cfg: Config) -> None:
         _b64u(subj["credential_id"], 16, 1023)
     elif kind == "sas-on":
         fields = {"action", "card", "text"}
+        terms = None
+        if "terms" in subj:
+            from sasmode.lease import Terms
+
+            try:
+                terms = Terms.parse(subj["terms"])
+            except ValueError:
+                raise bad from None
+            fields.add("terms")
         if set(subj) == fields | {"activation", "credential_id"}:
             activation = subj["activation"]
             if not isinstance(activation, str) or not HEX32_RE.fullmatch(activation):
@@ -389,7 +407,7 @@ def check_subject(kind: str, subj, cfg: Config) -> None:
             fields |= {"activation", "credential_id"}
         if set(subj) != fields or subj["action"] != "sas-on" or \
                 not isinstance(subj["card"], str) or subj["card"] not in SAS_CARD_TEXT or \
-                subj["text"] != SAS_CARD_TEXT[subj["card"]]:
+                subj["text"] != sas_card_text(subj["card"], terms):
             raise bad
 
 

@@ -39,7 +39,7 @@ class StatusTests(LeaseFiles):
         self.boot.return_value = "00000000-0000-0000-0000-000000000000"
         self.assertIsNone(self.read())
         with self.assertRaises(ValueError):
-            status.Status(2, "sas", self.now + service.MAX_LEASE_NS + 1, self.now, BOOT)
+            status.Status(2, "sas", self.now + status.MAX_LEASE_SECONDS * status.NS + 1, self.now, BOOT)
 
     def test_exact_fields_and_types(self):
         raw = self.file.read_bytes().strip()

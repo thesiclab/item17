@@ -151,7 +151,7 @@ provider_sha256 = "{'1' * 64}"
                                               'usr/local/lib/trailcam-fw/adapt/static/approve.html',
                                               'usr/local/lib/trailcam-fw/tools/approve-cert')]
             sas_units = [root / f'etc/systemd/system/trailcam-sas{suffix}' for suffix in
-                         ('.service', '-elevate.service', '-stop.timer', '-stop.service')]
+                         ('.service', '-elevate.service', '-stop.service')]
             fw = root / 'usr/local/lib/trailcam-fw'
             sas_tools = [root / 'usr/local/bin/trailcam-sas-root', fw / 'tools/trailcam-sas-root',
                          fw / 'tools/item17-operator-shell']

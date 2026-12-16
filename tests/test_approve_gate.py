@@ -123,9 +123,11 @@ class SasMode(Base):
         super().setUp()
         self.published = {"on": False, "until": None}
         self.enterContext(mock.patch.object(ag.sas_status, "operator_status", side_effect=lambda: self.published))
+        self.enterContext(mock.patch.object(ag.sas_status, "read_status", side_effect=lambda:
+                          mock.Mock(mode="sas", generation=11) if self.published["on"] else None))
 
-    def start(self):
-        self.published = {"on": True, "until": self.w.now + 3600}
+    def start(self, *, minutes=60):
+        self.published = {"on": True, "until": self.w.now + minutes * 60}
 
     def test_only_the_operator_can_queue_sas_on(self):
         signer = 20004
@@ -140,21 +142,42 @@ class SasMode(Base):
             self.assertIn("record_b64u", self.ok(self.op("begin", {"request": rid}, uid=signer)))
 
     def test_phone_approval_starts_sas_and_status_reports_the_lease(self):
-        self.assertEqual(self.op("sas/status"), {"v": 1, "ok": True, "on": False, "until": None})
-        begin = self.ok(self.op("sas/begin"))
+        self.assertEqual(self.op("sas/status"), {"v": 1, "ok": True, "on": False, "until": None,
+                                                "min_minutes": 5, "default_minutes": 60, "max_minutes": 240})
+        begin = self.ok(self.op("sas/begin", {"minutes": 90}))
         rid = begin["request"]
         self.assertEqual(self.ok(self.op("pending"))["pending"][0]["kind"], "sas-on")
         rec = canon.parse_canonical(canon.b64u_decode(self.ok(self.op("begin", {"request": rid}, 0))["record_b64u"]))
         self.assertEqual(rec["kind"], "sas-on")
-        self.assertEqual(rec["subject"], {"action": "sas-on", "card": begin["card"], "text": begin["text"]})
+        self.assertEqual(rec["subject"]["terms"], {"purpose": "on", "minutes": 90, "generation": None})
         with mock.patch("sasmode.service.start", side_effect=self.start) as start:
             self.ok(self.op("finish", {"request": rid, "assertion": self.w.key.assert_record(rec)}, 0))
-            start.assert_called_once_with()
+            start.assert_called_once_with(minutes=90)
         self.assertEqual(self.state(rid), "done")
-        self.assertEqual(self.op("sas/status"), {"v": 1, "ok": True, "on": True, "until": NOW + 3600})
+        self.assertEqual(self.op("sas/status")["until"], NOW + 90 * 60)
         self.w.now += 1
         self.refused("sas_on", self.op("sas/begin"))
         self.assertEqual(set(self.g.requests), {rid})
+
+    def test_sas_renew_is_operator_only_signed_and_generation_bound(self):
+        off = self.op("sas/renew")
+        self.refused("sas_off", off)
+        self.assertIsNone(off["until"])
+        self.start()
+        for minutes, reason in ((False, "length_invalid"), (4, "length_below_min"), (241, "length_over_max")):
+            self.refused(reason, self.op("sas/renew", {"minutes": minutes}))
+        self.refused("not_eligible", self.op("sas/renew", {"minutes": 20}, uid=0))
+        already_on = self.op("sas/begin")
+        self.refused("sas_on", already_on)
+        self.assertEqual(already_on["until"], NOW + 3600)
+        request = self.ok(self.op("sas/renew", {"minutes": 20}))["request"]
+        rec = canon.parse_canonical(canon.b64u_decode(self.ok(self.op("begin", {"request": request}, 0))["record_b64u"]))
+        self.assertEqual(rec["subject"]["terms"], {"purpose": "renew", "minutes": 20, "generation": "b"})
+        self.assertIn("Renew Sas Mode for 20 minutes", rec["subject"]["text"])
+        with mock.patch("sasmode.service.renew", return_value={"v": 1, "ok": True}) as renew:
+            self.ok(self.op("finish", {"request": request, "assertion": self.w.key.assert_record(rec)}, 0))
+            renew.assert_called_once_with(ag.sas_lease.Terms("renew", 20, 11))
+        self.assertEqual(self.op("status", {"request": request})["line"], "SAS renewed")
 
     def test_sas_off_is_free_and_does_not_close_the_window(self):
         self.ok(self.approve(self.ok(self.op("window/begin"))["request"]))
@@ -209,14 +232,13 @@ class SasMode(Base):
         self.g = self.gate()
         self.assertEqual(self.door({"v": 1, "op": "status", "request": rid})["state"], "used")
 
-        full = ("For one hour your agent is root on this laptop. It can read sealed keys and change anything, and "
-                "changes can last after the hour ends. Everything is logged.")
-        short = "Sas Mode on: touch YubiKey"
+        short = "Turn Sas Mode on for 60 minutes."
         for i in range(1, 22):
             with self.subTest(request_number=i):
                 self.w.now += 1
                 a = self.ok(self.op("sas/begin"))
-                self.assertEqual((a["card"], a["text"]), ("full", full) if i in (1, 5, 20) else ("short", short))
+                self.assertEqual(a["card"], "full" if i in (1, 5, 20) else "short")
+                self.assertTrue(a["text"].startswith(short))
                 if i == 2:
                     self.assertEqual(self.op("sas/begin"), a)  # same subject, same second, one request
                 if i in (3, 19):

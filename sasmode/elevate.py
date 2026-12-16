@@ -154,7 +154,8 @@ def handle(conn, operator_uid, *, inspector=None, clock=status.boottime_ns,
         if not active():
             return
         audit.log_command(command, ident, lease.generation, log_path)
-        deadline = min(lease.deadline, now + timeout * status.NS)
+        # active() checks the signed lease every poll; the command timeout is independent of renewal.
+        deadline = now + timeout * status.NS
         if deadline <= clock() or not active():
             return
         try:
