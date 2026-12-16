@@ -23,6 +23,7 @@ Usage: python3 -m agentgateway.gen --manifests /etc/i17/jobs --out /etc/i17/agen
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import sys
@@ -37,6 +38,7 @@ from common import mcp_servers  # noqa: E402
 from manifest.schema import Manifest, load_dir  # noqa: E402
 
 from common import config  # noqa: E402
+from common import github_identities as github_ids  # noqa: E402
 
 
 def gateway_name() -> str:
@@ -54,10 +56,15 @@ def default_upstreams() -> dict:
         # validated IP itself (no DNS-rebinding window between a check and agentgateway's own resolve)
         "fetch": {"host": f"127.0.0.1:{paths.FETCH_SHIM_PORT}", "tls": False},
         "adapt": {"host": f"127.0.0.1:{paths.ADAPT_PORT}", "tls": False},
+        # Web Push to Chrome's push service (route webpush, the approval push class only)
+        "webpush": {"host": "fcm.googleapis.com:443", "tls": True},
     }
+    s = config.site()
+    if "wallet" in s.data["ports"]:
+        # the wallet signer (docs/wallet.md), behind the wallet door and route wallet-subs
+        ups["wallet"] = {"host": f"127.0.0.1:{s.port('wallet')}", "tls": False}
     # the site package's gateway routes name their own upstreams (common/registry.py GatewayRoute.upstreams)
     from common import registry
-    s = config.site()
     for g in registry.gateway_routes(s).values():
         for k, v in (g.upstreams(s) if g.upstreams else {}).items():
             if k in ups:
@@ -96,6 +103,7 @@ def __getattr__(name: str):
 # name their own (GatewayRoute.credentials)
 CRED_FILES = {
     "telegram": "telegram-bot-token",
+    "wallet-subs": "wallet",          # the wallet door's own sealed bearer (common/doors.py: a door's key is its name)
 }
 
 ANTHROPIC_PATHS = ["/v1/messages", "/v1/messages/count_tokens"]
@@ -137,7 +145,7 @@ def _backend(up: dict, auth: dict | None = None) -> dict:
     b: dict = {"host": up["host"]}
     pol: dict = {}
     if up.get("tls"):
-        pol["backendTLS"] = {}
+        pol["backendTLS"] = up["tls"] if isinstance(up["tls"], dict) else {}
     if auth:
         pol["backendAuth"] = auth
     if pol:
@@ -175,6 +183,27 @@ class AgwContext:
         return _key_file_auth(self.creds_dir, cred_file, header, prefix)
 
 
+def _door_route(d, GATEWAY: str, jwks_path: str, creds_dir: str, sub: str) -> dict:
+    """One door (common/doors.py): every method under /<door>/, the operator's session pass only, the sealed key
+    added as the door's header, /<door> taken off the path. The gate (the door's tier rows) decides each request."""
+    rule = f"({_scope_cel(d.name)}) && (jwt.sub == {json.dumps(sub)})"
+    return {"name": d.route, "gateways": GATEWAY, "matches": [{"path": {"pathPrefix": f"/{d.name}/"}}],
+            "policies": {"jwtAuth": _jwt_policy(jwks_path), "authorization": {"rules": [{"require": rule}]},
+                         "localRateLimit": {"conditional": [{"maxTokens": 120, "tokensPerFill": 120,
+                                                             "fillInterval": "60s", "type": "requests",
+                                                             "key": "jwt.sub"}]},
+                         "urlRewrite": {"path": {"prefix": "/"}}},
+            "backends": [_backend(d.upstream, _key_file_auth(creds_dir, d.cred, d.header, d.prefix or None))]}
+
+
+_LOAD_GITHUB = object()
+
+
+def _load_github(root: str, owner: int) -> github_ids.Identities | None:
+    path = paths.GITHUB_IDENTITIES
+    return github_ids.load(root + path, owner=owner) if path else None
+
+
 def generate(
     manifests: dict[str, Manifest],
     *,
@@ -183,16 +212,27 @@ def generate(
     creds_dir: str | None = None,
     readiness: str | None = None,
     upstreams: dict | None = None,
+    doors: dict | None = None,
+    root: str = "",
+    owner: int = 0,
+    _github=_LOAD_GITHUB,
 ) -> dict:
     """creds_dir: systemd puts LoadCredentialEncrypted= files in /run/credentials/<unit>/ (the value of
     $CREDENTIALS_DIRECTORY). agentgateway does not expand env vars in file paths, so the literal path
     is written (ASSUMPTION: checked against the schema only, which documents no expansion)."""
+    github = _load_github(root, owner) if _github is _LOAD_GITHUB else _github
     port = paths.AGW_PORT if port is None else port
     jwks_path = paths.JWKS_PATH if jwks_path is None else jwks_path
     creds_dir = agw_creds_dir() if creds_dir is None else creds_dir
     readiness = paths.AGW_READY if readiness is None else readiness
     GATEWAY = gateway_name()
     ups = {k: dict(v) for k, v in default_upstreams().items()}
+    if github is not None:
+        from agentgateway import github_routes
+        for name, upstream in github_routes.UPSTREAMS.items():
+            if name in ups:
+                raise github_ids.IdentityError(f"GitHub upstream {name}: name is taken by a site route")
+            ups[name] = dict(upstream)
     for k, v in (upstreams or {}).items():
         ups.setdefault(k, {}).update(v)
 
@@ -247,6 +287,23 @@ def generate(
     for gname, g in registry.gateway_routes().items():
         if gname in by_route and g.agw is not None:
             g.agw(ctx, by_route[gname])
+    if "webpush" in by_route:
+        # POST only, the two path shapes Chrome's subscriptions use; the gate checked the path, the empty body and
+        # the class's own VAPID Authorization. NO backendAuth: pass-through only.
+        for name, prefix in (("webpush-fcm", "/fcm/send/"), ("webpush-wp", "/wp/")):
+            add(name, "webpush", by_route["webpush"], [{"path": {"pathPrefix": "/webpush" + prefix}, "method": "POST"}],
+                _backend(ups["webpush"]), rewrite={"path": {"prefix": prefix}})
+    if "wallet-subs" in by_route:
+        # the wallet-subs class's two fixed calls (gate/verbs.py wallet_subs) to the wallet signer, with the wallet
+        # door's sealed bearer; the signer's other calls stay behind the door (the operator's session only)
+        if "wallet" not in ups:
+            raise ValueError("route wallet-subs needs [ports] wallet in site.toml (the wallet signer, docs/wallet.md)")
+        from gate.verbs import WALLET_SUBS_VERBS
+        auth = _key_auth(creds_dir, "wallet-subs", "Authorization", "Bearer ")
+        for gpath, (method, path) in WALLET_SUBS_VERBS.items():
+            add(gpath.strip("/").replace("/", "-"), "wallet-subs", by_route["wallet-subs"],
+                [{"path": {"exact": gpath}, "method": method}], _backend(ups["wallet"], auth),
+                rewrite={"path": {"full": path}})
     if "fetch" in by_route:
         h = paths.FETCH_HOST_HEADER
         add("fetch", "fetch", by_route["fetch"],
@@ -263,16 +320,25 @@ def generate(
                 users.setdefault(srv, []).append(m)
         for srv in sorted(users):
             spec = dict(mcp_servers.MCP_SERVERS[srv])
-            spec.update((upstreams or {}).get(f"mcp-{srv}", {}))
             auth = None
-            if spec.get("cred"):
-                auth = {"key": {"value": {"file": os.path.join(creds_dir, spec["cred"])},
-                                "location": {"header": {"name": "Authorization", "prefix": "Bearer "}}}}
+            if "oauth" in spec:
+                spec = {"host": f"127.0.0.1:{spec['oauth']['port']}",
+                        "tls": {"root": os.path.join(paths.OAUTH_ETC, f"{srv}.pem")}, "path": "/mcp"}
+                auth = _key_file_auth(creds_dir, f"mcp-hop-{srv}", paths.HOP_HEADER_NAME, None)
+            else:
+                spec.update((upstreams or {}).get(f"mcp-{srv}", {}))
+                config.check_mcp_credential(spec.get("cred"), f"mcp.servers.{srv}.credential")
+                if spec.get("cred"):
+                    auth = _key_file_auth(creds_dir, spec["cred"], "Authorization", "Bearer ")
             add(f"mcp-{srv}", "mcp", users[srv], [{"path": {"exact": f"/mcp/{srv}"}, "method": "POST"}],
                 _backend(spec, auth), extra_rules=[f'"{srv}" in jwt.tctx.mcp.servers'],
                 rewrite={"path": {"full": spec.get("path", "/mcp")}})
     specs = registry.adapters()
     gws = registry.gateway_routes()
+    if github is not None:
+        taken = github_routes.NAMES & (set(by_route) | set(gws) | set(specs))
+        if taken:
+            raise github_ids.IdentityError(f"GitHub lane names conflict with site routes: {', '.join(sorted(taken))}")
     for a in sorted(r for r in by_route if r not in registry.CORE_ROUTES and r not in gws):
         # the site package's adapters (common/registry.py): the shared login-adapter port, or the adapter's own
         # service ([ports] <upstream>). No backendAuth: the adapter holds its own login, sealed for its service,
@@ -280,6 +346,23 @@ def generate(
         spec = specs.get(a)
         up = ups[spec.upstream] if spec is not None else ups["adapt"]
         add(f"adapt-{a}", a, by_route[a], [{"path": {"pathPrefix": f"/{a}/"}, "method": "POST"}], _backend(up))
+    if doors:
+        from common import doors as doorsmod
+        taken = set(by_route) | set(gws) | set(registry.CORE_ROUTES)
+        if github is not None:
+            taken |= github_routes.NAMES
+        sub = doorsmod.subject()
+        for name in sorted(doors):
+            if name in taken:
+                raise doorsmod.DoorError(f"door {name}: the name is taken by a route of the same name")
+            if github is not None and doors[name].cred in (github_ids.CLASSIC_CREDENTIAL, github_ids.MACHINE_CREDENTIAL):
+                raise doorsmod.DoorError(f"door {name}: the credential name is reserved for a GitHub lane")
+            routes.append(_door_route(doors[name], GATEWAY, jwks_path, creds_dir, sub))
+    if github is not None:
+        taken = github_routes.ROUTE_NAMES.intersection(r["name"] for r in routes)
+        if taken:
+            raise github_ids.IdentityError(f"GitHub gateway route names are taken: {', '.join(sorted(taken))}")
+        routes.extend(github_routes.build(github, GATEWAY, ups, jwks_path, creds_dir))
 
     cfg: dict = {
         "config": {
@@ -308,40 +391,134 @@ def _cred_files_in(cfg: dict) -> set[str]:
     return out
 
 
-def required_credentials(manifests: dict[str, Manifest]) -> dict[str, dict[str, list[str]]]:
-    """Credential file names the generated config points backendAuth at, with the routes and classes that
-    need each: {name: {"routes": [...], "classes": [...]}}. Derived from generate() itself (one class at a
-    time), so it is exactly what agentgateway will try to open. agentgateway v1.7.0 refuses to start
-    (validate and run) when one of these files is missing."""
+def required_credentials(manifests: dict[str, Manifest], *, root: str = "", owner: int = 0,
+                         _github=_LOAD_GITHUB) -> dict[str, dict[str, list[str]]]:
+    """Sealed gateway credentials and the routes and identities that need each.
+
+    Manifest routes are derived from generate(); GitHub Basic files are derived at startup from the same sealed
+    credentials that its API routes use, and need no individual sealed files.
+    """
     from common import registry
     inv = {v: k for k, v in CRED_FILES.items()}
     s = config.site()
     for g in registry.gateway_routes(s).values():
         inv.update(g.credentials(s) if g.credentials else {})
     inv.update({spec["cred"]: f"mcp/{srv}" for srv, spec in mcp_servers.MCP_SERVERS.items() if spec.get("cred")})
+    inv.update({f"mcp-hop-{srv}": f"mcp/{srv}" for srv, spec in mcp_servers.MCP_SERVERS.items() if "oauth" in spec})
     out: dict[str, dict[str, set]] = {}
     for cls, m in manifests.items():
-        for name in _cred_files_in(generate({cls: m}, creds_dir=_CRED_SENTINEL)):
+        for name in _cred_files_in(generate({cls: m}, creds_dir=_CRED_SENTINEL, _github=None)):
             e = out.setdefault(name, {"routes": set(), "classes": set()})
             e["routes"].add(inv.get(name, "?"))
             e["classes"].add(cls)
+    github = _load_github(root, owner) if _github is _LOAD_GITHUB else _github
+    if github is not None:
+        from agentgateway import github_routes
+        for lane in github_routes.lanes(github):
+            e = out.setdefault(lane.credential, {"routes": set(), "classes": set()})
+            e["routes"].add(lane.name)
+            if lane.machine:
+                e["classes"].update(github_ids.session_class(user) for user in github.machine.users)
+            else:
+                e["classes"].update(github_ids.session_class(user) for user in github.users)
+                e["classes"].update(cls for cls, grant in github.units.items() if lane.kind in grant.tctx["lanes"])
     return {n: {"routes": sorted(e["routes"]), "classes": sorted(e["classes"])} for n, e in sorted(out.items())}
 
 
 def render(cfg: dict) -> str:
     """JSON is valid YAML; agentgateway reads it as its YAML config."""
-    return f"# Generated by agentgateway/gen.py from {paths.MANIFEST_DIR}. Do not edit.\n" + json.dumps(cfg, indent=2) + "\n"
+    return generated_header() + "\n" + json.dumps(cfg, indent=2) + "\n"
+
+
+def generated_header() -> str:
+    return f"# Generated by agentgateway/gen.py from {paths.MANIFEST_DIR}. Do not edit."
+
+
+def core_credentials(manifests: dict[str, Manifest], *, root: str = "", owner: int = 0) -> set[str]:
+    """Sealed gateway credentials that belong to the core routes and the classes, not to a door."""
+    return _core_credentials(required_credentials(manifests, root=root, owner=owner))
+
+
+def _core_credentials(required: dict) -> set[str]:
+    oauth_creds = {name for srv, spec in mcp_servers.MCP_SERVERS.items() if "oauth" in spec
+                   for name in (f"oauth-{srv}", f"mcp-hop-{srv}")}
+    return set(CRED_FILES.values()) | set(required) | oauth_creds
+
+
+def generate_checked(manifests: dict[str, Manifest], *, root: str = "", owner: int = 0, leaving: tuple = (),
+                     **kw) -> tuple[dict | None, list[str]]:
+    """The config with installed doors and GitHub lanes, or None and the reasons it must not be written.
+    Refuses missing sealed credentials or tier rows, unclaimed sealed credentials, and hand edits.
+    `leaving`: the key of a door being removed (its route goes first, its key last)."""
+    from common import doors as doorsmod
+    ds, bad = doorsmod.load_all(root)
+    try:
+        github = _load_github(root, owner)
+        required = required_credentials(manifests, _github=github)
+        cfg = generate(manifests, doors=ds, _github=github, **kw)
+    except (config.SiteError, doorsmod.DoorError, github_ids.IdentityError) as e:
+        return None, bad + [str(e)]
+    probs = bad + doorsmod.problems(ds, _core_credentials(required) | set(leaving), root, owner)
+    if github is not None:
+        for name in (github_ids.CLASSIC_CREDENTIAL, github_ids.MACHINE_CREDENTIAL):
+            if name in required and not os.path.isfile(os.path.join(doorsmod.cred_dir(root), name)):
+                probs.append(f"GitHub: no sealed credential {doorsmod.cred_dir()}/{name}")
+    why = doorsmod.edited(root)
+    if why:
+        extra = sorted(set(doorsmod.live_routes(root)) - {r["name"] for r in cfg["routes"]})
+        probs.insert(0, why + (f"; routes not from a door or a class: {', '.join(extra)}" if extra else ""))
+    return (None, probs) if probs else (cfg, [])
+
+
+def write_checked(manifests: dict[str, Manifest], *, root: str = "", owner: int = 0, leaving: tuple = (),
+                  **kw) -> list[str]:
+    """Write the config and its record (common/doors.py record_path) only when generate_checked finds nothing;
+    otherwise write nothing, so agentgateway keeps the last good config. Returns the problems."""
+    from common import doors as doorsmod
+    cfg, probs = generate_checked(manifests, root=root, owner=owner, leaving=leaving, **kw)
+    if probs:
+        return probs
+    text = render(cfg).encode()
+    out = doorsmod.gateway_config(root)
+    rec = doorsmod.record_path(out)
+    for path, data in ((out, text), (rec, (hashlib.sha256(text).hexdigest() + "\n").encode())):
+        tmp = path + ".tmp"
+        with open(tmp, "wb") as f:
+            f.write(data)
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, path)
+    return []
 
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="agentgateway-gen")
     ap.add_argument("--manifests", default=None)
-    ap.add_argument("--out", required=True)
+    ap.add_argument("--out", default=None)
     ap.add_argument("--port", type=int, default=None)
     ap.add_argument("--jwks", default=None)
     ap.add_argument("--creds-dir", default=None)
+    ap.add_argument("--root", default="", help="prefix for installed inputs (not paths in the generated config)")
+    ap.add_argument("--doors", action="store_true",
+                    help="include the doors and write the site's config only when every door has its sealed key and "
+                         "tier rows, every sealed key has a door, and the live config is the one last generated")
     a = ap.parse_args(argv)
-    cfg = generate(load_dir(a.manifests or paths.MANIFEST_DIR), port=a.port, jwks_path=a.jwks, creds_dir=a.creds_dir)
+    ms = load_dir(a.manifests or a.root + paths.MANIFEST_DIR)
+    if a.doors:
+        probs = write_checked(ms, root=a.root, port=a.port, jwks_path=a.jwks, creds_dir=a.creds_dir)
+        for p in probs:
+            print(f"refused: {p}", file=sys.stderr)
+        if probs:
+            print(f"{paths.AGW_CONFIG} not written; agentgateway keeps the last good config", file=sys.stderr)
+            return 1
+        print(f"wrote {paths.AGW_CONFIG}")
+        return 0
+    if not a.out:
+        ap.error("--out is required without --doors")
+    try:
+        cfg = generate(ms, root=a.root, port=a.port, jwks_path=a.jwks, creds_dir=a.creds_dir)
+    except github_ids.IdentityError as e:
+        print(f"refused: {e}", file=sys.stderr)
+        return 1
     tmp = a.out + ".tmp"
     with open(tmp, "w") as f:
         f.write(render(cfg))

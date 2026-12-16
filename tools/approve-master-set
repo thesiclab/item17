@@ -1,0 +1,106 @@
+#!/usr/bin/python3 -I
+"""Generate the 24-word recovery phrase and replace its checked scrypt hash, at the terminal (docs/approve.md)."""
+
+import hashlib
+import hmac
+import os
+from pathlib import Path
+import resource
+import secrets
+import subprocess
+import sys
+import stat
+import time
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from common import approve_canon as canon, approve_enroll as enroll, approve_verify as av, paths
+from common.approve_desk_tool import DeskTool, ToolError
+
+WORDLIST = Path(__file__).resolve().parents[1] / "common/wordlist_eff_large.txt"
+WORDS = 24   # a 24-word phrase (about 310 bits), seed-phrase style
+CHECKS = 4   # random positions typed back to prove the paper copy
+DIGEST = "addd35536511597a02fa0a9ff1e5284677b8883b83e986e43f15a3db996b903e"
+
+
+# The ceremony runs on the terminal's alternate screen: nothing shown there reaches the normal buffer's scrollback,
+# and leaving it restores the screen as it was before the ceremony.
+ALT_ON = "\033[?1049h\033[2J\033[H"
+ALT_OFF = "\033[2J\033[?1049l"
+
+
+def read_back(tool, positions):
+    """Spot check: type back four words at random positions, with the echo off."""
+    return [tool.read_secret(f"Word {p + 1}: ").strip().lower() for p in positions]
+
+
+def main():
+    if len(sys.argv) != 1:
+        raise ToolError("usage: approve-master-set (no arguments)")
+    tool = DeskTool()
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    data = WORDLIST.read_bytes()
+    if hashlib.sha256(data).hexdigest() != DIGEST:
+        raise ToolError("EFF word list hash mismatch")
+    words = [line.split("\t")[1] for line in data.decode("ascii").splitlines()]
+    if len(words) != 7776:
+        raise ToolError("EFF word list size mismatch")
+    path = tool.path(paths.APPROVE_ETC + "/master.json")
+    state = av.State(tool.path(paths.APPROVE_STATE + "/exec"))
+    attempts = os.path.join(state.path, "master_attempts.json")
+    if not os.path.isdir(os.path.dirname(path)):
+        raise ToolError("approval configuration directory missing")
+    tool.binary("logger")
+
+    def snapshot():
+        enroll.master_status(path, attempts, int(time.time()))
+        try:
+            return av.read_checked(path, tool.owner, av.APPROVERS_MAX)
+        except av.FileCheck as e:
+            if not e.missing:
+                raise
+            return None
+
+    st = os.lstat(state.path)
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != tool.owner or st.st_mode & 0o077:
+        raise ToolError("unsafe executor state directory")
+    previous = snapshot()
+    print("Checks passed. Plan: show 24 new words, spot-check 4 of them, save undo, install and test the hash.")
+    if previous is not None:
+        print("This replaces the existing recovery phrase.")
+    tool.confirm()
+    chosen = [secrets.choice(words) for _ in range(WORDS)]
+    phrase = " ".join(chosen)
+    print(ALT_ON, end="", flush=True)
+    try:
+        for row in range(0, WORDS, 6):  # numbered, six to a line, like a seed phrase
+            print("   ".join(f"{i + 1:2d}. {chosen[i]}" for i in range(row, min(row + 6, WORDS))))
+        input("Write these 24 words down. They let you enrol a new key if you lose yours. "
+              "They are not stored anywhere in plain text and are never shown again. Press Enter when written.")
+        print("\033[2J\033[H", end="", flush=True)
+        positions = sorted(secrets.SystemRandom().sample(range(WORDS), CHECKS))
+        typed = read_back(tool, positions)
+    finally:
+        print(ALT_OFF, end="", flush=True)
+    same = all(hmac.compare_digest(t.encode(), chosen[p].encode()) for t, p in zip(typed, positions))
+    if not same:
+        bad = [str(p + 1) for t, p in zip(typed, positions) if t != chosen[p]]
+        raise ToolError(f"word mismatch at word {', '.join(bad)}; nothing written (run again: new words)")
+    with state.locked():
+        if snapshot() != previous:
+            raise ToolError("master changed during paper confirmation; nothing written")
+        tool.backup(path, 0o600)
+        print("Installing master.json", flush=True)
+        enroll.set_master(path, phrase, int(time.time()))
+        doc = canon.parse_canonical(snapshot())
+        if doc["spent_at"] is not None or not enroll.master_matches(doc, phrase):
+            raise ToolError("TEST failed: installed phrase hash does not match")
+    tool.alert("master_set")
+    print("TEST passed: installed master.json is checked, unspent and matches the written copy.")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (ToolError, enroll.EnrollRefused, av.Refused, av.FileCheck, OSError, ValueError, EOFError,
+            subprocess.SubprocessError) as e:
+        sys.exit(f"approve-master-set: {e}")

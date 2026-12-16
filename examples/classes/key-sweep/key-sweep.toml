@@ -1,0 +1,24 @@
+# The key sweep's site config (docs/key-sweep.md). Installed root-owned (0644) as /etc/<prefix>/key-sweep.toml; the
+# scan unit and keysweep/units.py read it. Unknown keys are errors. "~" expands against the user's home.
+
+user = "@OPERATOR@"                     # whose read access is swept: the scan runs as this user
+gitleaks = "/usr/local/bin/gitleaks"    # pinned in VENDOR.md
+roots = ["/home", "/srv", "/tmp", "/var/tmp"]   # the user's home is always added
+paths = []                              # more paths to sweep (example: ["/srv/shared"])
+schedule = ["Sun *-*-* 08:00:00"]       # OnCalendar= of the scan timer; the report follows the scan
+max_file_mb = 10                        # larger files are skipped
+git_history = true                      # also every commit (all refs) of each repository found under the roots
+git_jobs = 4                            # repositories scanned at once
+
+# Not scanned at all. Each with its reason (at least 20 characters). For what the framework itself manages and
+# hands out through its doors, and for bulk folders that hold no credential.
+[[exclude]]
+path = "/srv/pub"
+reason = "job classes' publish folders: framework-managed output, swept per class by the read sweep"
+
+# Findings that are there by design. Each matches on path (equal, under, or a glob), rule (a gitleaks rule id) and
+# fingerprint (as the report prints it), every key it names; path or fingerprint is required.
+[[allow]]
+path = "~/.kube/config"
+rule = "kubernetes-secret-yaml"
+reason = "a read-only service account scoped to two namespaces, by design (example)"

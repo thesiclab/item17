@@ -1,0 +1,35 @@
+# Example 9: wallet-subs, the wallet door's subscriptions (docs/wallet.md, Subscriptions). Agent-free: once a day it
+# asks the wallet signer to pay every subscription that is due and posts one Telegram line per payment (a receipt) or
+# failure. Route wallet-subs has two fixed calls and no parameters; agentgateway adds the wallet door's sealed bearer,
+# and the chain's per-payee allowance (Roles) is the limit. Needs the wallet door installed and [ports] wallet in
+# site.toml. Shows: a core route without parameters, a text route for receipts. Values are fake.
+schema = 1
+class = "wallet-subs"
+uid = 20080
+description = "Wallet subscriptions: pay what is due once a day, one Telegram receipt each"
+command = ["@PY@", "-I", "@FW_LIB@/jobs/wallet_subs/pay.py"]
+
+[helpers]
+# lists the subscriptions through the route and posts the counts; pays nothing
+test = ["@PY@", "-I", "@FW_LIB@/jobs/wallet_subs/pay.py", "--test"]
+
+[schedule]
+on_calendar = ["*-*-* 09:05:00"]
+
+[token]
+ttl_seconds = 900
+
+[sandbox]
+runtime_max_sec = 600
+
+[routes.wallet-subs]
+
+[routes.telegram]
+target = "wallet-subs"                  # configure [telegram.targets] in site.toml
+verbs = ["sendMessage"]
+max_bytes = 1000
+content = "text"
+
+[quota]
+requests_per_minute = 10
+max_connections = 1

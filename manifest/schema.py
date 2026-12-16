@@ -8,13 +8,16 @@ Validation is strict: unknown keys are errors, so a typo cannot silently widen o
 from __future__ import annotations
 
 import ipaddress
+import json
 import os
 import re
 import tomllib
 from dataclasses import dataclass, field
+from datetime import date, time
 from typing import Any
 
-from common import config
+from common import config, paths
+from heal.names import AGENT_CLASS as HEAL_AGENT_CLASS
 
 
 
@@ -49,6 +52,8 @@ def _site_values(s: "config.Site | None" = None) -> dict:
         "CLAUDE_BIN": s.v("claude", "bin"),
         "CLAUDE_SETTINGS": f"{fw}/install/claude/job-settings.json",
         "CLAUDE_SETTINGS_EDIT": f"{fw}/install/claude/job-settings-edit.json",
+        "CLAUDE_SETTINGS_AGENT": f"{fw}/install/claude/job-settings-agent.json",
+        "CLAUDE_SETTINGS_HEAL": f"{fw}/install/claude/job-settings-heal.json",
         "PRIVATE_DIR": os.environ.get(f"{s.env_prefix}_PRIVATE_DIR", f"{s.etc}/private"),
         "EDIT_TOOL_CLASSES": tuple(s.v("classes", "edit_tool")),
         # a class whose own queue keeps another name: class -> queue name ([classes] queue_names)
@@ -85,6 +90,8 @@ HOST_RE = re.compile(r"^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z
 WORD_RE = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,40}$")
 ONCAL_RE = re.compile(r"^[A-Za-z0-9*:,./ ~-]{1,80}$")
 ABS_PATH_RE = re.compile(r"^/[A-Za-z0-9._/@+-]*$")
+CODE_ROOT_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*(?:/[A-Za-z0-9_][A-Za-z0-9._-]*)*")
+CODE_ROOTS_MAX = 16
 SPAN_RE = re.compile(r"^[0-9]{1,6}(ms|s|min|h|d)$")   # systemd time span, one unit (AccuracySec=)
 READER_RE = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
 # a unit the class may read the journal of through i17-jread (jread/jread.py UNIT_RE, no glob)
@@ -322,8 +329,12 @@ class Manifest:
     after_run: str = ""
     # [sandbox.hardening_opt_out] name -> reason; names from HARDENING_OPT_OUTS (generate.EXTRA_HARDENING)
     hardening_opt_out: dict = field(default_factory=dict)
+    agent: dict | None = None   # [agent]: headless model runner for a one-shot job
+    rotating_credential: str = ""   # [credentials] rotating in site.toml, not a grant in the manifest
     source: str = ""
     raw: dict = field(default_factory=dict, repr=False)
+    code_roots: list[str] = field(default_factory=list)   # release-relative files and directories
+    private_code: str = ""   # the class's configured private part, if a code root uses it
 
     # ---- derived names
     @property
@@ -376,12 +387,33 @@ class Manifest:
 
     @property
     def queue_path_unit(self) -> str | None:
-        """i17-job-<class>-<helper>.path for schedule.queue_trigger."""
-        return f"{_v('PREFIX')}-job-{self.job_class}-{self.queue_trigger}.path" if self.queue_trigger else None
+        """The path unit for schedule.queue_trigger, which starts the main command or a helper."""
+        if not self.queue_trigger:
+            return None
+        return self.queue_target_unit.removesuffix(".service") + ".path"
+
+    @property
+    def queue_target_unit(self) -> str:
+        if self.queue_trigger == "@main":
+            return self.unit
+        return f"{_v('PREFIX')}-job-{self.job_class}-{self.queue_trigger}.service"
+
+    @property
+    def journal_reads(self) -> list[str]:
+        """The heal agent reads the healer's service scope, not arbitrary manifest units."""
+        if self.job_class != HEAL_AGENT_CLASS:
+            return self.journal_units
+        s = config.site()
+        return [*(f"{p}-*.service" for p in dict.fromkeys([s.prefix, *s.v("heal", "scope")])),
+                f"!{s.prefix}-sas*.service"]
 
     @property
     def claude_settings(self) -> str:
         """The job settings file this class's claude -p loads."""
+        if self.job_class == HEAL_AGENT_CLASS:
+            return _v('CLAUDE_SETTINGS_HEAL')
+        if self.agent and self.agent["engine"] == "claude":
+            return _v('CLAUDE_SETTINGS_AGENT')
         if self.routes.get("anthropic", {}).get("edit_tool"):
             return _v('CLAUDE_SETTINGS_EDIT')
         return _v('CLAUDE_SETTINGS')
@@ -448,12 +480,21 @@ def _route(name: str, d: dict, where: str) -> dict:
     if not isinstance(d, dict):
         raise ManifestError(f"{where}: expected a table")
     if name == "telegram":
-        _check_keys(d, {"chat_id", "topic", "max_bytes", "verbs", "content", "words", "link_hosts", "topics", "replies",
-                        "reactions"}, where)
-        chat = _req(d, "chat_id", str, where)
+        _check_keys(d, {"target", "chat_id", "topic", "max_bytes", "verbs", "content", "words", "link_hosts",
+                        "topics", "replies", "reactions"}, where)
+        if "target" in d:
+            target = _req(d, "target", str, where)
+            if "chat_id" in d or "topic" in d:
+                raise ManifestError(f"{where}.target: cannot combine with chat_id or topic")
+            destination = config.site().v("telegram", "targets").get(target)
+            if destination is None:
+                raise ManifestError(f"{where}.target: not configured in [telegram.targets]")
+            chat, topic = str(destination["chat_id"]), destination.get("topic", 0)
+        else:
+            chat = _req(d, "chat_id", str, where)
+            topic = _opt(d, "topic", int, 0, where)
         if not TOPIC_ID_RE.fullmatch(chat):
             raise ManifestError(f"{where}.chat_id: numeric chat id expected")
-        topic = _opt(d, "topic", int, 0, where)
         verbs = _strlist(d, "verbs", where, default=("sendMessage",))
         for v in verbs:
             if v not in ("sendMessage", "sendDocument"):
@@ -533,6 +574,11 @@ def _route(name: str, d: dict, where: str) -> dict:
         if _opt(d, "edit_tool", bool, False, where):
             out["edit_tool"] = True
         return out
+    if name in ("webpush", "wallet-subs"):
+        # webpush: a payload-free Web Push to Chrome's push service, pass-through; wallet-subs: the wallet signer's
+        # list and pay-due calls (gate/verbs.py). No parameters.
+        _check_keys(d, set(), where)
+        return {}
     if name == "fetch":
         _check_keys(d, {"hosts", "max_bytes"}, where)
         hosts = PRIVATE_LIST if d.get("hosts") == PRIVATE_LIST else _strlist(d, "hosts", where, HOST_RE)
@@ -612,9 +658,9 @@ def _span_seconds(span: str) -> float:
 
 TOP_KEYS = {"schema", "class", "uid", "description", "command", "helpers", "enabled", "schedule", "token",
             "sandbox", "io", "routes", "adapters", "quota", "credentials", "environment", "stop_post", "service",
-            "after_run"}
+            "after_run", "agent"}
 SANDBOX_KEYS = {"private_network", "ip_address_allow", "bind_read_only", "bind_read_write", "runtime_max_sec",
-                "read_everything", "idle_priority", "forward", "hardening_opt_out"}
+                "read_everything", "idle_priority", "forward", "hardening_opt_out", "code_roots"}
 # The default hardening a manifest may drop, each only with a reason ([sandbox.hardening_opt_out]); the generator's
 # base list (generate.HARDENING) can never be dropped. Kept equal to generate.EXTRA_HARDENING (a test).
 HARDENING_OPT_OUTS = ("PrivateIPC", "MemoryDenyWriteExecute", "SystemCallFilterPrivileged", "SystemCallFilterResources",
@@ -753,7 +799,7 @@ def _under_code_prefix(path: str) -> bool:
 
 
 def _check_framework_code(argv, where: str) -> None:
-    """A read_everything class runs only root-owned framework code, in one of two exact shapes:
+    """A class with a privileged capability runs root-owned framework code in one of two shapes:
     [<python>, "-I", <script under the framework tree>, args...] or [<executable under the framework tree>, args...].
     The script is the program Python runs, never a later argument: -c, -m and other options before it are refused,
     and a path with "..", "." or a link out of the tree is refused."""
@@ -762,11 +808,133 @@ def _check_framework_code(argv, where: str) -> None:
     prefix = _v('READ_EVERYTHING_CODE_PREFIX')
     if argv[0] == _v('PY'):
         if len(argv) < 3 or argv[1] != "-I" or not _under_code_prefix(argv[2]):
-            raise ManifestError(f"{where}: a read_everything class runs [{_v('PY')}, -I, <script under {prefix}>, ...] "
+            raise ManifestError(f"{where}: expected [{_v('PY')}, -I, <script under {prefix}>, ...] "
                                 f"(root-owned framework code), not {argv[:3]}")
     elif not _under_code_prefix(argv[0]):
-        raise ManifestError(f"{where}: a read_everything class runs {_v('PY')} or framework code under {prefix} only, "
-                            f"not {argv[0]}")
+        raise ManifestError(f"{where}: expected root-owned framework code under {prefix}, not {argv[0]}")
+
+
+def _agent(d, w: str, *, command, binds_ro, rms, routes, publishes) -> dict:
+    where = f"{w}.agent"
+    if not isinstance(d, dict):
+        raise ManifestError(f"{where}: expected a table")
+    _check_keys(d, {"engine", "brief", "time_limit_sec", "model", "notify"}, where)
+    engine = _req(d, "engine", str, where)
+    if engine not in ("claude", "codex"):
+        raise ManifestError(f'{where}.engine: use "claude" or "codex"')
+    brief = _req(d, "brief", str, where)
+    if not ABS_PATH_RE.fullmatch(brief) or brief.startswith("//") or os.path.normpath(brief) != brief:
+        raise ManifestError(f"{where}.brief: use an absolute, normalized file path")
+    bound = any(brief == b.rstrip("/") or brief.startswith(b.rstrip("/") + "/") for b in binds_ro)
+    under_home = brief == _v('AGENT_HOME') or brief.startswith(_v('AGENT_HOME') + "/")
+    if not bound and (under_home or not (brief.startswith("/usr/local/") or _under_code_prefix(brief))):
+        raise ManifestError(f"{where}.brief: put the file under the framework tree, /usr/local, or a "
+                            "sandbox.bind_read_only path (operator home requires a read-only bind)")
+    limit = _req(d, "time_limit_sec", int, where)
+    if limit < 60 or limit + 120 > rms:
+        raise ManifestError(f"{where}.time_limit_sec: at least 60 and at least 120 below sandbox.runtime_max_sec")
+    model = _opt(d, "model", str, "", where)
+    if model and not re.fullmatch(r"[A-Za-z0-9._:-]{1,64}", model):
+        raise ManifestError(f"{where}.model: use 1–64 letters, digits, or . _ : - (or leave empty)")
+    notify = _opt(d, "notify", bool, False, where)
+    route = "anthropic" if engine == "claude" else "openai"
+    if route not in routes:
+        raise ManifestError(f"{where}.engine: {engine} needs [routes.{route}]")
+    if engine == "codex" and "anthropic" in routes:
+        raise ManifestError(f"{where}.engine: remove [routes.anthropic] for a codex agent")
+    if notify and "telegram" not in routes:
+        raise ManifestError(f"{where}.notify: add [routes.telegram] or set notify = false")
+    if not publishes:
+        raise ManifestError(f"{where}: set io.publishes = true for the report")
+    runner = [_v('PY'), "-I", _v('READ_EVERYTHING_CODE_PREFIX') + "tools/agent_job.py"]
+    if command != runner:
+        raise ManifestError(f"{w}.command: an agent job must use exactly {runner}")
+    return {"engine": engine, "brief": brief, "time_limit_sec": limit, "model": model, "notify": notify}
+
+
+def _within(path: str, root: str) -> bool:
+    return path == root or path.startswith(root + "/")
+
+
+def _release_path(value: str, where: str, roots: list[str], store: str, run: str, private_store: str) -> str | None:
+    if not value.startswith("/"):
+        return None
+    # Check both spellings so //, /./ and .. cannot bypass the release path rules.
+    normal = os.path.normpath("/" + value.lstrip("/"))
+    if not any(_within(p, base) for p in (value, normal) for base in (store, private_store)):
+        return normal
+    if normal != value:
+        raise ManifestError(f"{where}: release path {value!r} is not normalized")
+    if not _within(value, run):
+        raise ManifestError(f"{where}: use the stable release path {run}, not a store path")
+    rel = value[len(run) + 1:]
+    if not CODE_ROOT_RE.fullmatch(rel) or not any(_within(rel, root) for root in roots):
+        raise ManifestError(f"{where}: {value!r} is not a path inside sandbox.code_roots")
+    return normal
+
+
+def _check_release_paths(m: Manifest, w: str, custom_unit: bool) -> None:
+    s = config.site()
+    layout = paths.table(s)
+    store, run, private_store = (layout[key] for key in ("JOBS_STORE", "JOBS_RUN", "JOBS_PRIVATE_STORE"))
+    enabled = s.v("jobs_store", "enabled")
+    if m.code_roots:
+        if not enabled:
+            raise ManifestError(f"{w}.sandbox.code_roots: requires [jobs_store] enabled = true")
+        if m.read_everything or custom_unit:
+            raise ManifestError(f"{w}.sandbox.code_roots: requires a standard job sandbox without read_everything")
+        if "test" not in m.helpers:
+            raise ManifestError(f"{w}.sandbox.code_roots: requires an explicit helpers.test command")
+        private_parts = s.v("jobs_store", "private_parts")
+        for root in m.code_roots:
+            part = root.partition("/")[0]
+            if part in private_parts:
+                if part != m.job_class:
+                    raise ManifestError(f"{w}.sandbox.code_roots: private part {part!r} belongs to another class")
+                m.private_code = part
+
+    home = s.operator_home.rstrip("/")
+    legacy = ()
+    if m.code_roots:
+        legacy = (home + "/jobs", *(p.rstrip("/") for p in s.v("operator", "job_code_dirs") if p.rstrip("/") != home))
+    for bind in (*m.bind_read_only, *m.bind_read_write):
+        path = bind.rstrip("/")
+        if any(_within(path, base) or (enabled and _within(base, path)) for base in (store, private_store)):
+            raise ManifestError(f"{w}.sandbox: {bind}: the release store is bound by the generator, never by a manifest")
+        if any(_within(path, base) or _within(base, path) for base in legacy):
+            raise ManifestError(f"{w}.sandbox: {bind}: a job with code_roots cannot bind legacy job code")
+
+    commands = [("command", m.command), *((f"helpers.{name}", argv) for name, argv in m.helpers.items())]
+    if m.stop_post:
+        commands.append(("stop_post", m.stop_post))
+    for field, argv in commands:
+        where = f"{w}.{field}"
+        for value in argv:
+            normal = _release_path(value, where, m.code_roots, store, run, private_store)
+            if normal is not None and any(_within(normal, base) for base in legacy):
+                raise ManifestError(f"{where}: {value}: a job with code_roots cannot use legacy job code")
+        if m.code_roots and any(a.startswith("/") and _within(os.path.normpath("/" + a.lstrip("/")), home)
+                                for a in entry_point(argv)):
+            raise ManifestError(f"{where}: a job with code_roots cannot run code from the operator's home")
+    if m.agent:
+        where = f"{w}.agent.brief"
+        brief = m.agent["brief"]
+        _release_path(brief, where, m.code_roots, store, run, private_store)
+        if any(_within(brief, base) for base in legacy):
+            raise ManifestError(f"{where}: a job with code_roots cannot use legacy job code")
+    current = layout["JOBS_CURRENT"] + "/"
+    for key, value in m.environment.items():
+        where = f"{w}.environment.{key}"
+        if value.startswith(current):
+            rel = value[len(current):]
+            if not enabled or custom_unit:
+                raise ManifestError(f"{where}: release data requires an enabled jobs store and a standard job sandbox")
+            if "test" not in m.helpers:
+                raise ManifestError(f"{where}: release data requires an explicit helpers.test command")
+            if not CODE_ROOT_RE.fullmatch(rel) or rel.partition("/")[0] in s.v("jobs_store", "private_parts"):
+                raise ManifestError(f"{where}: expected a normalized public release data path")
+        else:
+            _release_path(value, where, m.code_roots, store, run, private_store)
 
 
 # helper names that would collide with a unit the framework makes itself: <prefix>-job-<class>-shell.service is the
@@ -856,6 +1024,9 @@ def parse(data: dict, source: str = "") -> Manifest:
 
     sb = data.get("sandbox", {})
     _check_keys(sb, SANDBOX_KEYS.union(*[set(getattr(e, "sandbox_keys", ())) for e in exts]), f"{w}.sandbox")
+    code_roots = _strlist(sb, "code_roots", f"{w}.sandbox", CODE_ROOT_RE)
+    if len(code_roots) > CODE_ROOTS_MAX:
+        raise ManifestError(f"{w}.sandbox.code_roots: at most {CODE_ROOTS_MAX} paths")
     opt_in = sb.get("hardening_opt_out", {})
     if not isinstance(opt_in, dict):
         raise ManifestError(f"{w}.sandbox.hardening_opt_out: a table of name = \"reason\"")
@@ -917,6 +1088,8 @@ def parse(data: dict, source: str = "") -> Manifest:
     journal_units = _strlist(io, "journal_units", f"{w}.io", JOURNAL_UNIT_RE)
     if len(journal_units) > 16:
         raise ManifestError(f"{w}.io.journal_units: at most 16")
+    if cls == HEAL_AGENT_CLASS and (journal_units or unit_results):
+        raise ManifestError(f"{w}.io: heal-agent journal reads come from the healer's scope")
     reads_pub = _strlist(io, "reads_pub", f"{w}.io", CLASS_RE)
     submits = _strlist(io, "submits_to", f"{w}.io", CLASS_RE)
     publishes = _opt(io, "publishes", bool, False, f"{w}.io")
@@ -938,6 +1111,17 @@ def parse(data: dict, source: str = "") -> Manifest:
         if name not in registry.routes():
             raise ManifestError(f"{w}.routes: unknown route {name!r} (known: {', '.join(registry.routes())})")
         routes[name] = _route(name, d, f"{w}.routes.{name}")
+    agent = None
+    if "agent" in data:
+        for key in ("service", "stop_post", "after_run"):
+            if key in data:
+                raise ManifestError(f"{w}.{key}: remove it for an [agent] one-shot job")
+        if "queue_trigger" in data.get("schedule", {}):
+            raise ManifestError(f"{w}.schedule.queue_trigger: remove it for an [agent] one-shot job")
+        if not private_network or forward:
+            raise ManifestError(f"{w}.sandbox: [agent] needs private_network = true and no forwarders (gateway only)")
+        agent = _agent(data["agent"], w, command=command, binds_ro=binds_ro, rms=rms, routes=routes,
+                       publishes=publishes)
     adapters = _strlist(data, "adapters", w)
     for a in adapters:
         if a in registry.route_adapters():
@@ -950,9 +1134,22 @@ def parse(data: dict, source: str = "") -> Manifest:
     creds = data.get("credentials", {})
     _check_keys(creds, {"raw"}, f"{w}.credentials")
     raw = _strlist(creds, "raw", f"{w}.credentials")
+    rotation = config.site().v("credentials", "rotating")
+    rotating = ""
     for c in raw:
         if c not in _v('RAW_CREDENTIALS'):
             raise ManifestError(f"{w}.credentials.raw: {c!r} is not in [credentials] raw of site.toml")
+        if c in rotation:
+            if rotation[c] != cls:
+                raise ManifestError(f"{w}.credentials.raw: {c!r} is a rotating credential of class {rotation[c]} only")
+            if rotating:
+                raise ManifestError(f"{w}.credentials.raw: at most one rotating credential per class")
+            rotating = c
+    if rotating:
+        for what, argv in [("command", command)] + [(f"helpers.{h}", c) for h, c in helpers.items()]:
+            _check_framework_code(argv, f"{w}.{what}")
+        if data.get("stop_post"):
+            raise ManifestError(f"{w}.stop_post: not allowed with a rotating credential")
     if read_everything:
         # the design: only job-backup, never on the job network, only with its own restic credential,
         # and only running root-owned framework code (helpers too).
@@ -992,6 +1189,8 @@ def parse(data: dict, source: str = "") -> Manifest:
         if after_run == queue_trigger:
             raise ManifestError(f"{w}.after_run: helper {after_run} is the queue trigger")
     service = _service(data.get("service"), w)
+    if rotating and service and service["ingress"]:
+        raise ManifestError(f"{w}.service.ingress: not allowed with the private rotating directory")
     if path_changed and service is not None:
         raise ManifestError(f"{w}.schedule.path_changed: not for a [service] class")
     # plugins of the site package (e.g. a full-screen browser class kind): each parses its own tables and refuses what its kind
@@ -1008,6 +1207,8 @@ def parse(data: dict, source: str = "") -> Manifest:
         if v is not None:
             ext[e.name] = v
     exclusive = [e.name for e in exts if e.name in ext and getattr(e, "class_kind", False)]
+    if agent and (exclusive or any(getattr(e, "own_unit", False) for e in exts if e.name in ext)):
+        raise ManifestError(f"{w}.agent: use the standard one-shot unit, not a site class kind")
     if (forward or (service and service["ingress"])) and not private_network:
         raise ManifestError(f"{w}: forwarders and ingress are for PrivateNetwork classes")
     if service is not None:
@@ -1029,13 +1230,22 @@ def parse(data: dict, source: str = "") -> Manifest:
         if k in (f"{ep}_HEARTBEAT", f"{ep}_GW", f"{ep}_GATE_SOCKET", f"{ep}_INGRESS_DIR") or k.startswith(f"{ep}_FORWARD_") or k in ("HOME", "PATH", "LD_PRELOAD", "LD_LIBRARY_PATH", "PYTHONPATH", "CLAUDE_CONFIG_DIR",
                  "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "NODE_OPTIONS") or k.startswith("XDG_"):
             raise ManifestError(f"{w}.environment: {k} is set by the generator or forbidden")
+        if rotating and (k == f"{ep}_ROTATING_DIR" or k.startswith("LD_") or
+                         k in ("GLIBC_TUNABLES", "GCONV_PATH", "LOCPATH", "INVOCATION_ID")):
+            raise ManifestError(f"{w}.environment: {k} is reserved for a class with a root stop hook")
+        if agent and (k.startswith(f"{ep}_AGENT_") or k in {
+            f"{ep}_{suffix}" for suffix in ("CLASS", "PUB_DIR", "CLAUDE_BIN", "CLAUDE_SETTINGS", "CODEX_BIN")
+        } or k == "STATE_DIRECTORY"):
+            raise ManifestError(f"{w}.environment: {k} is set by the agent job unit")
 
     for rname in test_without:
         if rname not in routes:
             raise ManifestError(f"{w}.token.test_without: {rname} is not a route of this class")
     if queue_trigger:
-        if queue_trigger not in helpers or queue_trigger == "test":
-            raise ManifestError(f"{w}.schedule.queue_trigger: {queue_trigger!r} is not a helper of this class (nor test)")
+        if queue_trigger != "@main" and (queue_trigger not in helpers or queue_trigger == "test"):
+            raise ManifestError(f"{w}.schedule.queue_trigger: expected '@main' or a helper other than test")
+        if queue_trigger == "@main" and path_changed:
+            raise ManifestError(f"{w}.schedule: queue_trigger = '@main' and path_changed use the same path unit")
         if queue_trigger in helper_schedules:
             raise ManifestError(f"{w}.schedule.queue_trigger: helper {queue_trigger} also has a timer")
         if not _opt(io, "consumes_queue", bool, False, f"{w}.io"):
@@ -1052,6 +1262,10 @@ def parse(data: dict, source: str = "") -> Manifest:
                             f"loopback-only rule (this class keeps its ip_address_allow list)")
     if "anthropic" in routes and routes["anthropic"].get("edit_tool") and cls not in _v('EDIT_TOOL_CLASSES'):
         raise ManifestError(f"{w}.routes.anthropic.edit_tool: only class(es) {', '.join(_v('EDIT_TOOL_CLASSES'))}")
+    if "slack-socket" in routes and cls != config.site().v("slack_socket", "class"):
+        raise ManifestError(f"{w}.routes.slack-socket: only the class named in [slack_socket] class receives the events")
+    if "slack-socket" in routes and not _opt(io, "consumes_queue", bool, False, f"{w}.io"):
+        raise ManifestError(f"{w}.routes.slack-socket: needs io.consumes_queue = true (the events land in its queue)")
     m = Manifest(
         job_class=cls, uid=uid, description=_opt(data, "description", str, "", w), command=list(command),
         helpers=helpers, on_calendar=on_cal, persistent=persistent, accuracy_sec=accuracy,
@@ -1068,8 +1282,14 @@ def parse(data: dict, source: str = "") -> Manifest:
         environment=dict(env), stop_post=list(stop_post), service=service, forward=forward, source=source, raw=data,
         ext=ext, path_changed=path_changed, test_without=list(test_without),
         queue_trigger=queue_trigger, after_run=after_run, hardening_opt_out=hardening_opt_out,
+        agent=agent, code_roots=code_roots,
+        rotating_credential=rotating,
     )
-    if not own_unit(m):
+    custom_unit = own_unit(m)
+    if rotating and custom_unit:
+        raise ManifestError(f"{w}.credentials.raw: a rotating credential needs the standard job unit")
+    _check_release_paths(m, w, custom_unit)
+    if not custom_unit:
         _check_entry_points(m, w)
     return m
 
@@ -1129,6 +1349,48 @@ def load(path: str) -> Manifest:
     if base.endswith(".toml") and base not in ("job.toml", f"{m.job_class}.toml"):
         raise ManifestError(f"{path}: file name must be job.toml or {m.job_class}.toml")
     return m
+
+
+def _toml_string(value: str) -> str:
+    # TOML basic strings use JSON's escapes, and also require DEL to be escaped.
+    return json.dumps(value, ensure_ascii=False).replace("\x7f", r"\u007f")
+
+
+def _toml_value(value: Any) -> str:
+    # The values come from tomllib, including any nested tables owned by plugins.
+    if isinstance(value, str):
+        return _toml_string(value)
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (date, time)):
+        return value.isoformat()
+    if isinstance(value, list):
+        return "[" + ", ".join(map(_toml_value, value)) + "]"
+    if isinstance(value, dict):
+        return "{ " + ", ".join(f"{_toml_string(k)} = {_toml_value(v)}" for k, v in value.items()) + " }"
+    return str(value)  # TOML integers and floats (including inf and nan)
+
+
+def installed_manifest(m: Manifest) -> str:
+    """Render the bundle's manifest with the Telegram destination already validated by load()."""
+    routes = m.raw.get("routes", {})
+    telegram = routes.get("telegram", {})
+    if "target" not in telegram:
+        with open(m.source, encoding="utf-8") as f:
+            return f.read()
+
+    pinned = {k: v for k, v in telegram.items() if k != "target"}
+    grant = m.routes["telegram"]
+    pinned.update(chat_id=grant["chat_id"], topic=grant["topic"])
+    data = dict(m.raw, routes=dict(routes, telegram=pinned))
+
+    # Re-render data, not matching source lines: a route can also be an inline table or use dotted keys.
+    lines = [f"{_toml_string(k)} = {_toml_value(v)}" for k, v in data.items() if not isinstance(v, dict)]
+    for key, table in data.items():
+        if isinstance(table, dict):
+            lines.extend(("", f"[{_toml_string(key)}]"))
+            lines.extend(f"{_toml_string(k)} = {_toml_value(v)}" for k, v in table.items())
+    return "\n".join(lines) + "\n"
 
 
 def load_dir(path: str) -> dict[str, Manifest]:

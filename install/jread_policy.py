@@ -21,6 +21,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from manifest.schema import ManifestError, load_dir  # noqa: E402
+from jread import jread  # noqa: E402
 
 JOB_PREFIX = "job-"
 
@@ -29,17 +30,21 @@ LIFECYCLE_PREFIX = "lifecycle:"   # jread/jread.py: the last results of USER's s
 
 
 def job_entries(manifests: dict) -> dict[str, list[str]]:
-    return {m.user: list(m.journal_units) + [LIFECYCLE_PREFIX + u for u in m.unit_results]
-            for m in manifests.values() if m.journal_units or m.unit_results}
+    out = {}
+    for m in manifests.values():
+        rules = m.journal_reads + [LIFECYCLE_PREFIX + u for u in m.unit_results]
+        if rules:
+            out[m.user] = rules
+    return out
 
 
 def merged(policy: dict, manifests: dict) -> dict:
     readers = policy.get("readers") if isinstance(policy, dict) else None
     if not isinstance(readers, dict):
         raise ManifestError("policy has no readers table")
-    out = {u: list(p) for u, p in readers.items() if not u.startswith(JOB_PREFIX)}
+    out = {u: p for u, p in readers.items() if not u.startswith(JOB_PREFIX)}
     out.update(job_entries(manifests))
-    return {**{k: v for k, v in policy.items() if k != "readers"}, "readers": dict(sorted(out.items()))}
+    return {**policy, "readers": dict(sorted(out.items()))}
 
 
 def differences(policy: dict, manifests: dict) -> list[str]:
@@ -73,11 +78,15 @@ def main(argv=None) -> int:
     a = ap.parse_args(argv)
     pol_path, man_dir = _p(a.root, a.policy), _p(a.root, a.manifests)
     try:
-        with open(pol_path) as f:
-            policy = json.load(f)
+        try:
+            with open(pol_path) as f:
+                policy = json.load(f)
+        except FileNotFoundError:
+            policy = {"readers": {}}
         ms = load_dir(man_dir)
         new = merged(policy, ms)
-    except (OSError, ValueError, ManifestError) as e:
+        jread.check_policy(new)
+    except (OSError, ValueError, ManifestError, jread.Refused) as e:
         print(f"jread_policy: {e}", file=sys.stderr)
         return 1
     before, after = policy.get("readers", {}), new["readers"]

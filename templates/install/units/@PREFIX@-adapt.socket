@@ -5,6 +5,10 @@
 [Unit]
 Description=@PREFIX_TITLE@ Telegram shim port (held for @PREFIX@-adapt.service)
 Before=@PREFIX@-adapt.service
+After=@PREFIX@-nft.service
+Requires=@PREFIX@-nft.service
+BindsTo=@PREFIX@-nft.service
+PartOf=@PREFIX@-nft.service
 
 [Socket]
 ListenStream=127.0.0.1:@PORT_TELEGRAM_SHIM@

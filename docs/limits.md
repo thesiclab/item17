@@ -28,6 +28,11 @@ not make root on the box safe, and it cannot stop a job from misusing what its o
   signal that something was turned off.
   _What you can do:_ send the alerts somewhere the session cannot quietly silence (for example a Telegram chat with
   its own bot) and act on a missing line, not only on a red one.
+- **The approval socket trusts the operator's user.** Any program running as the operator user can ask what the
+  operator's terminal asks: list the cards, request the window or a looser tier, lock up, cancel. None of that
+  approves anything: only a touch of an enrolled key does (the recovery phrase only enrols a key, at the
+  terminal). A desk touch is presence only and signs the waiting record the card shows: if the card is not what you
+  asked for, cancel instead of touching.
 
 ## 2. Secrets and the TPM
 
@@ -144,9 +149,12 @@ Measured on Ubuntu 24.04, kernel 6.8, systemd 255 built without `BPF_FRAMEWORK`.
 - **It has gaps.** Cron jobs on distributions whose cron PAM stack runs pam_systemd may land in an allowed
   `session-*.scope` (unverified). A system unit with `User=<operator>` passes the nft rule (the nightly check flags it).
   Code running as the operator can start a scope with a name the secret guard allows.
-- **A manual `nft -f` that flushes our tables** is caught only by the negative test (every 10 minutes). A reload of
-  `nftables.service` reloads our table right after it, and a stop or restart takes our nft unit and agentgateway with
-  it. Starting `nftables.service` later, when it was not running, is caught by the negative test too.
+- **A manual `nft -f` that flushes our tables** is caught only by the negative test (every 10 minutes). The installed
+  `nftables.service` reload override stops protected listeners before loading `/etc/nftables.conf`, restores the gateway
+  and configured Git UID tables, and restarts only previously active listeners after all loads succeed. A failed load
+  leaves them stopped. Host stop/restart also takes the protected units with it. Custom host reload commands must retain
+  this guarded sequence; the generated override owns the distribution's default reload command. Starting
+  `nftables.service` later, when it was not running, is caught by the negative test too.
 
 ## 8. Adapters and cloud IAM
 
@@ -161,6 +169,8 @@ Measured on Ubuntu 24.04, kernel 6.8, systemd 255 built without `BPF_FRAMEWORK`.
 - **Routes beyond `telegram`, `anthropic`, `fetch` and `mcp` come from a site package.** The release ships one sample
   adapter (Zabbix) and the optional AWS EBS adapter, and no other route. A route you write is only as narrow as its
   verbs.
+- **An agent job's brief is not a security boundary.** Its engine runs with the class user's file access and can use
+  the routes granted to that class. See [agent jobs](agent-jobs.md).
 
 ## 9. Where it runs
 

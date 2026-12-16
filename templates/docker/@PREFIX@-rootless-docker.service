@@ -1,0 +1,29 @@
+[Unit]
+Description=Rootless Docker for @OPERATOR@
+Requires=@DOCKER_EGRESS_LOADER@
+After=@DOCKER_EGRESS_LOADER@
+StartLimitIntervalSec=120
+StartLimitBurst=3
+
+[Service]
+Type=notify
+NotifyAccess=all
+User=@OPERATOR@
+Group=@OPERATOR@
+Slice=@DOCKER_SLICE@
+Delegate=yes
+KillMode=mixed
+TasksMax=infinity
+RuntimeDirectory=@PREFIX@-rootless-docker
+RuntimeDirectoryMode=0700
+Environment=@DOCKER_ENVIRONMENT@
+IPAddressDeny=any
+IPAddressAllow=@DOCKER_IP_ALLOW@
+InaccessiblePaths=-/run/docker.sock
+ExecStartPre=+@PY@ -I @FW_LIB@/install/egress/operator_egress.py require-docker
+ExecStart=@DOCKER_LIB@/bin/dockerd-rootless.sh --config-file=@DOCKER_ETC@/daemon.json
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

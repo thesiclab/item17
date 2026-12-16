@@ -1,0 +1,35 @@
+# Optional heal-agent class (docs/heal.md). Render for the site and allocate a free job UID before installing.
+schema = 1
+class = "heal-agent"
+uid = 20090
+description = "Triage failed units and leave verdicts for the healer"
+command = ["@PY@", "-I", "@FW_LIB@/jobs/heal_agent/agent.py"]
+
+[helpers]
+test = ["@PY@", "-I", "@FW_LIB@/jobs/heal_agent/agent.py", "--test"]
+
+[schedule]
+queue_trigger = "@main"
+on_boot_sec = "5min"
+on_unit_active_sec = "15min"
+
+[token]
+max_lifetime_seconds = 7200
+
+[sandbox]
+runtime_max_sec = 7200
+# If the entry files you want to inspect are hidden by ProtectHome, bind only their code folder read-only here.
+
+[sandbox.hardening_opt_out]
+MemoryDenyWriteExecute = "The pinned Claude Code runtime requires writable and executable memory for its JIT."
+
+[io]
+consumes_queue = true
+submits_to = ["@HEAL_VERDICT_QUEUE_NAME@"]
+# jread grants the healer's site scope to this class; no arbitrary units can be added here.
+
+[routes.anthropic]
+betas = ["@claude-code"]
+
+[credentials]
+raw = ["claude-token"]

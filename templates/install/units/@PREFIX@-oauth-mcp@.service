@@ -1,0 +1,48 @@
+[Unit]
+Description=@PREFIX_TITLE@ read-only OAuth MCP relay (%i)
+After=network-online.target @PREFIX@-nft.service
+Wants=network-online.target
+BindsTo=@PREFIX@-nft.service
+PartOf=@PREFIX@-nft.service
+
+[Service]
+User=@PREFIX@-agw
+Group=@PREFIX@-agw
+WorkingDirectory=@FW_LIB@
+ExecStart=@PY@ -m agentgateway.oauth_relay %i /run/@PREFIX@-oauth-%i
+LoadCredentialEncrypted=wrap:/etc/credstore.encrypted/@PREFIX@-agw/oauth-%i/wrap
+LoadCredentialEncrypted=tls-key:/etc/credstore.encrypted/@PREFIX@-agw/oauth-%i/tls-key
+LoadCredentialEncrypted=mcp-hop-%i:/etc/credstore.encrypted/@PREFIX@-agw/mcp-hop-%i
+RuntimeDirectory=@PREFIX@-oauth-%i
+RuntimeDirectoryMode=0700
+BindPaths=/etc/credstore.encrypted/@PREFIX@-agw/oauth-%i/state:/run/@PREFIX@-oauth-%i
+UMask=0077
+LimitCORE=0
+StandardOutput=null
+StandardError=null
+Environment=PYTHONDONTWRITEBYTECODE=1 PYTHONNOUSERSITE=1
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+ProtectProc=invisible
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+IPAddressDeny=link-local multicast
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallFilter=@system-service
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

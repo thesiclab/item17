@@ -1,4 +1,4 @@
-"""item17 seal, pin, pin-claude, close, egress-lock, undo.
+"""item17 seal, pin, pin-claude, close, egress-lock, docker-install, undo.
 
 seal <name> --for gateway|alert|class:<c>|adapter:<service>
     reads the value from stdin (or a hidden prompt) when the script runs, pipes it into `systemd-creds encrypt` (host
@@ -31,6 +31,7 @@ import re
 from cli import preflight
 from cli.script import Bundle, state_dir
 from common import config
+from common import paths
 
 NAME_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
 CLASS_RE = re.compile(r"^[a-z][a-z0-9-]{0,30}$")
@@ -55,12 +56,15 @@ def seal_target(s: "config.Site", name: str, target: str) -> dict:
                 "dropin_dir": ""}
     if target.startswith("class:"):
         cls = target.split(":", 1)[1]
-        if not CLASS_RE.fullmatch(cls):
+        rotating_owner = s.v("credentials", "rotating").get(name)
+        if rotating_owner is not None and cls != rotating_owner:
+            raise OpError(f"{name} is a rotating credential of class {rotating_owner} only")
+        if rotating_owner is None and not CLASS_RE.fullmatch(cls):
             raise OpError(f"bad class name {cls!r}")
-        raw = s.data.get("credentials", {}).get("raw", {})
+        raw = s.v("credentials", "raw")
         if name not in raw:
             raise OpError(f"{name} is not a raw credential the site allows ([credentials.raw] in site.toml)")
-        return {"path": f"/etc/credstore.encrypted/job-{cls}/{name}", "cred_name": name, "service": "",
+        return {"path": f"{paths.table(s)['CREDSTORE']}/job-{cls}/{name}", "cred_name": name, "service": "",
                 "dropin_dir": ""}
     if target.startswith("adapter:"):
         svc = target.split(":", 1)[1]
@@ -81,6 +85,7 @@ def build_seal(s: "config.Site", name: str, target: str, pcrs: str | None = None
     b.var("NEGTEST", negtest or f"{s.fw_lib}/install/agw-negtest.sh")
     b.var("NAME", t["cred_name"])
     b.var("CRED", t["path"])
+    b.var("CLASS_SEAL", "1" if target.startswith("class:") else "0")
     b.var("SERVICE", t["service"])
     b.var("DROPIN_DIR", t["dropin_dir"])
     b.var("PCRS", "" if pcrs is None else pcrs)
@@ -113,18 +118,36 @@ fi
         b.plan += ["restart $SERVICE"]
     b.undo = r"""echo "Will: put back the sealed file $CRED as it was before $TS (or remove it), rewrite the drop-in, restart."
 confirm
-if [[ -e "$STATE/sealed-$NAME-$TS" ]]; then install -m 0600 "$STATE/sealed-$NAME-$TS" "$ROOT$CRED"; else rm -f "$ROOT$CRED"; fi
+if [[ "$CLASS_SEAL" == 1 ]]; then
+	install -d -m 0700 "${ROOT}${CRED%/*}"
+	lock_class_store
+fi
+if [[ -e "$STATE/sealed-$NAME-$TS" ]]; then
+	if [[ "$CLASS_SEAL" == 1 ]]; then
+		(
+			stage=$(mktemp "${ROOT}${CRED%/*}/.seal-XXXXXXXX")
+			trap 'rm -f -- "$stage"' EXIT
+			install -m 0600 "$STATE/sealed-$NAME-$TS" "$stage"
+			publish_class_seal "$stage"
+		)
+	else
+		install -m 0600 "$STATE/sealed-$NAME-$TS" "$ROOT$CRED"
+	fi
+else
+	rm -f "$ROOT$CRED"
+fi
 # the folder this seal created, when it is empty again (#19)
 if [[ -e "$STATE/sealed-$NAME-$TS.newdir" ]]; then
-	rmdir -- "$(dirname "$ROOT$CRED")" 2>/dev/null || true
+	# Keep the class directory inode as the lock anchor, even when the last seal is removed.
+	if [[ "$CLASS_SEAL" != 1 ]]; then rmdir -- "${ROOT}${CRED%/*}" 2>/dev/null || true; fi
 	rm -f "$STATE/sealed-$NAME-$TS.newdir"
 fi
 """ + DROPIN + r"""if [[ -n "$DROPIN_DIR" ]]; then write_dropin; fi
 if [[ -n "$SERVICE" ]]; then root_cmd systemctl daemon-reload; root_cmd systemctl restart "$SERVICE.service" || true; fi
 echo "Undone."
 """
-    b.apply = DROPIN + r"""if [[ -e "$ROOT$CRED" ]]; then install -m 0600 "$ROOT$CRED" "$STATE/sealed-$NAME-$TS"; fi
-if [[ -t 0 ]]; then
+    b.undo_prelude = CLASS_SEAL
+    b.apply = DROPIN + CLASS_SEAL + r"""if [[ -t 0 ]]; then
 	read -r -s -p "value for $NAME (not shown): " VALUE </dev/tty; echo
 else
 	VALUE="$(cat)"
@@ -132,9 +155,20 @@ fi
 [[ -n "$VALUE" ]] || die "empty value; nothing sealed (undo not needed)"
 if [[ ! -d "$(dirname "$ROOT$CRED")" ]]; then : >"$STATE/sealed-$NAME-$TS.newdir"; fi
 install -d -m 0700 "$(dirname "$ROOT$CRED")"
+if [[ "$CLASS_SEAL" == 1 ]]; then lock_class_store; fi
+if [[ -e "$ROOT$CRED" ]]; then install -m 0600 "$ROOT$CRED" "$STATE/sealed-$NAME-$TS"; fi
 pcr_args=()
 if [[ "$PCRS_SET" == 1 ]]; then pcr_args=("--tpm2-pcrs=$PCRS"); fi
-printf '%s' "$VALUE" | systemd-creds encrypt "--with-key=$KEY" "${pcr_args[@]}" "--name=$NAME" - "$ROOT$CRED"
+if [[ "$CLASS_SEAL" == 1 ]]; then
+	(
+		stage=$(mktemp "${ROOT}${CRED%/*}/.seal-XXXXXXXX")
+		trap 'rm -f -- "$stage"' EXIT
+		printf '%s' "$VALUE" | systemd-creds encrypt "--with-key=$KEY" "${pcr_args[@]}" "--name=$NAME" - "$stage"
+		publish_class_seal "$stage"
+	)
+else
+	printf '%s' "$VALUE" | systemd-creds encrypt "--with-key=$KEY" "${pcr_args[@]}" "--name=$NAME" - "$ROOT$CRED"
+fi
 unset VALUE
 chmod 0600 "$ROOT$CRED"
 chown root:root "$ROOT$CRED" 2>/dev/null || true
@@ -161,6 +195,19 @@ fi
 """
     return b
 
+
+CLASS_SEAL = r"""lock_class_store() {
+	local dir="${ROOT}${CRED%/*}"
+	[[ ! -L "$dir" && $(stat -c %u:%a "$dir") == "$(id -u):700" ]] || die 'unsafe class credential store'
+	exec {CLASS_SEAL_FD}<"$dir"
+	flock -x "$CLASS_SEAL_FD"
+}
+publish_class_seal() {
+	[[ -s "$1" ]] || die 'empty encrypted credential'
+	chmod 0600 "$1"
+	mv -fT -- "$1" "$ROOT$CRED"
+}
+"""
 
 DROPIN = r"""write_dropin() { # the service's credential drop-in from the sealed files present (names only)
 	local d="$ROOT/etc/systemd/system/$SERVICE.service.d" c
@@ -360,7 +407,7 @@ SystemCallArchitectures=native
 
 def egress(s: "config.Site", uid: int):
     from install.egress import operator_egress
-    return operator_egress.Egress(s.prefix, s.operator, uid)
+    return operator_egress.Egress(s.prefix, s.operator, uid, s=s)
 
 
 def egress_table(s: "config.Site", uid: int | None = None) -> str:
@@ -373,6 +420,8 @@ def egress_units(s: "config.Site", uid: int) -> dict[str, str]:
     e = egress(s, uid)
     p, op, title = s.prefix, s.operator, s.prefix[:1].upper() + s.prefix[1:]
     mgr = f"user@{uid}.service"
+    load_args = " --recover-docker" if s.v("egress", "docker") else ""
+    wants = f"Wants={mgr}\n" if load_args else ""
     py = f"{s.python} -I {s.fw_lib}/install/egress/operator_egress.py"
     loader = f"""# item17 egress-lock: loads the nft table {e.table} (install/egress/operator_egress.py load): uid {op} may not
 # open network sockets from its user manager's app.slice, session.slice, background.slice or init.scope; the
@@ -383,13 +432,13 @@ def egress_units(s: "config.Site", uid: int) -> dict[str, str]:
 [Unit]
 Description={title} egress rule for {op}'s user manager (nft table {e.table})
 After={mgr} {p}-alert.service nftables.service
-PartOf={mgr}
+{wants}PartOf={mgr}
 OnFailure={p}-notify-fail@%n.service
 
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart={py} load
+ExecStart={py} load{load_args}
 ExecStop={py} delete
 TimeoutStartSec=120
 RuntimeDirectory={e.name}
@@ -451,11 +500,14 @@ def build_egress_lock(s: "config.Site", uid: int) -> Bundle:
     b.var("OP_UID", uid)
     e = egress(s, uid)
     b.var("TABLE", e.table)
-    b.var("TABLE_TEXT", e.render())
+    b.var("TABLE_TEXT", e.base().render())
+    b.array("DELETE_TABLE", [s.python, "-IB", f"{s.fw_lib}/install/egress/operator_egress.py", "delete"])
     from install.egress import operator_egress
     b.array("START_SLICES", operator_egress.start_slices_cmd(e))
     b.array("UNITS", [e.loader, f"{e.name}-verify.timer"])
     b.array("FILES", sorted(files))
+    n = paths.table(s)
+    b.array("DOCKER_FILES", [n["DOCKER_UNIT_FILE"], n["DOCKER_SLICE_FILE"]])
     b.array("REFUSED", list(REFUSED_SLICES))
     b.checks = r"""MGR="user.slice/user-$OP_UID.slice/user@$OP_UID.service"
 verdict() { # cgroup path -> refused | allowed
@@ -505,8 +557,15 @@ fi
     ]
     b.undo = r"""echo "Will: stop and disable ${UNITS[*]}, delete nft table inet $TABLE, remove ${FILES[*]}."
 confirm
+exec 9<"$ROOT/usr/local/lib"
+flock -xn 9 || die "another Docker transaction is running"
+for f in "${DOCKER_FILES[@]}"; do
+	[[ ! -e "$ROOT$f" && ! -L "$ROOT$f" ]] || die "undo Docker before removing the egress lock"
+done
+root_cmd env -u ITEM17_SITE "${DELETE_TABLE[@]}"
+root_cmd systemctl stop "${UNITS[1]}" "${UNITS[1]%.timer}.service" || true
 root_cmd systemctl disable --now "${UNITS[@]}" || true
-root_cmd nft delete table inet "$TABLE" 2>/dev/null || true
+root_cmd env -u ITEM17_SITE "${DELETE_TABLE[@]}"
 for f in "${FILES[@]}"; do rm -f "$ROOT$f"; done
 root_cmd systemctl daemon-reload
 echo "Undone: no egress lock."
@@ -519,6 +578,136 @@ root_cmd systemctl enable --now "${UNITS[@]}"
 for u in "${UNITS[@]}"; do v "$u active" root_cmd systemctl is-active --quiet "$u"; done
 """
     return b
+
+
+# ---------------------------------------------------------------- docker-install
+
+def build_docker_install(s: "config.Site", uid: int, static: str, extras: str) -> Bundle:
+    from install import docker_provision, operator_docker as docker, render
+
+    if not s.v("egress", "docker"):
+        raise OpError("docker-install needs [egress] docker = true and a proxy")
+    if any(not re.fullmatch(r"[0-9a-fA-F]{64}", digest) for digest in (static, extras)):
+        raise OpError(f"supply independently verified SHA-256 digests for both Docker {docker.VERSION} archives")
+    n = paths.table(s)
+    b = Bundle("docker-install", "rootless Docker install", s)
+    b.rollback_on_failure = True
+    b.undo_what = "rootless Docker (keep Docker data, restore the egress lock without the Docker slice)"
+    rendered = render.render(s)
+    unit_files = [n["DOCKER_SLICE_FILE"], n["DOCKER_UNIT_FILE"]]
+    for path in unit_files:
+        b.add(path, rendered[f"docker/{os.path.basename(path)}"])
+    daemon = n["DOCKER_ETC"] + "/daemon.json"
+    b.add(daemon, json.dumps({"bip": docker.BRIDGE_CIDR, "userland-proxy": False,
+                              "data-root": n["DOCKER_DATA"]}, indent=2) + "\n")
+    for key in ("DOCKER_LIB", "DOCKER_ETC", "DOCKER_DATA", "DOCKER_UNIT", "DOCKER_SLICE", "EGRESS_LOADER"):
+        b.var(key, n[key])
+    b.var("PY", s.python)
+    b.var("SITE_FILE", f"{s.etc}/site.toml")
+    b.var("PROVISION", f"{s.fw_lib}/install/docker_provision.py")
+    b.var("SIM_PROVISION_FALLBACK", os.path.abspath(docker_provision.__file__))
+    b.var("EGRESS", f"{s.fw_lib}/install/egress/operator_egress.py")
+    b.var("OPERATOR", s.operator)
+    b.var("OP_UID", uid)
+    b.var("PREFIX", s.prefix)
+    b.var("PROXY", s.v("egress", "proxy"))
+    b.var("ALLOW_DNS", int(s.v("egress", "allow_dns")))
+    b.var("DNS_ADDRESS", s.v("egress", "dns_address"))
+    b.var("ARCHIVE_URL", s.v("egress", "docker_archive_url"))
+    b.var("STATIC_PIN", static.lower())
+    b.var("EXTRAS_PIN", extras.lower())
+    b.array("FILES", [daemon, *unit_files])
+    b.checks = _DOCKER_CHECKS
+    b.plan = [
+        f"verify both pinned Docker {docker.VERSION} archives, then install under $DOCKER_LIB",
+        "install daemon settings and the pinned system unit and slice; keep Docker data at $DOCKER_DATA",
+        "reload the egress table with proxy $PROXY, then enable and start $DOCKER_UNIT",
+    ]
+    b.apply = _DOCKER_APPLY
+    b.verify = _DOCKER_TEST
+    b.undo_prelude = _DOCKER_TX
+    b.undo = _DOCKER_UNDO
+    return b
+
+
+_DOCKER_TX = r'''TX="$STATE/docker-$TS"
+if [[ "$SIMULATE" == 1 ]]; then
+	PROVISION="$ROOT$PROVISION"
+	[[ -f "$PROVISION" ]] || PROVISION="$SIM_PROVISION_FALLBACK"
+fi
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+unset ITEM17_SITE
+'''
+
+_DOCKER_CHECKS = _DOCKER_TX + r'''command -v "$PY" >/dev/null || die "missing interpreter: $PY"
+if [[ "$SIMULATE" != 1 ]]; then
+	[[ -n "$ARCHIVE_URL" ]] || die "set [egress] docker_archive_url in site.toml"
+	check "the egress lock is already active" systemctl is-active --quiet "$EGRESS_LOADER"
+else
+	[[ -n "${SIM_DOCKER_ARCHIVES:-}" ]] || die "simulation needs SIM_DOCKER_ARCHIVES (no downloads in simulation)"
+	check "the egress lock is installed" test -f "$ROOT/etc/systemd/system/$EGRESS_LOADER"
+fi
+"$PY" -IB "$PROVISION" checks "${ROOT:-/}" "$ROOT$SITE_FILE" "$OPERATOR" "$OP_UID" "$PREFIX" "$PROXY" "$ALLOW_DNS" "$DNS_ADDRESS" "$ARCHIVE_URL" "$SIMULATE"
+exec 9<"$ROOT/usr/local/lib"
+flock -xn 9 || die "another Docker transaction is running"
+if [[ -e "$TX" || -L "$TX" || -e "$UNDO" || -L "$UNDO" ]]; then die "Docker transaction already exists"; fi
+'''
+
+_DOCKER_APPLY = r'''"$PY" -IB "$PROVISION" checks "${ROOT:-/}" "$ROOT$SITE_FILE" "$OPERATOR" "$OP_UID" "$PREFIX" "$PROXY" "$ALLOW_DNS" "$DNS_ADDRESS" "$ARCHIVE_URL" "$SIMULATE"
+mkdir -m 0700 "$TX"
+archive_args=()
+if [[ "$SIMULATE" == 1 ]]; then archive_args=(--archives-dir "$SIM_DOCKER_ARCHIVES"); fi
+"$PY" -IB "$PROVISION" prepare "$TX" "$STATIC_PIN" "$EXTRAS_PIN" "$ARCHIVE_URL" "${archive_args[@]}"
+"$PY" -IB "$PROVISION" manifest "$TX/staged-dist" >"$TX/distribution"
+mv -T "$TX/staged-dist" "$ROOT$DOCKER_LIB"
+: >"$TX/dist"
+mkdir -m 0755 "$ROOT$DOCKER_ETC"
+: >"$TX/config"
+if [[ ! -d "$ROOT$DOCKER_DATA" ]]; then
+	mkdir -m 0700 "$ROOT$DOCKER_DATA"
+	: >"$TX/data"
+	chown "$OPERATOR:$OPERATOR" "$ROOT$DOCKER_DATA" 2>/dev/null || [[ "$SIMULATE" == 1 ]]
+fi
+: >"$TX/files"
+for f in "${FILES[@]}"; do install -m 0644 "$HERE/payload$f" "$ROOT$f"; done
+root_cmd systemctl daemon-reload
+root_cmd "$PY" -IB "$EGRESS" load
+root_cmd "$PY" -IB "$EGRESS" require-docker
+: >"$TX/start"
+root_cmd systemctl enable --now "$DOCKER_UNIT"
+'''
+
+_DOCKER_TEST = r'''opts=()
+if [[ "$SIMULATE" == 1 ]]; then opts+=(--no-exec); fi
+v "pinned Docker, RootlessKit and launcher" "$PY" -IB "$PROVISION" test "$ROOT$DOCKER_LIB/bin" "${opts[@]}"
+for f in "${FILES[@]}"; do v "$f installed" cmp -s "$HERE/payload$f" "$ROOT$f"; done
+v "Docker slice egress restriction" root_cmd "$PY" -IB "$EGRESS" require-docker
+v "rootless Docker active" root_cmd systemctl is-active --quiet "$DOCKER_UNIT"
+'''
+
+_DOCKER_UNDO = r'''echo "Will: remove this Docker install, keep its data, and reload the egress lock."
+confirm
+if [[ "${ITEM17_ROLLBACK:-}" != 1 ]]; then
+	exec 9<"$ROOT/usr/local/lib"
+	flock -xn 9 || die "another Docker transaction is running"
+fi
+[[ -d "$TX" && ! -L "$TX" ]] || exit 0
+if [[ -f "$TX/dist" && "${ITEM17_ROLLBACK:-}" != 1 ]]; then
+	manifest=$("$PY" -IB "$PROVISION" manifest "$ROOT$DOCKER_LIB") || die "Docker distribution changed; refusing undo"
+	[[ "$manifest" == "$(<"$TX/distribution")" ]] || die "Docker distribution changed; refusing undo"
+fi
+if [[ -f "$TX/start" ]]; then root_cmd systemctl disable --now "$DOCKER_UNIT"; fi
+if [[ -f "$TX/files" ]]; then
+	for f in "${FILES[@]}"; do rm -f -- "$ROOT$f"; done
+	root_cmd systemctl daemon-reload
+	root_cmd systemctl stop "$DOCKER_SLICE"
+	root_cmd "$PY" -IB "$EGRESS" load
+fi
+if [[ -f "$TX/dist" ]]; then rm -rf --one-file-system -- "$ROOT$DOCKER_LIB"; fi
+if [[ -f "$TX/config" ]]; then rmdir -- "$ROOT$DOCKER_ETC" || true; fi
+if [[ -f "$TX/data" ]]; then rmdir -- "$ROOT$DOCKER_DATA" 2>/dev/null || true; fi
+rm -rf --one-file-system -- "$TX"
+'''
 
 
 # ---------------------------------------------------------------- undo

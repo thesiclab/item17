@@ -1,0 +1,40 @@
+# Publish the native framework archive Trailcam pins (docs/trailcam-native.md, Release).
+# A tag named native-<full commit ID> on that commit publishes item17-native.tar, made with git archive, as the
+# GitHub release of the same name; the job then downloads it from the public release URL and checks its SHA-256.
+# Actions are pinned to full-length commit SHAs. No repository secrets: the workflow token creates the release.
+name: Release native
+
+on:
+  push:
+    tags: ["native-*"]
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    name: Publish item17-native.tar
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Tag names its own commit
+        run: test "$GITHUB_REF_NAME" = "native-$GITHUB_SHA"
+      - name: Archive
+        run: |
+          git archive --format=tar --prefix=framework/ --output=item17-native.tar "$GITHUB_SHA"
+          sha256sum item17-native.tar | tee item17-native.tar.sha256
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" item17-native.tar -R "$GITHUB_REPOSITORY" --verify-tag --latest=false \
+            --title "Item 17 native $GITHUB_SHA" \
+            --notes "item17-native.tar for Trailcam's item17-release.json: revision $GITHUB_SHA, SHA-256 $(cut -d' ' -f1 item17-native.tar.sha256)."
+      - name: Download from the public URL and check
+        run: |
+          curl -fsSL -o downloaded.tar \
+            "https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/item17-native.tar"
+          echo "$(cut -d' ' -f1 item17-native.tar.sha256)  downloaded.tar" | sha256sum --check --strict

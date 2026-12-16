@@ -1,4 +1,4 @@
-# The upgrade gate's verb table
+# The upgrade adapter and its host gate
 
 An upgrade path for a host has two halves. On the box that runs the framework, an upgrade adapter turns a
 proposal ("move this container to that digest on that host") into one approval message, and a person's approval
@@ -10,8 +10,55 @@ Both halves read the same table: `common/upgrade_verbs.py`. It is pure (standard
 so a site copies it to its hosts byte for byte next to the gate, and both test suites run against the same file.
 Tests: `tests/test_upgrade_verbs.py`.
 
-This page covers the table. The adapter, the host gate and their install examples are not in the repository yet;
-this page grows with them.
+The adapter is `adapt/upgrade.py`. The host-side upgrade gate is not included; deploy a gate that implements
+the verb and result contract below before enabling the adapter.
+
+## Enable the adapter
+
+Render `templates/upgrade/` with `python3 install/render.py --site SITE --out DIR`. Install the rendered
+unit under `/etc/systemd/system` and the sysusers file under `/etc/sysusers.d`. Create the service account
+with `systemd-sysusers`. Add that account to `[approve].door_users` and seed `upgrade-gate-approve` at fixed
+Touch in the site's [approval policy](approve.md). Preserve the other rows in an existing policy. Restart
+the public approval service, reload systemd and enable the adapter only after checking its site files.
+
+Set `[upgrade] enabled = true` in `site.toml`. By default it is false. [Render the example](site-settings.md#render-an-example)
+and install the edited file as root-owned `/etc/<prefix>/upgrade/config.json`. Unknown and duplicate
+keys are refused. `v` is `1`; `chat_id` and `topic` select the Telegram destination. `hosts` maps an alias to an
+IP literal `address`, `port`, `user` and `gate` boolean. A report-only local alias is `{ "local": true, "gate": false }`.
+Use an empty host map to allow no host actions. `known_hosts` names the root-controlled SSH trust file.
+`proposals_dir` and `reports_dir` name the input directories; `proposal_owner` and `report_owner` name their
+producer accounts. Grant the service read access, not writes. Optional `report_url` is an HTTPS link containing
+`{report}` once. Optional `deny` adds to the verb table's deny lists. `windows` has an IANA `tz` and `refused`
+entries with `days` (`mon` through `sun`), `from`, `to` (same-day `HH:MM`) and `why`. No blackout is built in.
+
+The unit loads the sealed `bot` credential for the existing alert sender. It sends only Telegram messages;
+it never polls or accepts Telegram approvals. Install one `LoadCredentialEncrypted=gate-key-<host>:<file>`
+and one `IPAddressAllow=<address>` for each gated host in a unit drop-in. Each key must be restricted on its
+host to the forced upgrade command, with no forwarding, login shell or PTY. Pin the host fingerprints before
+turning it on. Use a temporary service invocation with the same credentials and `--test` for read-only `status`
+on each gated host and a test notice. Stop the normal service first; only one adapter owns its state.
+
+## Proposals and results
+
+Proposals are `<sha256 of the JSON bytes>.json`. The adapter checks their regular-file ownership, modes, size,
+digest and fields: `v`, `item`, `label`, `host`, `tier`, `verb`, `args`, `test`, `from`, `to`, `report`,
+`report_sha256`, `risk`, `created`, `not_after`, `line`, `page`. Lifetime is at most 24 hours. The `page` field
+names `<reports_dir>/<report>.html`. A report is `<reports_dir>/<report>.json` and must match `report_sha256`.
+It binds the candidate ID, item, host and versions, as well as the package or artifact named by the verb.
+Weekly apt reports bind the matching package row. A mismatch refuses the proposal; missing binding facts leave it
+report-only. Tier 2 and ungated hosts are report-only and require a line the operator can run separately.
+
+The adapter runs no model. It displays at most three short judge notes, strips controls and withholds entire
+secret-shaped lines before clipping. It parks one Touch request for up to 50 bound Tier 1 proposals per scan.
+Each proposal gets a notice with the request link; review all of them before approving the batch. The adapter
+rechecks the files and blackout before spending the grant. Each proposal has one fixed gate call with its own
+host's key. A failure stops the remaining proposals on that host, not the others. It does not retry a write,
+even when the SSH result is missing. A blackout also prevents a call whose gate start deadline could fall inside it.
+
+Private records under `/var/lib/<prefix>-upgrade/runs` show the request, proposal, host, result and a scrubbed
+output tail. Results are replies in the proposal's Telegram thread. A claim with no final result is not a retry
+instruction; check the host. The public approval service already handles execution of grants. There is no
+separate private local executor socket or watcher to install.
 
 ## The string
 

@@ -1,0 +1,40 @@
+# Example 8: approve-push, phone alerts for approvals (docs/approve.md, Phone alerts). Always on: when something new
+# waits for a touch, one payload-free Web Push to each phone that opted in on the approval page. The push carries no
+# approval power and nothing about the request: the phone's service worker asks the page what waits. The class signs
+# its own VAPID token with its sealed vapid-key (made by tools/approve-push-key); route webpush is pass-through.
+# Shows: [service], route webpush, read binds of two /srv/pub folders, and a raw credential.
+# set [approve] push_class = "approve-push" in site.toml.
+schema = 1
+class = "approve-push"
+uid = 20070
+description = "Approval phone alerts: one Web Push per phone when a touch waits (no payload, no approval power)"
+command = ["@PY@", "-I", "@FW_LIB@/jobs/approve_push/push.py"]
+
+[helpers]
+# counts and freshness of both files, the key's public half, one JWT built and verified; sends nothing
+test = ["@PY@", "-I", "@FW_LIB@/jobs/approve_push/push.py", "--test"]
+
+[service]
+restart_sec = 10
+heartbeat_sec = 120
+
+[token]
+max_lifetime_seconds = 86400
+
+[sandbox]
+runtime_max_sec = 300
+bind_read_only = ["/srv/pub/@PREFIX@-approve", "/srv/pub/@PREFIX@-approve-push"]
+
+[routes.webpush]
+
+[credentials]
+raw = ["vapid-key"]
+
+[environment]
+APPROVE_PUSH_INDICATOR = "@APPROVE_INDICATOR@"
+APPROVE_PUSH_SUBSCRIPTIONS = "@APPROVE_PUSH_SUBS@"
+APPROVE_PUSH_STATE_DIR = "/var/lib/approve-push/state"
+
+[quota]
+requests_per_minute = 30
+max_connections = 2

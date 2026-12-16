@@ -1,5 +1,6 @@
 """Runtime pieces for the empty Trailcam profile. No site packages or dynamic upstreams."""
 import argparse
+import hashlib
 import http.client
 import json
 import os
@@ -12,7 +13,7 @@ import time
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from agentgateway import gen
-from common import paths, tokens
+from common import config, doors, paths, tokens
 from gate import server, verbs
 from manifest import schema
 
@@ -29,6 +30,8 @@ def grant_rows(manifests):
 
 def policy(rows):
     def authorize(req, uid, route, claims):
+        if route in doors.door_names() and tokens.job_class(claims) == doors.session_class():
+            return      # the operator's door pass: the mint gave it to the operator's uid only (Gate checked the uid)
         m = rows.get(tokens.job_class(claims))
         if (m is None or m.uid != uid or claims.get("req_wl") not in m.units
                 or route not in m.scope or (route == "telegram" and req.target != req.path)
@@ -39,8 +42,10 @@ def policy(rows):
     return authorize
 
 
-def gateway_config(manifests):
-    return gen.render(gen.generate(grant_rows(manifests)))
+def gateway_config(manifests, root=""):
+    """The config with the installed doors (common/doors.py) kept, and its record."""
+    text = gen.render(gen.generate(grant_rows(manifests), doors=doors.load_all(root)[0]))
+    return text, hashlib.sha256(text.encode()).hexdigest() + "\n"
 
 
 def gate_main():
@@ -121,9 +126,24 @@ def notify():
     print("TEST: Telegram accepted the message")
 
 
+def check_site(path, operator):
+    """Only [approve] may diverge from the native install's original site config."""
+    fw = Path(__file__).resolve().parents[1]
+    baseline = fw / "install/native-site.toml"
+    if baseline.exists():
+        expected = config.load(baseline).data
+    else:
+        template = fw / "templates/install/trailcam-native.toml"
+        expected = config.loads(template.read_text().replace("@OPERATOR@", operator)).data
+    current = config.load(path).data
+    return all(current[k] == v for k, v in expected.items() if k != "approve")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("action", choices=("gate", "test", "notify", "test-notifier"))
+    ap.add_argument("action", choices=("gate", "test", "notify", "test-notifier", "check-site"))
+    ap.add_argument("site", nargs="?")
+    ap.add_argument("operator", nargs="?")
     a = ap.parse_args()
     if a.action == "gate":
         gate_main()
@@ -131,6 +151,11 @@ def main():
         notify()
     elif a.action == "test-notifier":
         test_notifier()
+    elif a.action == "check-site":
+        if not (a.site and a.operator):
+            ap.error("check-site needs a site file and operator")
+        if not check_site(a.site, a.operator):
+            raise SystemExit(1)
     else:
         pipe_test()
 

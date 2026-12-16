@@ -9,6 +9,7 @@ import unittest
 from common import config
 from install import hardening_plan as HP
 from install import read_sweep as RS
+from install import render
 from manifest import generate as g
 from manifest.newjob import System, check
 from manifest.schema import HARDENING_OPT_OUTS, ManifestError, parse
@@ -117,17 +118,24 @@ class OptOuts(unittest.TestCase):
         for d in (os.path.join(REPO, "examples", "classes"), os.path.join(REPO, "tests", "fixtures", "manifests")):
             for n in sorted(os.listdir(d)):
                 p = os.path.join(d, n, "job.toml")
-                if os.path.exists(p) and "[routes.anthropic]" in open(p).read():
+                if not os.path.exists(p):
+                    continue
+                with open(p) as f:
+                    text = f.read()
+                if "[routes.anthropic]" in text:
                     with self.subTest(p=p):
-                        self.assertIn("MemoryDenyWriteExecute", parse(tomllib.loads(open(p).read())).hardening_opt_out)
+                        data = tomllib.loads(render.fill(text, config.site(), p))
+                        self.assertIn("MemoryDenyWriteExecute", parse(data).hardening_opt_out)
 
     def test_check_reports_opt_outs(self):
         with TmpDir() as dd:
             man = os.path.join(dd, "jobs")
             os.makedirs(man)
+            src = os.path.join(REPO, "examples/classes/daily-score/job.toml")
+            with open(src) as f:
+                text = render.fill(f.read(), config.site(), src)
             with open(os.path.join(man, "daily-score.toml"), "w") as f:
-                f.write(HP.with_opt_outs(open(os.path.join(REPO, "examples/classes/daily-score/job.toml")).read(),
-                                         {"PrivateIPC": REASON}))
+                f.write(HP.with_opt_outs(text, {"PrivateIPC": REASON}))
             res = check(man, System(os.path.join(dd, "root")), os.path.join(dd, "none"))
             self.assertEqual(res["opt_out"], [f"daily-score: PrivateIPC: {REASON}"])
 
@@ -148,7 +156,8 @@ class Plan(unittest.TestCase):
             man, root, wr = (os.path.join(dd, x) for x in ("jobs", "root", "out"))
             for x in (man, wr):
                 os.makedirs(x)
-            src = open(os.path.join(REPO, "examples/classes/claude-digest/job.toml")).read()
+            with open(os.path.join(REPO, "examples/classes/claude-digest/job.toml")) as f:
+                src = render.fill(f.read(), config.site(), f.name)
             # an installed manifest from before the defaults: no opt-out table yet
             src = src.split("\n# the default hardening")[0] + "\n"
             with open(os.path.join(man, "claude-digest.toml"), "w") as f:
@@ -394,7 +403,7 @@ class ReviewR1Plan(unittest.TestCase):
             for x in (man, wr):
                 os.makedirs(x)
             with open(os.path.join(REPO, "examples/classes/claude-digest/job.toml")) as f:
-                src = f.read().split("\n# the default hardening this class drops")[0]
+                src = render.fill(f.read(), config.site(), f.name).split("\n# the default hardening this class drops")[0]
             # partly migrated: the table is there (PrivateIPC), MemoryDenyWriteExecute is still missing; a table after
             src += f'\n[sandbox.hardening_opt_out]\nPrivateIPC = "{REASON}"\n\n[environment]\nX = "1"\n'
             with open(os.path.join(man, "claude-digest.toml"), "w") as f:
@@ -436,8 +445,7 @@ class ReviewR1Sweep(Sweep):
 
     def backup(self):
         with open(os.path.join(REPO, "examples/classes/backup/job.toml")) as f:
-            t = f.read()
-        t = t.replace("/usr/local/lib/i17-fw/", f"/usr/local/lib/{config.site().prefix}-fw/")
+            t = render.fill(f.read(), config.site(), f.name)
         t = "\n".join("uid = 20904" if x.startswith("uid = ") else x for x in t.splitlines()) + "\n"
         with open(os.path.join(self.man, "backup.toml"), "w") as f:
             f.write(t)

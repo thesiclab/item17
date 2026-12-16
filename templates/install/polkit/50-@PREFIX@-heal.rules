@@ -1,0 +1,2 @@
+// The healer's polkit rule ([heal] enabled, daily line @HEAL_DAILY@; heal/policy.py render_polkit).
+@CORE:heal_polkit@

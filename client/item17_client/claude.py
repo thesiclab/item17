@@ -77,6 +77,12 @@ def read_token(environ=None):
     return tok
 
 
+def child_env(home, environ, token):
+    """The pinned Claude environment for a fresh job home. Do not inherit the caller's environment."""
+    return {**FIXED_ENV, "PATH": "/usr/bin:/bin", "HOME": home, "CLAUDE_CONFIG_DIR": os.path.join(home, "config"),
+            "CLAUDE_CODE_OAUTH_TOKEN": token, "ANTHROPIC_BASE_URL": environ[GW_ENV].rstrip("/") + "/anthropic"}
+
+
 def gateway_mcp(cfg, gw):
     """cfg: {"mcpServers": {name: {...}}} -> the same names, each an http server behind the gateway."""
     servers = (cfg or {}).get("mcpServers") or {}
@@ -106,14 +112,10 @@ class Child:
         self._tmp = tempfile.mkdtemp(prefix="claude-")
         conf = os.path.join(self._tmp, "config")
         os.mkdir(conf, 0o700)
+        self.env = child_env(self._tmp, e, token)
         self.bin = e[BIN_ENV]
         settings = e.get(SETTINGS_ENV) or ""
         self.extra = ["--settings", settings] if settings else []
-        env = dict(FIXED_ENV)
-        env.update({"PATH": "/usr/bin:/bin", "HOME": self._tmp, "CLAUDE_CONFIG_DIR": conf,
-                    "CLAUDE_CODE_OAUTH_TOKEN": token,
-                    "ANTHROPIC_BASE_URL": e[GW_ENV].rstrip("/") + "/anthropic"})
-        self.env = env
         return self
 
     def mcp(self, cfg):

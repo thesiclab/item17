@@ -4,10 +4,12 @@ import os
 import shutil
 import subprocess
 import unittest
+from pathlib import Path
 
+from common import config
 from manifest import generate
 from manifest.newjob import System, build, check, credential_findings, main, next_free_uid
-from manifest.schema import ManifestError, load_dir, parse
+from manifest.schema import ManifestError, ManifestIndex, load, load_dir, parse
 from tests.helpers import EXAMPLES, ROOT as REPO, TmpDir
 
 STUBS = ["getent", "systemctl", "systemd-sysusers", "systemd-tmpfiles", "passwd", "chown", "systemd-analyze",
@@ -391,6 +393,35 @@ class TestNewjob(unittest.TestCase):
                 f.write("someone:x:20001:20001::/:/bin/sh\n")
             with self.assertRaisesRegex(ManifestError, "uid 20001 already used by someone"):
                 build("gw-probe", EXAMPLES, os.path.join(d, "out"), sysv)
+
+    def test_bundle_manifest_loads_without_telegram_alias(self):
+        with TmpDir() as d:
+            root = fake_root(d)
+            source = Path(d, "jobs", "scores", "job.toml")
+            source.parent.mkdir(parents=True)
+            text = Path(EXAMPLES, "scores", "job.toml").read_text(encoding="utf-8")
+            text = text.replace('chat_id = "-1001234567890"\ntopic = 105', 'target = "daily-score"')
+            # Dotted keys and inline tables must work just like an explicit route table.
+            start = text.index("[routes.telegram]")
+            end = text.index("\n\n", start)
+            fields = ", ".join(text[start:end].splitlines()[1:])
+            text = text[:start].replace("\n[", f'\nroutes.telegram = {{ {fields} }}\n\n[', 1) + text[end:]
+            source.write_text(text, encoding="utf-8")
+            site_text = Path(os.environ["ITEM17_SITE"]).read_text(encoding="utf-8")
+            site_text = site_text.replace('daily-score = { chat_id = "-1001234567890", topic = 101 }',
+                                          'daily-score = { chat_id = -1001234567890 }')
+            with config.using(config.loads(site_text)):
+                grant = load(source).tctx()["telegram"]
+                self.assertEqual(grant["topic"], 0)
+                bundle = build("scores", str(source.parent.parent), os.path.join(d, "out"), System(root))
+                installed_dir = os.path.join(bundle, "payload/etc/tbx/jobs")
+                shutil.copytree(installed_dir, os.path.join(root, "etc/tbx/jobs"), dirs_exist_ok=True)
+                res = check(str(source.parent.parent), System(root))
+                self.assertNotIn(f"scores: installed manifest differs from {source}", res["mismatch"])
+            without_targets = config.loads(site_text.split("[telegram.targets]", 1)[0])
+            with config.using(without_targets):
+                installed = ManifestIndex.from_dir(installed_dir).by_class["scores"]
+                self.assertEqual(installed.tctx()["telegram"], grant)
 
     def test_skeleton_next_uid(self):
         with TmpDir() as d:

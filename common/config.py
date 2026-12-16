@@ -21,14 +21,19 @@ import copy
 import ipaddress
 import os
 import re
+import stat
 import threading
 import tomllib
 from typing import Any
+from urllib.parse import urlsplit
 
 FW_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SITE_POINTER = os.path.join(FW_ROOT, "SITE")
 ENV = "ITEM17_SITE"
 SCHEMA_VERSION = 1
+
+UNIT_CREDENTIAL_BYTES = 1 << 20  # systemd's aggregate plaintext budget per unit
+RUN_TOKEN_BYTES = 32 << 10  # reserve for a fresh token, not just this invocation's token
 
 PREFIX_RE = re.compile(r"^[a-z][a-z0-9]{0,14}$")
 NAME_RE = re.compile(r"^[a-z][a-z0-9-]{0,30}[a-z0-9]$|^[a-z]$")
@@ -114,6 +119,9 @@ SCHEMA: dict[str, dict[str, tuple[str, Any]]] = {
         "bin": ("path", "/usr/local/lib/<prefix>-claude/current/claude"),
         "betas": ("strlist", []),
     },
+    "codex": {
+        "bin": ("path", "/usr/local/lib/<prefix>-codex/current/codex"),
+    },
     "alert": {
         "sender": ("sender", "journal"),
         "telegram": ("table", {}),
@@ -124,6 +132,7 @@ SCHEMA: dict[str, dict[str, tuple[str, Any]]] = {
     },
     "credentials": {
         "raw": ("credtable", {}),               # name -> what it is; a list of names is accepted too
+        "rotating": ("table", {}),             # raw credential name -> the class that can re-seal it
     },
     "secret_guard": {
         "wrappers": ("wordlist", []),
@@ -137,13 +146,113 @@ SCHEMA: dict[str, dict[str, tuple[str, Any]]] = {
         "host": ("str", ""),                    # restic --host; empty = [operator] host_label
         "excludes_owner": ("str", ""),          # the user whose excludes file is honoured; empty = [operator] user
     },
+    "approve": {                                # the approval service (docs/approve.md)
+        "rp_id": ("str", ""),                   # WebAuthn relying party (host name); empty: no service
+        "tiers": ("path", "/etc/<prefix>/approve/tiers.json"),  # the tier list every door and the gate read
+        "window_s": ("int", 28800),             # how long one touch opens the window
+        "grant_life_s": ("int", 7200),          # how long a touch's single-use grant waits for its door
+        "request_life_s": ("int", 7200),        # how long a parked request waits for a touch
+        "max_pending": ("int", 50),             # waiting requests at most
+        "door_users": ("wordlist", []),         # system users whose processes may park actions (the doors)
+        "signer_users": ("wordlist", []),       # system users that may deliver a proof (a touch service); root always
+        "away_reminder_s": ("int", 900),        # one alert when a touch has waited this long (0 = off)
+        "web_user": ("str", ""),
+        "listen": ("str", ""),                  # the approval page's own private IPv4 address (port 443); empty: no page
+        "operator_devices": ("table", {}),
+        "cert_tool": ("path", "/usr/bin/tailscale"),
+        "push_class": ("str", ""),             # the job class that sends phone alerts (approve-push); empty: no push   # tools/approve-cert: issues the page's certificate; empty: by hand      # name -> private IPv4 of a device that may cancel from the page                # the approval page's service user (docs/approve.md); empty: no page
+    },
     "site_package": {
         "path": ("path", ""),
         "entry_points": ("table", {}),
     },
+    "github": {
+        "identities": ("path", ""),            # root-owned GitHub grant file; empty = off
+        "git_port": ("port", 15181),
+    },
+    "paths": {
+        "key_sweep_config": ("path", "/etc/<prefix>/key-sweep.toml"),
+        "wallet_config": ("path", "/etc/<prefix>/wallet.toml"),
+        "wallet_credstore": ("path", "/etc/credstore.encrypted/<prefix>-wallet"),
+    },
+    "telegram": {                              # named destinations for job-class routes (docs/site-settings.md)
+        "targets": ("table", {}),
+    },
+    "tiers": {
+        "answers": ("table", {}),              # optional changes to the initial approval tier list
+    },
+    "jobs_store": {                             # reviewed releases for job classes (docs/jobs-store.md)
+        "enabled": ("bool", False),
+        "repository": ("str", ""),
+        "release_tag_re": ("str", "r-[0-9a-f]{7}"),
+        "watch_classes": ("wordlist", []),
+        "private_parts": ("wordlist", []),
+        "review": ("bool", False),
+    },
+    "scripts": {                                # approve to run (docs/approve-to-run.md)
+        "enabled": ("bool", False),
+        "review_class": ("name", "script-review"),
+        "max_run_s": ("int", 3600),
+        "wait_human_s": ("int", 900),
+        "test_credentials": ("strlist", []),
+    },
+    "egress": {
+        "proxy": ("str", ""),
+        "allow_dns": ("bool", False),
+        "dns_address": ("str", "127.0.0.53"),   # local stub used only with allow_dns
+        "docker": ("bool", False),
+        "docker_archive_url": ("str", ""),
+    },
+    "slack_socket": {                           # the Slack Socket Mode door (docs/slack-socket.md); on with [ports] slack_socket
+        "class": ("str", ""),                   # the one job class whose queue gets the events; empty = off
+        "events": ("wordlist", ["app_mention"]),   # Events API event types written to the queue; the rest are acked and dropped
+    },
+    "heal": {                                   # the healer (docs/heal.md)
+        "enabled": ("bool", False),
+        "daily": ("hhmm", "07:05"),             # the daily summary line, in the site zone
+        "restart": ("unitlist", []),            # always-on units it may restart; empty = the framework's services
+        "scope": ("wordlist", []),              # more unit-name prefixes whose failures the heal agent looks at
+        "never": ("unitlist", []),              # unit patterns the healer and its agent never touch
+        "repos": ("strlist", []),               # repositories allowed in a fixed verdict; the public agent opens no PRs
+    },
+    "vault": {                                  # the vault front and door (docs/vault.md); no provider is required
+        # name -> "<provider>:<vault id>", provider "pass" (Proton Pass, pass-cli) or "op" (1Password, op).
+        # Example: { personal = "pass:AbC123", work = "op:xyz789" }. Empty: `item17 vault` has nothing to read.
+        "vaults": ("table", {}),
+        "default": ("str", ""),                 # the vault a read uses when it names none; empty = it must name one
+        "pass_cli": ("path", "/usr/local/bin/pass-cli"),
+        "op": ("path", "/usr/bin/op"),
+    },
+    "sas": {                                    # Sas Mode (docs/sas-mode.md)
+        # "" = Sas Mode is root only (no vault). "pass" or "op": Sas On also unseals that provider's credential
+        # (TPM share + the operator's key) and a root broker serves reads of `vaults` during the lease.
+        "vault_provider": ("str", ""),
+        "vaults": ("wordlist", []),             # names from [vault] vaults that the broker reads
+        "provider_sha256": ("str", ""),         # the provider executable's pinned SHA-256 (required with a provider)
+        "tpm_pcrs": ("str", "7"),               # PCRs the TPM share is sealed to ("" = host key only, no TPM)
+        # the fixed WebAuthn PRF / hmac-secret input of the operator's keys; changing it invalidates every enrolled key
+        "prf_input": ("str", "item17/sas-factor/v1"),
+    },
+    "upgrade": {
+        "enabled": ("bool", False),
+    },
+    "remote": {
+        "enabled": ("bool", False),
+    },
+    "ops": {
+        "enabled": ("bool", False),
+        "callers": ("table", {}),              # Unix account -> agent or requester table
+        "data_roots": ("pathlist", []),
+        "private_roots": ("pathlist", []),
+        "protected_users": ("strlist", []),
+        "firewall_cidrs": ("cidrlist", []),
+        "network_interfaces": ("strlist", []),
+        "apt_guarded_packages": ("strlist", []),
+        "reboot_busy_units": ("unitlist", []),
+    },
 }
 FREE_SECTIONS = ("adapters", "mcp")   # adapters.<name>: the adapter validates; mcp.servers.<name>: checked below
-MCP_KEYS = {"url", "host", "tls", "path", "credential", "read_tools", "create_tools"}
+MCP_KEYS = {"url", "host", "tls", "path", "credential", "read_tools", "create_tools", "oauth"}
 REQUIRED_PORTS = ("agw", "telegram_shim", "adapt", "fetch_shim")
 
 
@@ -159,6 +268,10 @@ def _check(kind: str, v: Any, where: str) -> Any:
     def bad(why: str):
         raise SiteError(f"{where}: {why}")
 
+    if kind == "bool":
+        if not isinstance(v, bool):
+            bad("must be a boolean")
+        return v
     if kind == "ua":
         if not isinstance(v, str) or not re.fullmatch(r"[ -~]{1,80}", v) or "fetch" in v.lower():
             bad("1-80 printable characters, without the word fetch (some sites refuse such agents)")
@@ -182,6 +295,10 @@ def _check(kind: str, v: Any, where: str) -> Any:
             bad("must be a short lower-case word")
         if kind == "path" and v and not (ABS_RE.fullmatch(v) or (v.startswith("~") and ABS_RE.fullmatch(v[1:] or "/"))):
             bad("must be an absolute path (or start with ~)")
+        return v
+    if kind == "bool":
+        if not isinstance(v, bool):
+            bad("must be true or false")
         return v
     if kind in ("int", "port"):
         if not isinstance(v, int) or isinstance(v, bool):
@@ -266,31 +383,137 @@ def parse(doc: dict, source: str = "site.toml") -> "Site":
                     default = default.replace("<prefix>", prefix)
                 vals[k] = copy.deepcopy(default)
         out[sec] = vals
+    creds = out["credentials"]
+    for name, owner in creds["rotating"].items():
+        where = f"{source}: credentials.rotating"
+        if name not in creds["raw"] or name in (".", "..", "run-token"):
+            raise SiteError(f"{where}: use a name from credentials.raw, not a reserved name")
+        if not isinstance(owner, str) or len(owner) < 3 or not NAME_RE.fullmatch(owner):
+            raise SiteError(f"{where}: each credential must name a job class")
     s = out["site"]
     if not (0 < s["job_uid_min"] <= s["job_uid_max"] < 2 ** 31) or s["job_uid_min"] < 1000:
         raise SiteError(f"{source}: site.job_uid_min..job_uid_max must be a range at or above 1000")
     # the alert and probe chat targets: install-core writes them into alert.json and the probe class, so a missing or
     # malformed chat id is a one-line error here, not a traceback (or broken JSON) later
     if out["alert"]["sender"] == "telegram":
-        _telegram_target(out["alert"]["telegram"], f"{source}: alert.telegram", 'with sender = "telegram"')
+        _telegram_target(out["alert"]["telegram"], f"{source}: alert.telegram", 'with sender = "telegram"',
+                         topics=True)
     if out["probe"]["telegram"]:
         _telegram_target(out["probe"]["telegram"], f"{source}: probe.telegram", "when given")
+    for name, target in out["telegram"]["targets"].items():
+        where = f"{source}: telegram.targets.{name}"
+        _check("name", name, where)
+        if not isinstance(target, dict):
+            raise SiteError(f"{where}: must be a table")
+        if set(target) - {"chat_id", "topic"}:
+            raise SiteError(f"{where}: only chat_id and topic are allowed")
+        _telegram_target(target, where, "for a named target")
+        if target.get("topic", 0) >= 2 ** 31:
+            raise SiteError(f"{where}.topic: must be below {2 ** 31}")
     op = out["operator"]
     home = op["home"]
     if not home.startswith("/"):
         raise SiteError(f"{source}: operator.home must be absolute")
+    for key, path in out["paths"].items():
+        if not path.startswith("/") or path.startswith("//") or path == "/" or "*" in path or "@" in path or \
+                os.path.normpath(path) != path:
+            raise SiteError(f"{source}: paths.{key}: use a normalized absolute path below / without globs or @")
+        if key == "wallet_config" and any(path == folder or path.startswith(folder + "/") for folder in
+                                          ("/home", "/root", "/run/user", "/tmp", "/var/tmp", "/dev")):
+            raise SiteError(f"{source}: paths.{key}: choose a path visible to the wallet service (for example, under /etc)")
+    ops = out["ops"]
+    for user, lane in ops["callers"].items():
+        _check("user", user, f"{source}: ops.callers")
+        if user in ("root", f"{prefix}-ops") or lane not in ("agent", "requester"):
+            raise SiteError(f"{source}: ops.callers: use non-root caller accounts and agent or requester tables")
+    for user in ops["protected_users"]:
+        _check("user", user, f"{source}: ops.protected_users")
+    for key in ("data_roots", "private_roots"):
+        ops[key] = [_expand(p, home) for p in ops[key]]
+        if any(not p.startswith("/") or p.startswith("//") or p == "/" or "*" in p or
+               os.path.normpath(p) != p for p in ops[key]):
+            raise SiteError(f"{source}: ops.{key}: use normalized paths below / without globs")
     for k in ("protected_paths", "protected_parents", "job_code_dirs", "secret_paths", "forbidden_bind_paths"):
         op[k] = [_expand(p, home) for p in op[k]]
     if op["host_label"] is None:
         op["host_label"] = s["name"]
     for p in REQUIRED_PORTS:
         out["ports"].setdefault(p, SCHEMA["ports"][p][1])
+    ss = out["slack_socket"]
+    if ss["class"] and not NAME_RE.fullmatch(ss["class"]):
+        raise SiteError(f"{source}: slack_socket.class must be a class name (or empty: the door is off)")
+    if bool(ss["class"]) != ("slack_socket" in out["ports"]):
+        raise SiteError(f"{source}: the Slack Socket Mode door needs both [slack_socket] class and [ports] slack_socket")
+    _vault_and_sas(out["vault"], out["sas"], source)
+    github = out["github"]
+    identity_path = github["identities"]
+    if identity_path and (not identity_path.startswith("/") or identity_path.startswith("//")
+                          or os.path.normpath(identity_path) != identity_path or "*" in identity_path):
+        raise SiteError(f"{source}: github.identities must be a normalized absolute file path")
+    jobs = out["jobs_store"]
+    if jobs["repository"] and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}",
+                                               jobs["repository"]):
+        raise SiteError(f"{source}: jobs_store.repository must be owner/name or empty")
+    for key in ("watch_classes", "private_parts"):
+        names = jobs[key]
+        if len(set(names)) != len(names) or not all(NAME_RE.fullmatch(name) for name in names):
+            raise SiteError(f"{source}: jobs_store.{key} must contain distinct class names")
+    try:
+        re.compile(jobs["release_tag_re"])
+    except re.error as e:
+        raise SiteError(f"{source}: jobs_store.release_tag_re is not a regular expression") from e
+    scripts = out["scripts"]
+    for name, lo, hi in (("max_run_s", 60, 3600), ("wait_human_s", 0, 900)):
+        if not lo <= scripts[name] <= hi:
+            raise SiteError(f"{source}: scripts.{name}: must be {lo}..{hi}")
+    if any(not CRED_RE.fullmatch(n) or n in (".", "..") for n in scripts["test_credentials"]):
+        raise SiteError(f"{source}: scripts.test_credentials: must contain credential names")
+    egress = out["egress"]
+    if egress["proxy"]:
+        proxy = egress["proxy"]
+        host, _, port = proxy.partition(":")
+        try:
+            valid = HOSTPORT_RE.fullmatch(proxy) and ipaddress.IPv4Address(host).is_loopback and 0 < int(port) <= 65535
+        except ValueError:
+            valid = False
+        if not valid:
+            raise SiteError(f"{source}: egress.proxy must be an IPv4 loopback address and port, or empty")
+        egress["proxy"] = f"{host}:{int(port)}"
+    if egress["docker"] and not egress["proxy"]:
+        raise SiteError(f"{source}: egress.docker needs egress.proxy")
+    where = f"{source}: egress.dns_address must be an IPv4 loopback address"
+    try:
+        dns = ipaddress.IPv4Address(egress["dns_address"])
+    except ValueError as e:
+        raise SiteError(where) from e
+    if not dns.is_loopback:
+        raise SiteError(where)
+    if archive_url := egress["docker_archive_url"]:
+        where = f"{source}: egress.docker_archive_url"
+        _oauth_url(archive_url, where)
+        if "?" in archive_url:
+            raise SiteError(f"{where}: the archive directory URL must not have a query")
+        egress["docker_archive_url"] = archive_url.rstrip("/")
     mcp = doc.get("mcp", {})
     if not isinstance(mcp, dict) or set(mcp) - {"servers"}:
         raise SiteError(f"{source}: [mcp] holds only [mcp.servers.<name>]")
     servers = {}
+    relay_ports = set(out["ports"].values()) | {out["gateway"]["bridge_port"]}
+    if identity_path:
+        if github["git_port"] in relay_ports:
+            raise SiteError(f"{source}: github.git_port: port already in use")
+        relay_ports.add(github["git_port"])
+    callback_ports = set()
     for name, spec in (mcp.get("servers") or {}).items():
         servers[name] = _mcp_server(name, spec, source, out["network"]["lan_cidrs"])
+        oauth = servers[name].get("oauth")
+        if oauth is not None:
+            if oauth["port"] in relay_ports:
+                raise SiteError(f"{source}: mcp.servers.{name}.oauth.port: port already in use")
+            relay_ports.add(oauth["port"])
+            callback_ports.add(oauth["callback_port"])
+    if relay_ports & callback_ports:
+        raise SiteError(f"{source}: mcp.servers: an OAuth callback port overlaps a service port")
     out["mcp"] = {"servers": servers}
     adapters = doc.get("adapters", {})
     if not isinstance(adapters, dict) or not all(isinstance(v, dict) for v in adapters.values()):
@@ -299,8 +522,40 @@ def parse(doc: dict, source: str = "site.toml") -> "Site":
     return Site(out, source)
 
 
-def _telegram_target(t: dict, where: str, when: str) -> None:
-    extra = set(t) - {"chat_id", "topic", "credential"}
+VAULT_PROVIDERS = ("pass", "op")
+VAULT_REF_RE = re.compile(r"^(pass|op):([A-Za-z0-9_+=.-]{1,256})$")
+
+
+def _vault_and_sas(vault: dict, sas: dict, source: str) -> None:
+    for name, ref in vault["vaults"].items():
+        if not WORD_RE.fullmatch(name) or not isinstance(ref, str) or not VAULT_REF_RE.fullmatch(ref):
+            raise SiteError(f'{source}: vault.vaults.{name}: a short lower-case name = "pass:<id>" or "op:<id>"')
+    if vault["default"] and vault["default"] not in vault["vaults"]:
+        raise SiteError(f"{source}: vault.default: not a name in vault.vaults")
+    provider = sas["vault_provider"]
+    if provider and provider not in VAULT_PROVIDERS:
+        raise SiteError(f'{source}: sas.vault_provider: "", "pass" or "op"')
+    if not re.fullmatch(r"(|[0-9]{1,2}(\+[0-9]{1,2})*)", sas["tpm_pcrs"]):
+        raise SiteError(f'{source}: sas.tpm_pcrs: PCR numbers joined by "+" (e.g. "7" or "7+14"), or ""')
+    if not re.fullmatch(r"[ -~]{1,64}", sas["prf_input"]):
+        raise SiteError(f"{source}: sas.prf_input: 1-64 printable ASCII characters")
+    if not provider:
+        if sas["vaults"] or sas["provider_sha256"]:
+            raise SiteError(f"{source}: sas.vaults and sas.provider_sha256 need sas.vault_provider")
+        return
+    if not re.fullmatch(r"[0-9a-f]{64}", sas["provider_sha256"]):
+        raise SiteError(f"{source}: sas.provider_sha256: the provider executable's SHA-256 (64 hex digits)")
+    if not sas["vaults"]:
+        raise SiteError(f"{source}: sas.vaults: at least one vault for the broker")
+    for name in sas["vaults"]:
+        ref = vault["vaults"].get(name)
+        if ref is None or not ref.startswith(provider + ":"):
+            raise SiteError(f"{source}: sas.vaults: {name} is not a {provider} vault in vault.vaults")
+
+
+def _telegram_target(t: dict, where: str, when: str, *, topics: bool = False) -> None:
+    """topics: the alert target may also route kinds to their own topics (`topics = { <alert kind> = <topic id> }`)."""
+    extra = set(t) - {"chat_id", "topic", "credential"} - ({"topics"} if topics else set())
     if extra:
         raise SiteError(f"{where}: unknown key(s) {', '.join(sorted(extra))}")
     chat = t.get("chat_id")
@@ -312,6 +567,21 @@ def _telegram_target(t: dict, where: str, when: str) -> None:
     cred = t.get("credential")
     if cred is not None and (not isinstance(cred, str) or not CRED_RE.fullmatch(cred)):
         raise SiteError(f"{where}.credential: a credential name")
+    per_kind = t.get("topics", {})
+    if not isinstance(per_kind, dict) or not all(
+            isinstance(k, str) and re.fullmatch(r"[a-z][a-z0-9-]{0,31}", k) and isinstance(v, int)
+            and not isinstance(v, bool) and 0 < v < 2 ** 31 for k, v in per_kind.items()):
+        raise SiteError(f"{where}.topics: alert kind -> a positive topic id (e.g. {{ check = 101 }})")
+
+
+def check_mcp_credential(cred: Any, where: str) -> None:
+    """MCP credentials must never reuse the keys reserved for GitHub's constrained lanes."""
+    from common import github_identities
+
+    if cred is not None and (not isinstance(cred, str) or not CRED_RE.fullmatch(cred)):
+        raise SiteError(f"{where}: a credential name")
+    if cred in (github_identities.CLASSIC_CREDENTIAL, github_identities.MACHINE_CREDENTIAL):
+        raise SiteError(f"{where}: credential name is reserved for a GitHub lane")
 
 
 def _mcp_server(name: str, spec: Any, source: str, lan_cidrs: list[str]) -> dict:
@@ -338,8 +608,7 @@ def _mcp_server(name: str, spec: Any, source: str, lan_cidrs: list[str]) -> dict
     if not tls and not _plain_http_ok(host, lan_cidrs):
         raise SiteError(f"{w}: plain http only to loopback or a [network] lan_cidrs address")
     cred = spec.get("credential")
-    if cred is not None and (not isinstance(cred, str) or not CRED_RE.fullmatch(cred)):
-        raise SiteError(f"{w}.credential: a credential name")
+    check_mcp_credential(cred, f"{w}.credential")
     tools = spec.get("read_tools", [])
     if not isinstance(tools, list) or not all(isinstance(t, str) and WORD_RE.fullmatch(t) for t in tools):
         raise SiteError(f"{w}.read_tools: a list of tool names")
@@ -354,6 +623,45 @@ def _mcp_server(name: str, spec: Any, source: str, lan_cidrs: list[str]) -> dict
     out = {"host": hostport, "tls": tls, "path": path, "cred": cred, "read_tools": tuple(tools)}
     if ct:
         out["create_tools"] = ct
+    if "oauth" in spec:
+        if "credential" in spec or ct:
+            raise SiteError(f"{w}.oauth: cannot use credential or create_tools")
+        if not re.fullmatch(r"[a-z0-9-]{1,40}", name) or "url" not in spec or not tls:
+            raise SiteError(f"{w}.oauth: requires a service instance name and an HTTPS server url")
+        _oauth_url(spec["url"], f"{w}.url")
+        out["oauth"] = _mcp_oauth(spec["oauth"], spec["url"], f"{w}.oauth")
+    return out
+
+
+def _oauth_url(value: Any, where: str) -> str:
+    try:
+        if isinstance(value, str) and re.fullmatch(r"https://[!-~]+", value) and not re.search(r"[\\#]", value):
+            parts = urlsplit(value)
+            if parts.hostname and parts.username is None and (parts.port is None or parts.port > 0):
+                return value
+    except ValueError:
+        pass
+    raise SiteError(f"{where}: an HTTPS URL without user info or a fragment")
+
+
+def _mcp_oauth(spec: Any, url: str, where: str) -> dict:
+    endpoints = {"authorize", "token", "register"}
+    if not isinstance(spec, dict) or set(spec) - (endpoints | {"issuer", "scope", "resource", "port", "callback_port"}):
+        raise SiteError(f"{where}: an OAuth table with known keys")
+    issuer = _oauth_url(spec.get("issuer"), f"{where}.issuer")
+    if "?" in issuer:
+        raise SiteError(f"{where}.issuer: no query")
+    scope = _check("str", spec.get("scope", ""), f"{where}.scope")
+    if scope and not re.fullmatch(r"[\x21\x23-\x5b\x5d-\x7e]+(?: [\x21\x23-\x5b\x5d-\x7e]+)*", scope):
+        raise SiteError(f"{where}.scope: space-separated OAuth scopes")
+    resource = spec.get("resource", "")
+    out = {"issuer": issuer, "scope": scope, "resource": _oauth_url(url if resource == "" else resource,
+                                                                  f"{where}.resource"),
+           "port": _check("port", spec.get("port"), f"{where}.port"),
+           "callback_port": _check("port", spec.get("callback_port", 18647), f"{where}.callback_port")}
+    if out["port"] == out["callback_port"]:
+        raise SiteError(f"{where}.callback_port: must differ from the relay port")
+    out.update({key: _oauth_url(spec[key], f"{where}.{key}") for key in endpoints if key in spec})
     return out
 
 
@@ -467,6 +775,45 @@ def load(path: str) -> Site:
     except tomllib.TOMLDecodeError as e:
         raise SiteError(f"{path}: {e}") from None
     return parse(doc, path)
+
+
+def read_trusted(path: str | os.PathLike[str]) -> str:
+    """Read site text owned by the effective user through trusted directories."""
+    source = os.fspath(path)
+    absolute = source if os.path.isabs(source) else os.path.join(os.getcwd(), source)
+    parts = [p for p in absolute.split("/") if p and p != "."]
+    if ".." in parts or not parts or source.endswith(("/", "/.")):
+        raise SiteError(f"untrusted site path: {source}")
+    owner = os.geteuid()
+    dir_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    try:
+        parent = os.open("/", dir_flags)
+        try:
+            for i, part in enumerate(parts):
+                st = os.fstat(parent)
+                if st.st_uid not in (0, owner) or st.st_mode & 0o022:
+                    raise SiteError(f"untrusted site directory: {source}")
+                if i == len(parts) - 1:
+                    fd = os.open(part, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+                    break
+                child = os.open(part, dir_flags, dir_fd=parent)
+                os.close(parent)
+                parent = child
+        finally:
+            os.close(parent)
+        with os.fdopen(fd, "rb") as f:
+            st = os.fstat(f.fileno())
+            if not stat.S_ISREG(st.st_mode) or st.st_uid != owner or st.st_mode & 0o022:
+                raise SiteError(f"untrusted site file: {source}")
+            return f.read().decode("utf-8")
+    except OSError as e:
+        raise SiteError(f"untrusted site path {source}: {e.strerror}") from None
+    except UnicodeDecodeError as e:
+        raise SiteError(f"{source}: {e}") from None
+
+
+def load_trusted(path: str | os.PathLike[str]) -> Site:
+    return loads(read_trusted(path), os.fspath(path))
 
 
 def loads(text: str, source: str = "<string>") -> Site:

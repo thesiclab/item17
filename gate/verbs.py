@@ -1,7 +1,8 @@
 """Fixed verbs per route. No passthrough: every upstream request is BUILT here from the
 job's small JSON input plus the token's tctx. Client headers are never copied, except the anthropic
 route's Authorization and anthropic-beta, which pass through unchanged by design (the gateway
-never adds or swaps a credential).
+never adds or swaps a credential), and a door's Content-Type and Accept (common/doors.py): a door passes the
+operator session's request through once its tier rows allow it.
 """
 
 from __future__ import annotations
@@ -10,6 +11,7 @@ import base64
 import json
 import re
 import secrets
+import time
 import urllib.parse
 from dataclasses import dataclass, field
 from typing import Callable
@@ -487,8 +489,65 @@ def check_path(path: str) -> None:
         raise Reject(400, "odd path refused")
 
 
-CORE_PREFIXES = {"/telegram/": "telegram", "/anthropic/": "anthropic", "/fetch": "fetch", "/mcp/": "mcp"}
-BUILDERS = {"telegram": telegram, "anthropic": anthropic, "mcp": mcp}
+# ------------------------------------------------------------------ wallet-subs (docs/wallet.md, Subscriptions)
+
+# the wallet-subs job class's two fixed calls: gate path -> (method, the wallet signer's path); agentgateway's
+# wallet-subs routes rewrite the path and add the wallet door's sealed bearer
+WALLET_SUBS_VERBS = {"/wallet-subs/list": ("GET", "/subs"), "/wallet-subs/pay-due": ("POST", "/subs/pay-due")}
+
+
+def wallet_subs(req: Request, tctx: dict) -> Upstream:
+    """List the subscriptions, or pay the due ones. Nothing the job sends reaches the signer (no body, no headers);
+    the chain's per-payee allowance is the limit."""
+    if req.method != "POST" or "?" in req.target or req.path not in WALLET_SUBS_VERBS:
+        raise Reject(404, "wallet-subs: POST /wallet-subs/list or /wallet-subs/pay-due only")
+    if len(req.body) > 64:
+        raise Reject(413, "wallet-subs: the calls take no arguments")
+    return Upstream("wallet-subs", WALLET_SUBS_VERBS[req.path][0], req.path, [], b"", response_cap=256 * 1024,
+                    stream=False)
+
+
+# ------------------------------------------------------------------ webpush (docs/approve.md, Phone alerts)
+
+WEBPUSH_PATH_RE = re.compile(r"^/webpush/(fcm/send|wp)/[A-Za-z0-9_:-]{16,1024}$")
+WEBPUSH_AUTH_RE = re.compile(r"^vapid t=[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+, k=[A-Za-z0-9_-]{87}$")
+WEBPUSH_URGENCY = ("very-low", "low", "normal", "high")
+WEBPUSH_TOPIC_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
+
+
+def webpush(req: Request, tctx: dict) -> Upstream:
+    """A payload-free Web Push to Chrome's push service (RFC 8030, VAPID RFC 8292). Pass-through: the push class signs
+    its own VAPID token with its own sealed key; the gateway adds no credential. Nothing about a request travels."""
+    if req.method != "POST" or "?" in req.target or not WEBPUSH_PATH_RE.fullmatch(req.path):
+        raise Reject(404, "webpush: POST /webpush/fcm/send/<token> or /webpush/wp/<token> only")
+    if req.body or req.header("content-length") not in (None, "0") or req.header("transfer-encoding") is not None \
+            or req.header("content-encoding") is not None:
+        raise Reject(413, "webpush: a push carries no body")
+    auth = req.header("authorization")
+    if auth is None:
+        raise Reject(401, "webpush: Authorization required (vapid t=..., k=...; the gateway never adds one)")
+    if not WEBPUSH_AUTH_RE.fullmatch(auth):
+        raise Reject(403, "webpush: Authorization must be vapid t=<jwt>, k=<p256 key>")
+    ttl = req.header("ttl")
+    if ttl is None or not re.fullmatch(r"[0-9]{1,5}", ttl) or int(ttl) > 86400:
+        raise Reject(400, "webpush: TTL 0..86400 required")
+    headers = [("authorization", auth), ("ttl", str(int(ttl)))]
+    urgency, topic = req.header("urgency"), req.header("topic")
+    if urgency is not None:
+        if urgency not in WEBPUSH_URGENCY:
+            raise Reject(400, "webpush: Urgency very-low, low, normal or high")
+        headers.append(("urgency", urgency))
+    if topic is not None:
+        if not WEBPUSH_TOPIC_RE.fullmatch(topic):
+            raise Reject(400, "webpush: Topic is 1..32 base64url characters")
+        headers.append(("topic", topic))
+    return Upstream("webpush", "POST", req.path, headers, b"", response_cap=4096, stream=False,
+                    response_headers=("content-type", "location", "retry-after"))
+
+
+CORE_PREFIXES = {"/telegram/": "telegram", "/anthropic/": "anthropic", "/fetch": "fetch", "/mcp/": "mcp",
+                 "/webpush/": "webpush", "/wallet-subs/": "wallet-subs"}
+BUILDERS = {"telegram": telegram, "anthropic": anthropic, "mcp": mcp, "webpush": webpush, "wallet-subs": wallet_subs}
 
 
 def route_prefixes() -> dict[str, str]:
@@ -500,6 +559,11 @@ def route_prefixes() -> dict[str, str]:
             out[p] = r
     for r in registry.route_adapters():
         out[f"/{r}/"] = r
+    from common import doors, paths
+    if paths.GITHUB_IDENTITIES:
+        out["/github/"] = "github"
+    for d in doors.door_names():
+        out.setdefault(f"/{d}/", d)
     return out
 
 
@@ -516,7 +580,55 @@ def route_for(path: str) -> str | None:
     return None
 
 
+DOOR_BODY_MAX = 1 << 20
+DOOR_RESPONSE_MAX = 16 << 20
+DOOR_HEADERS = ("content-type", "accept")
+DOOR_STATE_OWNER = 0          # the owner of the tier list and the window file (root; a test sets its own)
+
+
+def door(req: Request, route: str, now: int | None = None) -> Upstream:
+    """A door's request (common/doors.py): the rows it takes decide (common/tiers_decide.py) against the tier list and
+    the window; a run passes the method, path, query, body and Content-Type/Accept to agentgateway's /<door>/ route,
+    which adds the sealed key."""
+    from common import doors, paths, tiers, tiers_decide
+    try:
+        d = doors.load_door(route)
+    except (OSError, doors.DoorError):
+        raise Reject(404, f"{route}: no such door") from None
+    if req.method not in doors.METHODS:
+        raise Reject(405, f"{route}: {req.method} is not a door method")
+    if len(req.body) > DOOR_BODY_MAX:
+        raise Reject(413, "body over the door's cap")
+    inner = req.path[len(route) + 1:] or "/"
+    rows = d.rows_for(req.method, inner)
+    now = int(time.time()) if now is None else now
+    try:
+        doc = tiers.read(paths.TIERS, DOOR_STATE_OWNER)
+    except tiers.TierError as e:
+        raise Reject(503, f"{route}: the tier list is unreadable ({e.reason}); `door doctor` says why") from None
+    window = None
+    if any((r := tiers.row(doc, i)) is not None and r["tier"] == "window" for i in rows):
+        try:
+            from adapt.approve_gate import read_window
+        except ImportError:     # no approval service installed: no window can be open
+            read_window = None
+        if read_window is not None:
+            gate_dir = paths.APPROVE_STATE + "/gate"
+            window = read_window(gate_dir + "/window.json", gate_dir + "/lockup.json", DOOR_STATE_OWNER, now)
+    dec = tiers_decide.decide(rows, doc, window, now)
+    if dec.verdict != "run":
+        need = "an open window" if dec.reason == "window_closed" else "a touch"
+        raise Reject(403, f"{route}: {req.method} {inner} takes row {', '.join(rows)} ({dec.tier}): it needs {need}; "
+                          "the gate does not park door requests, so it is refused")
+    headers = [(h, v) for h in DOOR_HEADERS if (v := req.header(h)) is not None]
+    return Upstream(route=route, method=req.method, path=req.target, headers=headers, body=req.body,
+                    response_cap=DOOR_RESPONSE_MAX)
+
+
 def build(req: Request, route: str, tctx: dict, resolver=system_resolver) -> Upstream:
+    from common import doors
+    if route in doors.door_names():
+        return door(req, route)
     if route not in tctx:
         raise Reject(403, f"{route}: no parameters in the token")
     if route == "fetch":

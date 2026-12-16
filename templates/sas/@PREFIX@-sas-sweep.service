@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: Apache-2.0
+[Unit]
+Description=@PREFIX_TITLE@ Sas Mode end-of-lease sweep
+After=@SAS_UNIT@
+
+[Service]
+Type=oneshot
+ExecStart=@PY@ -IB @FW_LIB@/sasmode/sweep.py run
+ExecStopPost=@PY@ -IB @FW_LIB@/sasmode/sweep.py finish
+TimeoutStartSec=75s
+TimeoutStopSec=20s
+KillMode=control-group
+Nice=5
+MemoryMax=4G
+MemorySwapMax=0
+LimitCORE=0
+UMask=0077
+NoNewPrivileges=yes
+IPAddressDeny=any
+RestrictAddressFamilies=AF_UNIX
+ProtectSystem=strict
+DevicePolicy=closed
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ReadWritePaths=@SAS_SWEEP_DIR@ @SAS_SWEEP_PUB@
+CapabilityBoundingSet=CAP_CHOWN CAP_DAC_READ_SEARCH CAP_FOWNER

@@ -13,7 +13,7 @@ with an API token the adapter holds. Every value is fake; point `[adapters.zabbi
 adapt = 15120                      # the shared adapter port the sample listens on
 
 [site_package]
-path = "/usr/local/lib/i17-site/current"   # root-owned, writable by root only
+path = "/usr/local/lib/<prefix>-site/current"   # substitute [site] prefix; root-owned, writable by root only
 entry_points = { adapters = "item17_example.adapters", compare_rules = "item17_example.compare",
                  secret_patterns = "item17_example.secret_shapes" }
 
@@ -40,3 +40,5 @@ The pieces, and who runs them:
 - `compare.py`: two TEST compare rules for the example classes (`item17 migrate` uses them).
 - `secret_shapes.py`: token shapes of the site's own services. The gate refuses them in Telegram messages and the job
   client's scrub removes them, next to the core's shapes.
+- `ops_verbs.py`: a fixed read-only verb for the optional [ops door](../../docs/ops.md). Add
+  `ops_verbs = "item17_example.ops_verbs"` to `entry_points` to see it in the full caller table.

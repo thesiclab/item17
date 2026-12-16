@@ -113,15 +113,17 @@ class TestShimSocketActivation(unittest.TestCase):
         lst.listen(8)
         port = lst.getsockname()[1]
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        code = ("import sys; sys.path.insert(0, sys.argv[1]); from adapt import telegram_shim as t; "
+        code = ("import os, sys; fd = int(sys.argv[2]); "
+                "os.dup2(fd, 3); "
+                "os.environ['LISTEN_PID'] = str(os.getpid()); "
+                "sys.path.insert(0, sys.argv[1]); from adapt import telegram_shim as t; "
                 "s = t.inherited_listener(); assert s is not None; "
                 "t.serve(upstream='http://127.0.0.1:1', sock=s).serve_forever()")
         env = {k: v for k, v in os.environ.items() if not k.startswith("LISTEN_")}
         env["LISTEN_FDS"] = "1"
-        # sh sets LISTEN_PID to its own pid, which exec keeps for python, as systemd does after its fork
-        child = subprocess.Popen(["sh", "-c", 'LISTEN_PID=$$ exec "$0" -I -c "$1" "$2"', sys.executable, code, root],
-                                 env=env, pass_fds=(lst.fileno(),), preexec_fn=lambda: os.dup2(lst.fileno(), 3),
-                                 stderr=subprocess.PIPE)
+        # Map the passed descriptor after exec, so subprocess cannot close fd 3 before Python starts.
+        child = subprocess.Popen([sys.executable, "-I", "-c", code, root, str(lst.fileno())],
+                                 env=env, pass_fds=(lst.fileno(),))
         try:
             r = urllib.request.Request(f"http://127.0.0.1:{port}/telegram/sendMessage", data=b"{}", method="POST")
             with self.assertRaises(urllib.error.HTTPError) as cm:
@@ -131,7 +133,6 @@ class TestShimSocketActivation(unittest.TestCase):
         finally:
             child.kill()
             child.wait(5)
-            child.stderr.close()
         # the shim is gone, the holder (here this test, in production systemd) still has the port
         squat = socket.socket()
         with self.assertRaises(OSError):

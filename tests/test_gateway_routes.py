@@ -161,9 +161,9 @@ class CoreAlone(unittest.TestCase):
             self.assertIsNone(verbs.route_for("/notes/add"))
             self.assertEqual(registry.claude_deny(s), ())
             self.assertEqual(registry.client_stamp_values(s), {})
-            for edit in (False, True):
-                with open(claude_settings.SETTINGS[edit]) as f:
-                    self.assertEqual(claude_settings.render(s, edit), f.read())   # the repository's bytes
+            for kind, options in (("plain", {}), ("edit", {"edit": True}), ("agent", {"agent": True})):
+                with open(os.path.join(claude_settings.FW, "install", "claude", claude_settings.SETTINGS[kind])) as f:
+                    self.assertEqual(claude_settings.render(s, **options), f.read())   # the repository's bytes
             with open(os.path.join(client_stamp.CLIENT_SRC, client_stamp.SITE_GW_REL)) as f:
                 self.assertEqual(client_stamp.site_gw(s), f.read())
             with self.assertRaises(ManifestError):
@@ -302,13 +302,13 @@ class FixturePackage(unittest.TestCase):
 
     def test_claude_settings_merge(self):
         from install import claude_settings
-        for edit in (False, True):
-            doc = json.loads(claude_settings.render(self.site, edit))
+        for kind, options in (("plain", {}), ("edit", {"edit": True}), ("agent", {"agent": True})):
+            doc = json.loads(claude_settings.render(self.site, **options))
             deny = doc["permissions"]["deny"]
             i = deny.index("mcp__notes__delete_note")
             self.assertTrue(deny[i + 1].startswith("Read("))
             self.assertFalse(any(d.startswith("Read(") for d in deny[:i]))
-            with open(claude_settings.SETTINGS[edit]) as f:
+            with open(os.path.join(claude_settings.FW, "install", "claude", claude_settings.SETTINGS[kind])) as f:
                 core = json.load(f)
             self.assertEqual([d for d in deny if d != "mcp__notes__delete_note"], core["permissions"]["deny"])
         r = subprocess.run([sys.executable, "-I", claude_settings.__file__, "--print"],
@@ -330,6 +330,8 @@ class FixturePackage(unittest.TestCase):
         self.assertEqual(base64.b64decode(files["SITE_GW_B64"]).decode(), client_stamp.site_gw(self.site))
         self.assertEqual(base64.b64decode(files["JOB_SETTINGS_EDIT_B64"]).decode(),
                          claude_settings.render(self.site, edit=True))
+        self.assertEqual(base64.b64decode(files["JOB_SETTINGS_AGENT_B64"]).decode(),
+                         claude_settings.render(self.site, agent=True))
         self.assertIn("site_gw.py", core.SITE_FILES_SH)
 
 

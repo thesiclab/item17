@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: Apache-2.0
+# @PREFIX@-approve-web.socket: the approval page's listener on the site's private address (docs/approve.md, The
+# approval page). Renders only when [approve] listen is set.
+[Unit]
+Description=@PREFIX_TITLE@ approval page listener (HTTPS, private address)
+
+[Socket]
+ListenStream=@APPROVE_LISTEN@:443
+FreeBind=yes
+IPAddressDeny=any
+IPAddressAllow=10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10
+Accept=no
+
+[Install]
+WantedBy=sockets.target

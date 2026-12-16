@@ -1,0 +1,12 @@
+[Unit]
+Description=@PREFIX_TITLE@ GitHub Git listener access rules
+After=nftables.service
+Before=@PREFIX@-gate.service
+PartOf=nftables.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=@PY@ -I @FW_LIB@/install/github_nft.py load
+ExecReload=@PY@ -I @FW_LIB@/install/github_nft.py load
+ExecStop=/usr/sbin/nft delete table inet @PREFIX@_github

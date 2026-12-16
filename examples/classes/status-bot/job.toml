@@ -5,7 +5,7 @@ schema = 1
 class = "status-bot"
 uid = 20030
 description = "Always-on watcher: one status API, a chat line on each change"
-command = ["/usr/bin/python3", "-I", "/srv/jobs/status-bot/bot.py"]
+command = ["@PY@", "-I", "/srv/jobs/status-bot/bot.py"]
 
 [service]
 restart_sec = 30
@@ -25,8 +25,7 @@ hosts = ["status.example.com"]
 max_bytes = 200000
 
 [routes.telegram]
-chat_id = "-1001234567890"
-topic = 103
+target = "status-bot"                   # configure [telegram.targets] in site.toml
 verbs = ["sendMessage"]
 max_bytes = 800
 content = "restricted"

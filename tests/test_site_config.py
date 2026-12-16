@@ -3,12 +3,14 @@ one process, templated names, the forwarder allow-list fix and the golden compar
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
 import tomllib
 import unittest
 
+from cli import core
 from common import config, paths, tokens
 from manifest import generate
 from manifest.schema import ManifestError, parse
@@ -87,6 +89,70 @@ class Validation(unittest.TestCase):
         self.assertEqual(s.v("operator", "host_label"), "box")
         self.assertNotIn("fetch", s.v("fetch", "user_agent").lower())
 
+    def test_path_defaults_for_both_prefixes(self):
+        for site_line, prefix in [('name = "box"', "i17"), ('name = "box"\nprefix = "lab"', "lab")]:
+            with self.subTest(prefix=prefix):
+                s = config.loads(minimal(site=site_line))
+                self.assertEqual(s.data["paths"], {
+                    "key_sweep_config": f"/etc/{prefix}/key-sweep.toml",
+                    "wallet_config": f"/etc/{prefix}/wallet.toml",
+                    "wallet_credstore": f"/etc/credstore.encrypted/{prefix}-wallet",
+                })
+
+    def test_path_refusals(self):
+        for key in config.SCHEMA["paths"]:
+            for bad in ('""', '"relative"', '"~/config"', '"/"', '"//etc/config"', '"/etc/../config"',
+                        '"/etc//config"', '"/etc/config/"', '"/etc/*"', '"/etc/@OTHER@"', '1'):
+                with self.subTest(key=key, value=bad), self.assertRaisesRegex(config.SiteError, rf"paths\.{key}"):
+                    config.loads(minimal(f"[paths]\n{key} = {bad}"))
+
+    def test_wallet_unit_uses_configured_paths(self):
+        from install import render
+        s = config.loads(minimal('[ports]\nwallet = 15140\n[paths]\nwallet_config = "/etc/lab/custom.toml"\n'
+                                 'wallet_credstore = "/etc/credstore.encrypted/lab-keys"',
+                                 site='name = "box"\nprefix = "lab"'))
+        unit = render.render(s)["install/units/lab-wallet.service"]
+        self.assertIn(" --conf /etc/lab/custom.toml --state /var/lib/lab-wallet serve ", unit)
+        self.assertIn("LoadCredentialEncrypted=wallet-key:/etc/credstore.encrypted/lab-keys/wallet-key\n", unit)
+        self.assertIn("LoadCredentialEncrypted=wallet-door-secret:/etc/credstore.encrypted/lab-keys/wallet-door-secret\n", unit)
+
+    def test_wallet_config_must_be_visible_in_service_namespace(self):
+        for folder in ("/home", "/root", "/run/user", "/tmp", "/var/tmp", "/dev"):
+            with self.subTest(folder=folder), self.assertRaisesRegex(config.SiteError, r"paths\.wallet_config"):
+                config.loads(minimal(f'[paths]\nwallet_config = "{folder}/wallet.toml"'))
+        s = config.loads(minimal('[paths]\nwallet_config = "/srv/keys/wallet.toml"'))
+        self.assertEqual(s.v("paths", "wallet_config"), "/srv/keys/wallet.toml")
+
+    def test_egress_proxy_is_optional_and_must_be_ipv4_loopback(self):
+        s = config.loads(minimal())
+        self.assertEqual(s.data["egress"], {"proxy": "", "allow_dns": False, "dns_address": "127.0.0.53",
+                                           "docker": False, "docker_archive_url": ""})
+        for invalid in ("192.0.2.1:8080", "localhost:8080", "[::1]:8080", "127.0.0.1", "127.0.0.1:0",
+                        "127.0.0.1:65536", "127.0.0.1:-1", "127.0.0.1:１２３", "http://127.0.0.1:8080"):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(config.SiteError, r"egress\.proxy"):
+                config.loads(minimal(f'[egress]\nproxy = "{invalid}"'))
+        with self.assertRaisesRegex(config.SiteError, r"egress\.docker needs egress\.proxy"):
+            config.loads(minimal('[egress]\ndocker = true'))
+        for key in ("docker", "allow_dns", "dns_address", "proxy", "docker_archive_url"):
+            with self.subTest(key=key), self.assertRaisesRegex(config.SiteError, f"egress.{key}"):
+                config.loads(minimal(f'[egress]\n{key} = 1'))
+        s = config.loads(minimal('[egress]\nproxy = "127.0.0.2:08080"\ndocker = true\nallow_dns = true\n'
+                                 'dns_address = "127.0.0.54"\n'
+                                 'docker_archive_url = "https://example.com/docker/"'))
+        self.assertEqual(s.data["egress"], {"proxy": "127.0.0.2:8080", "allow_dns": True, "docker": True,
+                                           "dns_address": "127.0.0.54", "docker_archive_url": "https://example.com/docker"})
+
+    def test_dns_address_refuses_non_loopback_and_address_with_port(self):
+        for value in ("", "192.0.2.1", "::1", "localhost", "127.0.0.53:53", "127.0.0.53/32"):
+            with self.subTest(value=value), self.assertRaisesRegex(config.SiteError, r"egress\.dns_address"):
+                config.loads(minimal(f'[egress]\ndns_address = "{value}"'))
+
+    def test_archive_directory_must_be_an_https_url_without_credentials_or_query(self):
+        for value in ("http://example.com/docker", "https://operator@example.com/", "https://example.com/x?y",
+                      "https://example.com/x#y"):
+            with self.subTest(value=value), self.assertRaisesRegex(config.SiteError, r"egress\.docker_archive_url"):
+                config.loads(minimal(f'[egress]\ndocker_archive_url = "{value}"'))
+
     def test_default_secret_paths_cover_the_usual_credentials_of_no_one_vendor(self):
         s = config.loads(minimal())
         sp = s.v("operator", "secret_paths")
@@ -120,7 +186,11 @@ class Validation(unittest.TestCase):
                 (minimal('[alert]\nsender = "telegram"\ntelegram = { chat_id = "-1\\" x" }'), "alert.telegram.chat_id"),
                 (minimal('[alert]\nsender = "telegram"\ntelegram = { chat_id = "-100", topic = "a" }'), "alert.telegram.topic"),
                 (minimal('[alert]\nsender = "telegram"\ntelegram = { chat_id = "-100", chat = 1 }'), "unknown key(s) chat"),
-                (minimal('[probe]\ntelegram = { topic = 103 }'), "probe.telegram.chat_id")):
+                (minimal('[probe]\ntelegram = { topic = 103 }'), "probe.telegram.chat_id"),
+                (minimal('[alert]\nsender = "telegram"\ntelegram = { chat_id = "-100", topics = { check = 0 } }'),
+                 "alert.telegram.topics"),
+                (minimal('[probe]\ntelegram = { chat_id = "-100", topics = { check = 101 } }'),
+                 "unknown key(s) topics")):
             with self.subTest(frag=frag):
                 with self.assertRaises(config.SiteError) as cm:
                     config.loads(text)
@@ -131,6 +201,39 @@ class Validation(unittest.TestCase):
                                  'telegram = { chat_id = "-1001234567890", topic = 101, credential = "alert-bot" }'))
         self.assertEqual(s.v("alert", "telegram")["chat_id"], "-1001234567890")
         config.loads(minimal('[alert]\nsender = "journal"\ntelegram = {}'))
+        s = config.loads(minimal('[alert]\nsender = "telegram"\n'
+                                 'telegram = { chat_id = "-1001234567890", topics = { check = 101 } }'))
+        self.assertEqual(json.loads(core.alert_json(s))["topics"], {"check": 101})
+        s = config.loads(minimal('[alert]\nsender = "telegram"\ntelegram = { chat_id = "-1001234567890" }'))
+        self.assertNotIn("topics", json.loads(core.alert_json(s)))
+
+    def test_named_telegram_target_resolves_to_manifest_grant(self):
+        data = tomllib.loads(GENERIC_MANIFEST)
+        data["routes"]["telegram"] = {"target": "reports", "topics": [104]}
+        base = '[site]\nname = "host1"\njob_uid_max = 39999\n'
+        disabled = config.loads("schema = 1\n" + base)
+        self.assertEqual(disabled.v("telegram", "targets"), {})
+        with config.using(disabled), self.assertRaisesRegex(ManifestError, r"target: not configured"):
+            parse(data)
+        for fields, chat, thread in (('chat_id = "-1001234567890", topic = 103', "-1001234567890", 103),
+                                     ('chat_id = -1001234567890', "-1001234567890", 0)):
+            s = config.loads(f"schema = 1\n{base}[telegram.targets]\nreports = {{ {fields} }}")
+            with config.using(s):
+                grant = parse(data).tctx()["telegram"]
+                self.assertEqual((grant["chat_id"], grant["topic"], grant["topics"]), (chat, thread, [104]))
+                self.assertNotIn("target", grant)
+                for change in ({"chat_id": chat}, {"topic": thread}, {"target": 103}):
+                    with self.subTest(change=change), self.assertRaisesRegex(ManifestError, r"telegram.target"):
+                        parse(dict(data, routes={"telegram": dict(data["routes"]["telegram"], **change)}))
+
+    def test_invalid_named_telegram_targets(self):
+        for entry in ('"Not a name" = {}', 'reports = 101', 'reports = {}',
+                      'reports = { chat_id = "wrong" }', 'reports = { chat_id = "-1001234567890", topic = true }',
+                      'reports = { chat_id = "-1001234567890", credential = "alert-bot" }',
+                      f'reports = {{ chat_id = "-1001234567890", topic = {-1} }}',
+                      f'reports = {{ chat_id = "-1001234567890", topic = {2 ** 31} }}'):
+            with self.subTest(entry=entry), self.assertRaisesRegex(config.SiteError, r"telegram\.targets\."):
+                config.loads(minimal(f"[telegram.targets]\n{entry}"))
 
     def test_the_example_site_loads(self):
         s = config.load(os.path.join(ROOT, "examples", "site.toml"))

@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: Apache-2.0
+[Unit]
+Description=@PREFIX_TITLE@ vault door: check the kept items still exist
+Requires=@PREFIX@-vault.socket
+After=@PREFIX@-vault.socket
+
+[Service]
+Type=oneshot
+# A socket request, not a signal: it waits for a ready listener, runs the sweep synchronously and fails
+# when the sweep fails. The door accepts only keep-check from this uid and this unit's cgroup.
+User=@PREFIX@-vault
+Group=@PREFIX@-vault
+SupplementaryGroups=@PREFIX@-vault-clients
+ExecStart=@PY@ -ISB @FW_LIB@/adapt/vault_front.py keep-check
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+CapabilityBoundingSet=

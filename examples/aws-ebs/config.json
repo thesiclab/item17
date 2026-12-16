@@ -5,7 +5,7 @@
  "account_id": "123456789012",
  "identity": {
   "signing_helper": "/usr/local/bin/aws_signing_helper",
-  "certificate": "/etc/i17/aws-ebs/identity.pem",
+  "certificate": "@ETC@/aws-ebs/identity.pem",
   "private_key_credential": "aws-ra-key",
   "tpm_key": true,
   "trust_anchor_arn": "arn:aws:rolesanywhere:us-east-1:123456789012:trust-anchor/00000000-0000-4000-8000-000000000001",
@@ -35,7 +35,7 @@
    "address": "203.0.113.10",
    "port": 22,
    "key_credential": "host-ops-key",
-   "known_hosts": "/etc/i17/aws-ebs/known_hosts"
+   "known_hosts": "@ETC@/aws-ebs/known_hosts"
   }
  ]
 }

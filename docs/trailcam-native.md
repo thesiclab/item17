@@ -4,7 +4,7 @@ This is a fresh, empty profile, not `install-core`, a migration, or an approval 
 
 ## Install
 
-Bring a reviewed public checkout and a locally staged agentgateway v1.7.0 linux-amd64 binary verified against [VENDOR.md](../VENDOR.md). Root must control the checkout, binary, and their parent directories; do not execute the installer from an operator-writable working tree. The install does not fetch anything. Prepare Linux amd64 with kernel 6.5+, cgroup v2, running systemd 255+, Python 3.11+ with `cryptography` and `jwt`, nftables, and normal systemd, iproute2 and account tools. Use an existing non-root login with a non-root primary group. The host must have non-delegated service IDs available and no competing site-specific unit overrides. The reader starts without an authority.
+Bring a reviewed public checkout and a locally staged agentgateway v1.7.0 linux-amd64 binary verified against [VENDOR.md](../VENDOR.md). Root must control the checkout, binary, and their parent directories; do not execute the installer from an operator-writable working tree. The install does not fetch anything. Prepare Linux amd64 with kernel 6.5+, cgroup v2, running systemd 255+, Python 3.11+ with `cryptography` and `jwt`, nftables, and normal systemd, iproute2 and account tools. Use an existing non-root login with a non-root primary group. The host must have non-delegated service IDs available and no competing site-specific unit overrides.
 
 From a root terminal whose current directory is the verified checkout, replacing `operator` and the binary path:
 
@@ -14,9 +14,23 @@ tools/item17-native install --operator operator --gateway /root/stage/agentgatew
 
 Review the printed plan and answer `y` to proceed; everything else declines. The installer refuses existing paths, units, users, and competing listeners rather than adopting them. TEST verifies the empty policy, status, and running pipe, including a denied direct gateway connection. `--simulate --root DIR` uses an existing private scratch directory instead of the system. It still checks the binary digest and asks for confirmation, but does not run systemd, nftables, or account changes.
 
+To customize the initial approval tiers, add `--site /root/stage/site.toml` to the install command. The installer
+uses only `[tiers] answers` from that file and still writes the stock Trailcam site configuration. See
+[site approval settings](site-approval-settings.md#initial-tier-list) for the file format and trust requirements.
+
 The profile owns `/etc/trailcam`, `/usr/local/lib/trailcam-fw`, and root-only `/usr/local/lib/trailcam-native-install` for undo records. `trailcam-nft.service` loads only its own table in one atomic transaction. It is ordered after `nftables.service`; a systemd reload or restart reapplies the native table. A host-wide flush and this reapplication are separate transactions. If an administrator runs `nft flush ruleset` outside systemd, **restart `trailcam-nft.service`** before relying on the pipe. For planned manual firewall changes, stop the pipe first. The installer does not edit the host firewall configuration.
 
-The fresh credential reader returns no claim. If the site later supplies a read-only authority, place its reviewed `read_observation()` adapter at `/usr/local/lib/item17-credential-status/provider.py` (root-owned, readable by the unprivileged service) and restart `trailcam-credential-status.service`. Do not run a second installer over the native reader. Remove this site-owned adapter before uninstalling the pipe.
+The credential indicator is available to the operator's primary group. Trailcam shows **Credentials locked**
+unless there is a valid, unexpired Sas lease, in which case it shows the remaining time. The provider reads
+the root-published lease at `/srv/pub/trailcam-mode/status.json`; Sas Mode itself is installed separately.
+Native uninstall removes the indicator, not the lease.
+
+## Secret sweep
+
+When the install has passed, it asks to run the secret sweep: keys your user can read, group by group, each with one
+question and a recommended action (door, delete, redact, allowlist, skip); values are never shown. Answer `later`
+to run it another time with `tools/item17-native sweep` from the installed tool (Trailcam: `trailcam item17
+sweep`); Trailcam reminds you until it has run once. See [key-sweep.md](key-sweep.md#the-sweep-with-you-at-install).
 
 ## First service: Telegram notifier
 
@@ -34,6 +48,31 @@ The fresh credential reader returns no claim. If the site later supplies a read-
 
 The class's installed manifest is the grant row. The mint issues a five-minute pass to the systemd executor for that class; the in-unit Unix bridge attaches it to the request. The gate verifies the signature, issuer, audience, expiry, kernel UID, unit, operation, and exact signed destination against the row. The request body cannot override the destination or add a document, reaction, or reply. Agentgateway matches only the scoped `sendMessage` route and loads the sealed token; the socket-activated Telegram shim converts the injected credential header into the Bot API URL. The class has no IP sockets or direct Telegram egress. It does not receive the bot token.
 
+## Doors
+
+Doors let the operator's session use an HTTP service without holding its key. Add, remove and check them with
+`tools/item17-native door add|remove|doctor` and `seal NAME --for HOST --test PATH`, as root from the installed tool
+(`/usr/local/lib/trailcam-fw`); see [doors.md](doors.md). A door needs the tier list, so install the approval service
+first.
+
+## Approval page
+
+The install stages the approval page (`trailcam-approve-web.service`, its account and its certificate timer) but does
+not start it. Set `[approve] rp_id` and `listen` in the installed `site.toml`, and optionally set `operator_devices`.
+See [site approval settings](site-approval-settings.md). With `trailcam-approve.service` running, turn the page on
+as root from the installed tool:
+
+```sh
+tools/item17-native approve-page setup --operator operator
+```
+
+It sets `[approve] web_user`, installs the listener on the configured `listen`:443, restarts the approval service,
+gets the certificate with `[approve] cert_tool` (or uses the pair installed by hand in `/etc/trailcam/approve/tls`
+when `cert_tool = ""`) and starts the listener.
+Its TEST asks `https://<rp_id>/healthz` over TLS on `listen`. Its undo turns the page off and restores `site.toml`.
+Phone alerts (Web Push) need the full install: a native grant never holds a raw credential, so the push class
+cannot run here; laptops get phone approvals later through Trailcam's phone relay. The away reminder still alerts.
+
 ## Remove
 
 Run the exact `undo-native-enroll-telegram-…sh` path printed by enrollment, as root from a terminal, and confirm the plan. It withdraws the grant, stops its units, removes the seal and account, and checks that the empty pipe answers. Revoke the bot token with Telegram if it is no longer needed. Then use `trailcam item17 uninstall` as the original user, or from the verified checkout as root:
@@ -42,7 +81,11 @@ Run the exact `undo-native-enroll-telegram-…sh` path printed by enrollment, as
 tools/item17-native uninstall --operator operator
 ```
 
-Uninstall refuses if a class or seal remains. It keeps a root-only undo snapshot of the empty pipe including its mint key; retain it for rollback, or dispose of it using your retention policy once rollback is no longer needed. Use the printed uninstall undo path for restoration. Do not run historical undo scripts against a new installation.
+Uninstall refuses if a class, door or seal remains: `door remove` each door first. It keeps a root-only undo snapshot of the empty pipe including its mint key; retain it for rollback, or dispose of it using your retention policy once rollback is no longer needed. Use the printed uninstall undo path for restoration. Do not run historical undo scripts against a new installation.
+
+## Release
+
+Trailcam downloads `item17-native.tar` from the release `native-<full commit ID>` and checks it against the revision and SHA-256 in its `item17-release.json`. To publish one, push a tag of that name on the reviewed `main` commit: `git tag native-$(git rev-parse HEAD) && git push origin native-$(git rev-parse HEAD)`. The `Release native` workflow makes the archive with `git archive --format=tar --prefix=framework/`, publishes it, downloads it from the public release URL and checks its SHA-256. The release notes carry the revision and SHA-256 to pin in Trailcam.
 
 ## Offline tests
 

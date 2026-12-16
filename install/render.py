@@ -40,7 +40,7 @@ import sys
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REPO)
 
-from common import config  # noqa: E402
+from common import config, paths  # noqa: E402
 
 TEMPLATES = os.path.join(REPO, "templates")
 PLACEHOLDER_RE = re.compile(r"@([A-Z][A-Z0-9_]*(?::[a-z0-9_.-]+:[a-z0-9_]+)?)@")
@@ -54,6 +54,36 @@ def core_snippets(s: config.Site) -> dict[str, str]:
     # the operator's own queue folder, unless a class took it over ([classes] queue_names): then that class's
     # generated tmpfiles line owns the folder
     op_queue = s.operator not in s.v("classes", "queue_names").values()
+    vault = bool(s.v("sas", "vault_provider"))
+    names = paths.table(s)
+    timer = f"{s.prefix}-sas-stop.timer"
+    lease = names["SAS_UNIT"]
+    public = os.path.dirname(names["SAS_STATUS"])
+    if vault:
+        run = names["SAS_RUN_DIR"]
+        sweep = names["SAS_SWEEP_DIR"]
+        report = os.path.dirname(names["SAS_SWEEP_REPORT"])
+        tpm = (
+            "PrivateDevices=no\nDevicePolicy=closed\nDeviceAllow=/dev/tpmrm0 rw\nDeviceAllow=/dev/tpm0 rw\n"
+            if s.v("sas", "tpm_pcrs") else "PrivateDevices=yes\n"
+        )
+        sas_service = (
+            "TimeoutStartSec=230s\nTimeoutStopSec=20s\n"
+            "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK\n"
+            + tpm +
+            "ProtectControlGroups=yes\n"
+            f"RuntimeDirectory={s.prefix}-sas-approval {s.prefix}-mode {os.path.basename(run)} {os.path.basename(run)}/provider\n"
+            f"TemporaryFileSystem={run}/provider:rw,nosuid,nodev,noexec,noswap,mode=0700\n"
+            "MemorySwapMax=0\nKillMode=control-group\nKillSignal=SIGKILL\nOOMPolicy=stop\n"
+            f"ReadWritePaths={public} {names['SAS_AUDIT_DIR']} {sweep} {report}\n"
+        )
+    else:
+        sas_service = (
+            f"RuntimeDirectory={s.prefix}-sas-approval {s.prefix}-mode\n"
+            f"ReadWritePaths={public}\n"
+            "TimeoutStartSec=10s\nTimeoutStopSec=5s\nRestrictAddressFamilies=AF_UNIX\n"
+            "PrivateDevices=yes\nProtectControlGroups=yes\n"
+        )
     return {
         "operator_queue": (f"d /srv/queue/{s.operator} 3770 {s.operator} q-{s.operator} -\n"
                            f"a+ /srv/queue/{s.operator} - - - - d:u::rw-,d:g::---,d:o::---,d:u:{s.operator}:r--,"
@@ -61,15 +91,38 @@ def core_snippets(s: config.Site) -> dict[str, str]:
         # the alert sender's own bot: only with [alert] sender = "telegram"; the journal sender loads no credential
         "alert_credential": (f"LoadCredentialEncrypted=bot:/etc/credstore.encrypted/{s.prefix}-alert-bot\n"
                              if telegram else ""),
+        "sas_vault_order": f"BindsTo={timer}\nAfter={timer}\n" if vault else "",
+        "sas_stop_order": "StopWhenUnneeded=yes\n" if vault else f"After={lease}\nBindsTo={lease}\n",
+        "sas_stop_wake": "WakeSystem=yes\n" if vault else "",
+        "sas_service": sas_service,
+        "heal_polkit": _heal_polkit(s),
     }
+
+
+def _heal_polkit(s: config.Site) -> str:
+    """The healer's polkit rule, from the restart list (heal/policy.py), or nothing when the healer is off."""
+    if not s.v("heal", "enabled"):
+        return ""
+    from heal import policy
+    return policy.render_polkit(heal_restart(s), s)
+
+
+def heal_restart(s: config.Site) -> tuple[str, ...]:
+    from heal import names
+    return tuple(s.v("heal", "restart")) or names.get(s).services
 
 
 class RenderError(Exception):
     pass
 
 
-def values(s: config.Site) -> dict[str, str]:
+def values(s: config.Site) -> dict[str, str | None]:
+    """The core's placeholders; None = an optional part the site does not turn on (its templates are not rendered)."""
+    from common import paths
+    from install import operator_docker
+
     ports = s.data["ports"]
+    n = paths.table(s)
     tz = s.v("site", "timezone")
     v = {
         "PREFIX": s.prefix,
@@ -78,11 +131,36 @@ def values(s: config.Site) -> dict[str, str]:
         "FW_LIB": s.fw_lib,
         "PY": s.python,
         "OPERATOR": s.operator,
+        "ENV_PREFIX": s.env_prefix,
         "TZ_SUFFIX": f" {tz}" if tz else "",
         "PROBE_HHMM": s.v("probe", "schedule"),
         "PROBE_UID": str(s.uid_min + 1),
         "AGW_ONLY_PORTS": ", ".join(str(p) for k, p in sorted(ports.items(), key=lambda kv: kv[1]) if k != "agw"),
+        # the Slack Socket Mode door's queue (its templates render only with [ports] slack_socket)
+        "SLACK_SOCKET_QUEUE": s.v("classes", "queue_names").get(s.v("slack_socket", "class"),
+                                                                s.v("slack_socket", "class")),
+        "APPROVE_LISTEN": s.v("approve", "listen"),   # the approval page's address; its templates need it set
+        # the healer's daily line; None (its templates are not rendered) unless [heal] enabled
+        "HEAL_DAILY": s.v("heal", "daily") if s.v("heal", "enabled") else None,
+        "HEAL_RESTART": ("[" + ", ".join(f'"{u}"' for u in heal_restart(s)) + "]") if s.v("heal", "enabled") else None,
+        "HEAL_CASE_QUEUE": os.path.basename(n["HEAL_CASE_QUEUE"]) if s.v("heal", "enabled") else None,
+        "GITHUB_GIT_PORT": str(s.v("github", "git_port")),
     }
+    v.update({key: n[key] for key in ("SAS_AUDIT_DIR", "SAS_EVENTS", "SAS_SWEEP_DIR", "SAS_UNIT",
+                                     "SAS_SWEEP_REPORT")})
+    v["SAS_SWEEP_PUB"] = os.path.dirname(n["SAS_SWEEP_REPORT"])
+    v.update({key: n[key] for key in ("WALLET_CONFIG", "WALLET_CREDSTORE", "WALLET_STATE",
+                                     "APPROVE_GATE_STATE", "APPROVE_INDICATOR", "APPROVE_PUSH_SUBS",
+                                     "HEAL_VERDICT_QUEUE_NAME", "RUN_PEER_USER", "AWS_EBS_SOCKET")})
+
+    docker = s.v("egress", "docker")
+    if not docker:
+        n = {}
+    v.update({key: n.get(key) for key in ("DOCKER_SLICE", "DOCKER_LIB", "DOCKER_ETC")})
+    v["DOCKER_EGRESS_LOADER"] = n.get("EGRESS_LOADER")
+    v["DOCKER_IP_ALLOW"] = " ".join(operator_docker.ip_allow(s)) if docker else None
+    v["DOCKER_ENVIRONMENT"] = (" ".join(f"{k}={value}" for k, value in operator_docker.environment(s).items())
+                               if docker else None)
     for k, p in ports.items():
         v[f"PORT_{k.upper()}"] = str(p)
     return v
@@ -131,7 +209,7 @@ def snippets(text: str, s: config.Site, where: str = "") -> str:
 
 def fill(text: str, s: config.Site, where: str = "") -> str:
     text = snippets(text, s, where)
-    vals = values(s)
+    vals = {k: v for k, v in values(s).items() if v is not None}
     vals.update({k: v for k, v in site_values(s).items() if v is not None})
 
     def one(m: re.Match) -> str:
@@ -183,12 +261,32 @@ def installed_path(rel: str, s: config.Site) -> str | None:
         if p:
             return p
     d, n = os.path.split(rel)
-    if d in ("install/units", "alert/units", "jread/units"):
+    if d in ("install/units", "alert/units", "jread/units", "run/units") or (
+            d == "jobs-store" and n.endswith((".service", ".path", ".timer"))):
         return f"/etc/systemd/system/{n}"
+    if d.startswith("install/units/") and d.endswith(".d") and d.count("/") == 2:
+        return f"/etc/systemd/system/{d.split('/')[2]}/{n}"
+    if d == "github" and n.endswith(".service"):
+        return f"/etc/systemd/system/{n}"
+    if d.startswith("github/") and d.endswith(".service.d"):
+        return f"/etc/systemd/system/{d.split('/')[1]}/{n}"
+    if d == "github" and n in ("config.yml", "git.nft"):
+        from common import paths
+        names = paths.table(s)
+        return names["GITHUB_GH_CONFIG"] + "/config.yml" if n == "config.yml" else names["GITHUB_NFT_CONFIG"]
+    if d == "install/polkit":
+        return f"/etc/polkit-1/rules.d/{n}"
+    if d == "heal":
+        return f"{s.etc}/heal/{n}"
     if d == "install/nft":
         return f"{s.etc}/nft/{n}"
-    if d == "install/sysusers":
+    if d in ("install/sysusers", "run/sysusers"):
         return f"/etc/sysusers.d/{n}"
+    if d == "jobs-store" and n.endswith((".sysusers.conf", ".tmpfiles.conf")):
+        base, kind, _ = n.rsplit(".", 2)
+        return f"/etc/{kind}.d/{base}.conf"
+    if d == "run/tmpfiles":
+        return f"/etc/tmpfiles.d/{n}"
     if d == "jread" and n.startswith("sysusers-"):
         return f"/etc/sysusers.d/{n.removeprefix('sysusers-')}"
     if d == "install/queues":
@@ -202,15 +300,21 @@ def render(s: config.Site | None = None) -> dict[str, str]:
     s = s or config.site()
     out = {}
     for base, rel in sources(s):
+        if rel.startswith("jobs-store/") and not s.v("jobs_store", "enabled"):
+            continue
+        if rel.startswith("run/") and not s.v("scripts", "enabled"):
+            continue
+        if rel.startswith("github/") and not s.v("github", "identities"):
+            continue
         with open(os.path.join(base, rel), encoding="utf-8") as f:
             text = f.read()
         # a site service's file renders only on a site that has it: its adapter table ([adapters.<name>]) or its port
         # ([ports] <name>) is configured
         keys = [m.group(1) for m in PLACEHOLDER_RE.finditer(text)]
-        unset = {k for k, v in site_values(s).items() if v is None}
+        unset = {k for k, v in [*values(s).items(), *site_values(s).items()] if v is None}
         if any(k.startswith("ADAPTER:") and k.split(":")[1] not in s.data.get("adapters", {}) for k in keys) or \
                 any(k.startswith("PORT_") and k[5:].lower() not in s.data["ports"] for k in keys) or \
-                any(k in unset for k in keys):
+                any(k in unset for k in keys) or ("APPROVE_LISTEN" in keys and not s.v("approve", "listen")):
             continue
         name = fill(rel, s, rel)
         if name in out:
@@ -236,17 +340,22 @@ def main(argv=None) -> int:
     g = ap.add_mutually_exclusive_group(required=True)
     g.add_argument("--out")
     g.add_argument("--list", action="store_true")
+    g.add_argument("--file", help="render one example/template to stdout")
     ap.add_argument("--site", help="site.toml (default: the site this tree is configured for)")
     a = ap.parse_args(argv)
     try:
         s = config.load(a.site) if a.site else config.site()
+        if a.file:
+            with open(a.file, encoding="utf-8", newline="") as f:
+                sys.stdout.write(fill(f.read(), s, a.file))
+            return 0
         if a.list:
             for rel in sorted(render(s)):
                 print(f"{rel}\t{installed_path(rel, s) or '-'}")
             return 0
         for p in write(a.out, s):
             print(f"wrote {p}")
-    except (config.SiteError, RenderError) as e:
+    except (OSError, config.SiteError, RenderError) as e:
         print(f"render: {e}", file=sys.stderr)
         return 1
     return 0
