@@ -105,6 +105,11 @@ It keeps a root-only undo snapshot of the empty pipe including its mint key; ret
 it using your retention policy once rollback is no longer needed. Use the printed uninstall undo path for restoration.
 Do not run historical undo scripts against a new installation.
 
+## Run named Hermes roles
+
+Named Hermes roles need a full Item 17 installation, not the empty native pipe on this page. See
+[Agent jobs](agent-jobs.md#dispatch-to-a-named-hermes-role) for enrollment and local Trailcam dispatch.
+
 ## Release
 
 Trailcam downloads `item17-native.tar` from the release `native-<full commit ID>` and checks it against the revision and SHA-256 in its `item17-release.json`. To publish one, push a tag of that name on the reviewed `main` commit: `git tag native-$(git rev-parse HEAD) && git push origin native-$(git rev-parse HEAD)`. The `Release native` workflow makes the archive with `git archive --format=tar --prefix=framework/`, publishes it, downloads it from the public release URL and checks its SHA-256. The release notes carry the revision and SHA-256 to pin in Trailcam.

@@ -8,7 +8,8 @@ Markdown and can send a short summary through the class's Telegram route.
 
 Use the site Python and framework path in `command = ["/usr/bin/python3", "-I", "/usr/local/lib/i17-fw/tools/agent_job.py"]`.
 Use the same command with `"--test"` appended in `helpers.test`. Set a normal `[schedule]` and `io.publishes = true`.
-An agent job is a one-shot, not a `[service]`, and cannot have `schedule.queue_trigger`, `stop_post`, or `after_run`.
+A scheduled agent job is a one-shot, not a `[service]`, and cannot have `schedule.queue_trigger`, `stop_post`,
+or `after_run`. Hermes roles are persistent dispatch workers instead.
 
 | `[agent]` key | Value |
 | --- | --- |
@@ -74,3 +75,34 @@ before enabling the timer. You can also start the class once with `sudo tools/it
 Look for the dated report and `latest.md` in `/srv/pub/agent-weekly/` and, if enabled, the short summary in the
 configured Telegram topic. The example grants the `operator` account read access to that pub folder;
 change `pub_readers` to match your site.
+
+## Dispatch to a named Hermes role
+
+This uses a full Item 17 install with its signed-off core. Do not enroll it on the empty Trailcam native pipe.
+Use a root-owned Hermes runtime built from Nous Research revision
+[`30bff5e45c389bdc3b6cd42515ab5bb8f2f083d6`](https://github.com/NousResearch/hermes-agent/commit/30bff5e45c389bdc3b6cd42515ab5bb8f2f083d6),
+using the checked-in dependency lock for Python 3.14, including websockets 15.0.1.
+
+Configure the scoped Ollama route. Generate each role separately with
+`newjob CLASS --kind agent --engine hermes --skeleton`, set the named profile and exact model grant,
+and name the unprivileged Trailcam user in `dispatch_users`. Stage a credential-free profile copy in that
+job's private state (`home/.hermes/profiles/ROLE`); leave original homes in place. Use the normal Item 17 class
+installation and TEST flow. Do not enable Hermes Webapp ingress for these jobs.
+
+Trailcam can invoke the local client with the installed Hermes Python, as the dispatch user, without sudo:
+
+```sh
+HERMES_PYTHON -I FRAMEWORK/tools/hermes_dispatch.py PREFIX CLASS ROLE \
+  --create REQUEST_ID --submission SUBMISSION_ID < prompt.txt
+HERMES_PYTHON -I FRAMEWORK/tools/hermes_dispatch.py PREFIX CLASS ROLE \
+  --session SESSION_ID --admission ADMISSION_ID
+```
+
+The first command emits the session and durable admission as JSON lines, not completion. Add `--wait` to
+also wait for settlement, or use the second command from a fresh client. Retain both stable request IDs if
+an acknowledgment is lost; replay only the same request and prompt. A timeout is not cancellation.
+
+Stock Arthur Desktop's saved Remote Machine connections require Hermes Webapp operator authentication,
+not a scoped Unix capability. They cannot safely connect to this endpoint. Desktop needs a session-only
+connection type that authenticates to a role-bound adapter and uses only create, resume, submit and receipt;
+do not provide an operator token or expose the upstream Webapp to work around this.

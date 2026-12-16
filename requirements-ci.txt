@@ -1,6 +1,6 @@
 # CI test dependencies, hash-pinned (pip install --require-hashes -r requirements-ci.txt).
 # cryptography and PyJWT at the Ubuntu 24.04 distro versions the framework is tested against; cffi and pycparser
-# are cryptography's build/runtime dependencies. Every published file's sha256 is listed (pip picks one).
+# are cryptography's build/runtime dependencies. Hermes's runtime WebSocket dependency is also used by its socket tests.
 
 cryptography==41.0.7 \
     --hash=sha256:079b85658ea2f59c4f43b70f8119a52414cdb7be34da5d019a77bf96d473b960 \
@@ -100,3 +100,7 @@ pycparser==2.22 \
 PyJWT==2.7.0 \
     --hash=sha256:ba2b425b15ad5ef12f200dc67dd56af4e26de2331f965c5439994dad075876e1 \
     --hash=sha256:bd6ca4a3c4285c1a2d4349e5a035fdf8fb94e04ccd0fcbe6ba289dae9cc3e074
+websockets==15.0.1 \
+    --hash=sha256:64dee438fed052b52e4f98f76c5790513235efaa1ef7f3f2192c392cd7c91b65 \
+    --hash=sha256:8dd8327c795b3e3f219760fa603dcae1dcc148172290a8ab15158cf85a953413 \
+    --hash=sha256:f7a866fbc1e97b5c617ee4116daaa09b722101d4a3c170c787450ba409f9736f

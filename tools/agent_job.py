@@ -1,5 +1,5 @@
 #!/usr/bin/python3 -I
-"""Run the model for a scheduled Item 17 agent class, or probe it with --test."""
+"""Run an Item 17 agent class or probe it with --test."""
 import argparse
 from datetime import datetime, timezone
 import http.client
@@ -203,14 +203,43 @@ def run_job(environ, *, test, invoke, now, monotonic, send):
         shutil.rmtree(run)
 
 
+def _exec_hermes(environ, test):
+    binary = Path(environ[env_name("AGENT_HERMES_PYTHON")])
+    # The manifest names an installed environment, never a job-writable Python or venv.
+    if not binary.is_absolute() or not binary.is_file() or not os.access(binary, os.X_OK):
+        raise ValueError("Hermes Python is not executable")
+    for path in (binary, *binary.parents, binary.resolve(), *binary.resolve().parents):
+        mode = path.lstat()
+        if mode.st_uid != 0 or (not stat.S_ISLNK(mode.st_mode) and mode.st_mode & 0o022):
+            raise ValueError("Hermes Python must be root-owned")
+        if path.is_symlink():
+            for ancestor in (path.resolve(), *path.resolve().parents):
+                info = ancestor.stat()
+                if info.st_uid != 0 or info.st_mode & 0o022:
+                    raise ValueError("Hermes Python symlink must target root-owned code")
+    command = [binary, "-I", Path(__file__).resolve().with_name("hermes_job.py")]
+    if test:
+        command.append("--test")
+    env = {k: v for k, v in environ.items() if k.startswith(env_name("AGENT_"))}
+    for key in ("STATE_DIRECTORY", env_name("CLASS"), env_name("GW"), env_name("HEARTBEAT")):
+        env[key] = environ[key]
+    os.execve(binary, command, env)
+
+
 def main(argv=None, *, environ=None, invoke=run_process, now=lambda: datetime.now(timezone.utc),
          monotonic=time.monotonic, send=gw.telegram_send):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--test", action="store_true")
     args = parser.parse_args(argv)
+    environ = os.environ if environ is None else environ
+    if environ.get(env_name("AGENT_ENGINE")) == "hermes":
+        try:
+            _exec_hermes(environ, args.test)
+        except (KeyError, OSError, ValueError):
+            print("agent-job: Hermes Python installation or unit settings invalid", file=sys.stderr)
+            return 1
     try:
-        status = run_job(os.environ if environ is None else environ, test=args.test, invoke=invoke, now=now,
-                         monotonic=monotonic, send=send)
+        status = run_job(environ, test=args.test, invoke=invoke, now=now, monotonic=monotonic, send=send)
     except (KeyError, OSError, ValueError):
         status = "failed"
     if args.test:

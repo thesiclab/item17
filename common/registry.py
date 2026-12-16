@@ -62,7 +62,7 @@ from common import config
 
 # the routes the core itself builds (gate/verbs.py BUILDERS + fetch); every other route is the site package's (a
 # gateway route or an adapter route)
-CORE_ROUTES = ("telegram", "anthropic", "fetch", "mcp", "webpush", "wallet-subs")
+CORE_ROUTES = ("telegram", "anthropic", "fetch", "mcp", "webpush", "wallet-subs", "ollama")
 ENTRY_POINTS = ("adapters", "compare_rules", "migrate", "templates", "backup_decisions", "generators",
                 "secret_patterns", "gateway_routes", "claude_settings", "ops_verbs")
 SECRET_USES = ("gate", "scrub")
@@ -337,7 +337,7 @@ def gateway_routes(s: "config.Site | None" = None) -> dict[str, GatewayRoute]:
                 raise RegistryError(f"gateway route {g.route}: build and params are required")
             if not g.prefixes or not all(isinstance(p, str) and PREFIX_RE.fullmatch(p) for p in g.prefixes):
                 raise RegistryError(f"gateway route {g.route}: prefixes are paths like /{g.route}/")
-            core = ("/telegram", "/anthropic", "/fetch", "/mcp")
+            core = ("/telegram", "/anthropic", "/fetch", "/mcp", "/ollama")
             for p in g.prefixes:
                 if p.rstrip("/") in core or p in seen_prefixes:
                     raise RegistryError(f"gateway route {g.route}: prefix {p} is taken")

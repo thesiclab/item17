@@ -259,6 +259,10 @@ def generate(
             pol["urlRewrite"] = rewrite
         routes.append({"name": name, "gateways": GATEWAY, "matches": matches, "policies": pol, "backends": [backend]})
 
+    if "ollama" in by_route and (ollama_port := config.site().data["gateway"]["ollama_port"]) is not None:
+        add("ollama-chat", "ollama", by_route["ollama"],
+            [{"path": {"exact": "/ollama/v1/chat/completions"}, "method": "POST"}],
+            _backend({"host": f"127.0.0.1:{ollama_port}"}), rewrite={"path": {"full": "/v1/chat/completions"}})
     if "anthropic" in by_route:
         ms = by_route["anthropic"]
         for p in ANTHROPIC_PATHS:
