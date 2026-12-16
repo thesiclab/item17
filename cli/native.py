@@ -1110,7 +1110,7 @@ def parser():
     seal.add_argument("--header", default="Authorization")
     sweep = subs.add_parser("sweep", allow_abbrev=False,
                             help="the secret sweep with you: keys your user can read, group by group (docs/key-sweep.md)")
-    sweep.add_argument("--config", help="key-sweep.toml (default: /etc/<prefix>/key-sweep.toml)")
+    sweep.add_argument("--config", help="key-sweep.toml (default: [paths] key_sweep_config)")
     for p in (door, seal, sweep):
         p.add_argument("--operator", help="ignored: the door belongs to the installed profile's operator")
     return ap

@@ -5,6 +5,7 @@ import unittest
 from unittest.mock import Mock
 
 from adapt import remote_hosts as host, remote_transport as rt
+from common.config import site
 from tests.test_remote_door import config
 
 
@@ -36,7 +37,7 @@ class HostVerbs(unittest.TestCase):
     def test_compose_keeps_site_project_and_file_out_of_ssh_words(self):
         args = ['host1', 'web', 'up']
         target, _, _ = host.facts('remote-compose', args, self.ctx)
-        self.assertEqual((target['project'], target['file']), ('web', '/etc/i17/remote/stacks/web.yaml'))
+        self.assertEqual((target['project'], target['file']), ('web', f'{site().etc}/remote/stacks/web.yaml'))
         host.run('remote-compose', args, self.ctx, target, '0' * 16)
         self.assertEqual([c.args[2] for c in self.ctx.ssh.call_args_list], [('check', 'web', 'up'), ['web', 'up']])
 

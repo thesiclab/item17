@@ -3,10 +3,10 @@ schema = 1
 class = "agent-weekly"
 uid = 20060
 description = "Review the latest disk-use snapshot and report paths at or above 85%"
-command = ["/usr/bin/python3", "-I", "/usr/local/lib/i17-fw/tools/agent_job.py"]
+command = ["@PY@", "-I", "@FW_LIB@/tools/agent_job.py"]
 
 [helpers]
-test = ["/usr/bin/python3", "-I", "/usr/local/lib/i17-fw/tools/agent_job.py", "--test"]
+test = ["@PY@", "-I", "@FW_LIB@/tools/agent_job.py", "--test"]
 
 [schedule]
 on_calendar = ["Mon *-*-* 08:00:00"]
@@ -26,14 +26,13 @@ MemoryDenyWriteExecute = "Claude Code needs writable and executable memory for i
 
 [io]
 publishes = true
-pub_readers = ["operator"]
+pub_readers = ["@OPERATOR@"]
 
 [routes.anthropic]
 betas = ["@claude-code"]
 
 [routes.telegram]
-chat_id = "-1001234567890"
-topic = 103
+target = "agent-weekly"                 # configure [telegram.targets] in site.toml
 verbs = ["sendMessage"]
 max_bytes = 4000
 content = "text"

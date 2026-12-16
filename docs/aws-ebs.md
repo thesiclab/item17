@@ -5,9 +5,10 @@ a shell key on the volume's host. It runs as its own user and holds both. The se
 time through a Unix socket, by the NAME the site config gives a volume or host.
 
 Code: `adapt/aws_ebs.py` (the service), `common/ebs_verbs.py` (the verbs), `common/aws_sigv4.py` (request signing),
-`tools/ebs.py` (the session's command). Example site config: `examples/aws-ebs/config.json`; example unit and
-sysusers line: `examples/aws-ebs/i17-aws-ebs.service`, `i17-aws-ebs.sysusers.conf`, rendered for the default prefix (install-core does not install them: a
-site that wants the adapter installs them on purpose). Host side: `examples/aws-ebs/host-gate.sh`. Tests: `tests/test_aws_ebs.py` (offline: fake AWS, fake ssh, fake signing helper).
+`tools/ebs.py` (the session's command). Render `examples/aws-ebs/config.json` and the two files in
+`templates/aws-ebs/` with [your site file](site-settings.md#render-an-example). Install the unit and sysusers
+file with the configured prefix in their filenames. Install-core does not install them. Host side:
+`examples/aws-ebs/host-gate.sh`. The tests use fake AWS, SSH and signing helpers.
 
 ## Verbs
 
@@ -257,10 +258,10 @@ Errors from EC2 reach the caller and the journal as the AWS error code and HTTP 
 `aws: IncorrectModificationState (HTTP 400)`). The message text never leaves the EC2 client: it is upstream text and
 can echo request details.
 
-The session's command `tools/ebs.py` uses `--socket`, else `AWS_EBS_SOCKET`, else the one socket matching
-`/run/*-aws-ebs/agent.sock` (the shipped unit's door); with none or several it asks for `--socket`. It waits up to 40
-minutes for an answer, longer than the adapter's longest write (a 30 minute resize plus its reads), so it never calls
-a write failed while the adapter is still working on it.
+The session's command `tools/ebs.py` uses `--socket` first, then the site's `<PREFIX>_AWS_EBS_SOCKET` environment
+variable, then the legacy `AWS_EBS_SOCKET` environment variable, then `/run/<prefix>-aws-ebs/agent.sock`.
+Use `--site` to select a site file in a checkout. It waits up to 40 minutes, longer than the adapter's longest write
+(a 30 minute resize plus its reads).
 
 ## Site config
 

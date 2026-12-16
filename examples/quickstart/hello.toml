@@ -1,12 +1,11 @@
-# The quickstart's class (docs/quickstart.md step 5): one fetch of example.com, nothing else. Copy it to
-# jobs/hello.toml, change uid if 20100 is outside your [site] job_uid_min..job_uid_max, and put hello.py in
-# /srv/jobs/hello/. Every path in it names the hello class; a copied example with another class's paths would fail
-# its namespace setup (a bind of a folder that does not exist).
+# The quickstart's class (docs/quickstart.md): one fetch of example.com, nothing else. Render it to
+# jobs/hello.toml, change uid if 20100 is outside your [site] job_uid_min..job_uid_max, and put the rendered
+# hello.py in /srv/jobs/hello/. The command and read-only bind must point to the same code directory.
 schema = 1
 class = "hello"
 uid = 20100
 description = "quickstart: fetch one page through the gateway"
-command = ["/usr/bin/python3", "-I", "/srv/jobs/hello/hello.py"]
+command = ["@PY@", "-I", "/srv/jobs/hello/hello.py"]
 
 [schedule]
 on_calendar = ["*-*-* 06:00:00"]

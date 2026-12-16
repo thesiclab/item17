@@ -4,6 +4,8 @@
 - `classes/`: small job classes, one per feature. All values are fake (`example.com`, chat id
   `-1001234567890`, topics 101-109, RFC 5737 addresses).
 
+Render examples with placeholders before using them, as described in [Site settings](../docs/site-settings.md).
+
 | Class | Feature |
 | --- | --- |
 | `daily-score` | fetch and notify: one public API, a restricted line to a chat topic, a TEST helper |
@@ -15,10 +17,10 @@
 | `key-sweep` | a class another unit starts: the key sweep's report (`docs/key-sweep.md`), with its site config `key-sweep.toml` |
 
 - `quickstart/`: the smallest class, `hello.toml` (one fetch of example.com, no chat route) and its script
-  `hello.py`; `docs/quickstart.md` step 5 copies both.
+  `hello.py`; [Quickstart](../docs/quickstart.md) renders both.
 - `jobs/gw-probe/`: the daily chain probe's class (install-core installs it with the Telegram sender).
 - `aws-ebs/`: a placeholder site config for the optional AWS login adapter (`docs/aws-ebs.md`), its example
-  unit and sysusers line, and the host-side forced-command gate.
+  unit and sysusers templates in `templates/aws-ebs/`, and the host-side forced-command gate.
 - `site-package/`: a sample site package with one adapter (Zabbix, read-only verbs) and two compare rules: the
   pattern a site's private adapters follow.
 

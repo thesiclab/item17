@@ -95,9 +95,9 @@ the healer falls back to the `healer-silent` alert. An install or package run de
    Re-run `install-core` with this site file.
    If the healer isn't running yet, enable `<prefix>-heal.timer`, `<prefix>-heal-daily.timer` and
    `<prefix>-heal-act.path` with `systemctl enable --now`.
-2. Copy the [heal-agent manifest](../examples/classes/heal-agent/job.toml). Allocate a free class UID and use
-   the site's Python, framework path and `<prefix>-heal` verdict queue. If an entry file needs a read-only bind,
-   name just its code directory in `sandbox.bind_read_only`.
+2. [Render](site-settings.md#render-an-example) the [heal-agent manifest](../examples/classes/heal-agent/job.toml).
+   Allocate a free class UID. If an entry file needs a read-only bind, name just its code directory in
+   `sandbox.bind_read_only`.
 3. Seal `claude-token` for `class:heal-agent` with `item17 seal`, then run `item17 install-class` with the manifest
    and the same site file. The bundle installs the journal policy before TEST. TEST checks the healer journal
    is readable, a Sas Mode journal is refused, and a made-up case gets a structured answer. It writes no state or

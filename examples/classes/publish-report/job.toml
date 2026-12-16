@@ -5,7 +5,7 @@ schema = 1
 class = "publish-report"
 uid = 20040
 description = "Nightly report of disk use under /srv, published for the operator to read"
-command = ["/usr/bin/python3", "-I", "/srv/jobs/publish-report/report.py"]
+command = ["@PY@", "-I", "/srv/jobs/publish-report/report.py"]
 
 [schedule]
 on_calendar = ["*-*-* 02:30:00"]
@@ -16,4 +16,4 @@ bind_read_only = ["/srv/jobs/publish-report"]
 
 [io]
 publishes = true
-pub_readers = ["operator"]
+pub_readers = ["@OPERATOR@"]

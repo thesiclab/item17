@@ -21,8 +21,8 @@ with `systemd-sysusers`. Add that account to `[approve].door_users` and seed `up
 Touch in the site's [approval policy](approve.md). Preserve the other rows in an existing policy. Restart
 the public approval service, reload systemd and enable the adapter only after checking its site files.
 
-Set `[upgrade] enabled = true` in `site.toml` (the only new site key). By default it is false. Install root-owned
-`/etc/<prefix>/upgrade/config.json`. See [the example](../examples/upgrade/config.json). Unknown and duplicate
+Set `[upgrade] enabled = true` in `site.toml`. By default it is false. [Render the example](site-settings.md#render-an-example)
+and install the edited file as root-owned `/etc/<prefix>/upgrade/config.json`. Unknown and duplicate
 keys are refused. `v` is `1`; `chat_id` and `topic` select the Telegram destination. `hosts` maps an alias to an
 IP literal `address`, `port`, `user` and `gate` boolean. A report-only local alias is `{ "local": true, "gate": false }`.
 Use an empty host map to allow no host actions. `known_hosts` names the root-controlled SSH trust file.

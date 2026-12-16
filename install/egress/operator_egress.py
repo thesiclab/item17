@@ -199,7 +199,7 @@ class Egress:
         if self.docker:
             host, port = self.proxy
             jump = f'\t\tsocket cgroupv2 level 1 "{self.docker_slice}" jump {DOCKER_CHAIN}\n'
-            dns = (f'\t\toif "lo" ip daddr {operator_docker.DNS_ADDRESS} '
+            dns = (f'\t\toif "lo" ip daddr {self.site.v("egress", "dns_address")} '
                    f'meta l4proto {{ tcp, udp }} th dport {DNS_PORT} accept\n') if self.allow_dns else ""
             docker_chains = f"""
 \tchain {DOCKER_CHAIN} {{
@@ -456,7 +456,7 @@ def _wanted_rules(e: Egress) -> dict[str, list]:
         allow = [[lo, ("match", "==", "ct direction", "reply"), accept],
                  [lo, ("match", "==", "ip daddr", host), ("match", "==", "tcp dport", port), accept]]
         if e.allow_dns:
-            allow.append([lo, ("match", "==", "ip daddr", operator_docker.DNS_ADDRESS),
+            allow.append([lo, ("match", "==", "ip daddr", e.site.v("egress", "dns_address")),
                           ("match", "==", "meta l4proto", frozenset({"tcp", "udp"})),
                           ("match", "==", "th dport", DNS_PORT), accept])
         out[DOCKER_CHAIN] = [*allow, [("goto", DOCKER_REFUSE)]]

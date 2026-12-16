@@ -41,14 +41,15 @@ leave the class. Grant only the files and routes the job needs: the brief is not
 The [example manifest](../examples/classes/agent-weekly/job.toml) runs Mondays at 08:00. Its
 [brief](../examples/classes/agent-weekly/brief.md) reads a disk-use snapshot and reports paths at or above 85%.
 The commands below seed a fake snapshot for the first run; replace it with your own read-only input for later runs.
-Use the framework path and Python for your site, allow `claude-token` in `[credentials] raw` in `site.toml`, and
-install Claude Code at the site's `claude.bin` path. If you edit `site.toml`, [reinstall the core](quickstart.md#4-install-the-core)
-before building the class.
+Allow `claude-token` in `[credentials] raw` in `site.toml`, and install Claude Code at the site's `claude.bin`
+path. To use the example directly, [render it](site-settings.md#render-an-example). If you edit `site.toml`,
+[reinstall the core](quickstart.md#4-install-the-core) before building the class.
 
-From the checkout, use `newjob` to allocate a free UID and write the template (it stops after writing the file):
+Set `site_file` to the path to your installed `site.toml`. From the checkout, use `newjob` to allocate a free UID
+and write the template (it stops after writing the file):
 
 ```sh
-ITEM17_SITE=/etc/i17/site.toml python3 -I manifest/newjob.py agent-weekly --skeleton --kind agent
+ITEM17_SITE="$site_file" python3 -I manifest/newjob.py agent-weekly --skeleton --kind agent
 sudo install -d -m 0755 /srv/jobs/agent-weekly
 sudo install -m 0644 examples/classes/agent-weekly/brief.md /srv/jobs/agent-weekly/brief.md
 printf '%s\n' '# Disk use, 2026-01-05' '- /srv: 88%' '- /var/lib: 42%' | sudo tee /srv/jobs/agent-weekly/disk-use.md >/dev/null
@@ -56,19 +57,20 @@ sudo chmod 0644 /srv/jobs/agent-weekly/disk-use.md
 ```
 
 Keep the allocated UID in `jobs/agent-weekly/job.toml`. Use the linked manifest to fill in the brief path,
-read-only binds and `[io]` entries. To receive the Telegram summary, add your own chat and topic in
-`[routes.telegram]`, seal and load `telegram-bot-token` for the gateway, make sure the bot can post there, then set `notify = true`.
+read-only binds and `[io]` entries. To receive the Telegram summary, configure `agent-weekly` in
+`[telegram.targets]` in `site.toml` and reference it with `target` in `[routes.telegram]`. Seal and load
+`telegram-bot-token` for the gateway, make sure the bot can post there, then set `notify = true`.
 Otherwise leave `notify = false` and omit the route.
 
 Seal the class's own Claude setup token, supplying the value on stdin, then build and review the class bundle:
 
 ```sh
-sudo tools/item17 seal claude-token --for class:agent-weekly --site /etc/i17/site.toml --run
-ITEM17_SITE=/etc/i17/site.toml python3 -I manifest/newjob.py agent-weekly
+sudo tools/item17 seal claude-token --for class:agent-weekly --site "$site_file" --run
+ITEM17_SITE="$site_file" python3 -I manifest/newjob.py agent-weekly
 ```
 
 Run the `sudo bash .../apply-agent-weekly.sh` command printed by `newjob`. The apply script runs the TEST helper
-before enabling the timer. You can also start the class once with `sudo tools/item17 run agent-weekly --site
-/etc/i17/site.toml`. Look for the dated report and `latest.md` in `/srv/pub/agent-weekly/` and, if enabled, the short
-summary in the configured Telegram topic. The example grants the `operator` account read access to that pub folder;
+before enabling the timer. You can also start the class once with `sudo tools/item17 run agent-weekly --site "$site_file"`.
+Look for the dated report and `latest.md` in `/srv/pub/agent-weekly/` and, if enabled, the short summary in the
+configured Telegram topic. The example grants the `operator` account read access to that pub folder;
 change `pub_readers` to match your site.

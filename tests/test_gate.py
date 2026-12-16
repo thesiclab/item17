@@ -179,7 +179,7 @@ class TestTokenAndUid(GateCase):
         # Before accept, kernels differ: some show the queued socket as uid 0, others already show the listener's
         # owner. What must hold on every kernel: a connection nobody else accepted never shows another user's uid
         # (here AGW, a uid that is not listening), and after accept it shows the accepting process's uid.
-        from gate.server import accepting_uid
+        from common.peer import accepting_uid
         agw = MY_UID + 1
         srv = socket.socket()
         srv.bind(("127.0.0.1", 0))

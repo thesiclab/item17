@@ -23,7 +23,7 @@ from cli import preflight
 from cli.script import Bundle
 from common import config
 from manifest import generate, newjob
-from manifest.schema import HEAL_AGENT_CLASS, ManifestError, check_units, load, load_dir
+from manifest.schema import HEAL_AGENT_CLASS, ManifestError, check_units, installed_manifest, load, load_dir
 
 
 def _agw():
@@ -39,8 +39,7 @@ def installed_manifests(sysv: "newjob.System", s: "config.Site", manifests_dir: 
 def class_files(m, s: "config.Site") -> dict[str, str]:
     """installed path -> content for one class: its generated files and its installed manifest."""
     files = generate.files_for(m)
-    with open(m.source, encoding="utf-8") as f:
-        files[f"{s.etc}/jobs/{m.job_class}.toml"] = f.read()
+    files[f"{s.etc}/jobs/{m.job_class}.toml"] = installed_manifest(m)
     return files
 
 
@@ -57,7 +56,7 @@ def own_groups(m) -> list[str]:
 REGEN = r"""# the agentgateway config from the manifests present now (never an old copy moved back), validated, then restarts
 regen_agw() {
 	local cfg="$ROOT$ETC/agentgateway/config.yaml"
-	env "ITEM17_SITE=$ROOT$ETC/site.toml" "$PY" -I "$ROOT$FW_LINK/agentgateway/gen.py" --manifests "$ROOT$ETC/jobs" --out "$cfg.new" || return 1
+	env "ITEM17_SITE=$ROOT$ETC/site.toml" "$PY" -I "$ROOT$FW_LINK/agentgateway/gen.py" --root "$ROOT" --manifests "$ROOT$ETC/jobs" --out "$cfg.new" || return 1
 	if [[ "$SIMULATE" != 1 ]]; then
 		"$AGW_BIN" -f "$cfg.new" --validate-only >/dev/null || { rm -f "$cfg.new"; echo "agentgateway refused the regenerated config"; return 1; }
 	fi
@@ -67,7 +66,7 @@ regen_agw() {
 }
 agw_current() { # the installed agentgateway config is what the manifests present now generate
 	local cfg="$ROOT$ETC/agentgateway/config.yaml" rc=0
-	env "ITEM17_SITE=$ROOT$ETC/site.toml" "$PY" -I "$ROOT$FW_LINK/agentgateway/gen.py" --manifests "$ROOT$ETC/jobs" --out "$cfg.check" || return 1
+	env "ITEM17_SITE=$ROOT$ETC/site.toml" "$PY" -I "$ROOT$FW_LINK/agentgateway/gen.py" --root "$ROOT" --manifests "$ROOT$ETC/jobs" --out "$cfg.check" || rc=1
 	cmp -s "$cfg.check" "$cfg" || rc=1
 	rm -f "$cfg.check"
 	return "$rc"

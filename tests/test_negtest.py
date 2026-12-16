@@ -405,12 +405,16 @@ class TestRenderedUnits(unittest.TestCase):
             self.assertTrue(ln.startswith('oifname "lo" tcp dport '), ln)
 
     def test_nft_unit_follows_nftables_reloads(self):
-        # a reload of nftables.service (flush ruleset) reloads our table; a stop or restart takes ours with it (C8)
+        # Host reloads stop listeners before a flush; stops/restarts still take the table unit with them.
         from tests.helpers import rendered
         u = rendered("install/units/tbx-nft.service")
-        for line in ("After=nftables.service\n", "PartOf=nftables.service\n", "ReloadPropagatedFrom=nftables.service\n",
+        for line in ("After=nftables.service\n", "PartOf=nftables.service\n",
                      "ExecReload=/usr/sbin/nft -f /etc/tbx/nft/tbx_agw.nft\n"):
             self.assertIn(line, u)
+        self.assertNotIn("ReloadPropagatedFrom=", u)
+        override = rendered("install/units/nftables.service.d/50-tbx.conf")
+        self.assertIn("ExecReload=\n", override)
+        self.assertIn("/install/github_nft.py reload-host\n", override)
 
     def test_telegram_shim_port_is_held_by_a_socket_unit(self):
         # the port agentgateway sends the bot token to is never free while the shim restarts (C7)
