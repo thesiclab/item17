@@ -153,11 +153,14 @@ class DockerInstall(unittest.TestCase):
         self.assertIn("65536 contiguous subordinate GIDs", r.stderr)
         sg.write_text("operator:165536:65536\n")
         b = self.bundle()
-        self.sitefile.write_text(self.sitefile.read_text().replace(":8080", ":8081"))
-        r = self.simulate(b / "run.sh", "--yes")
-        self.assertNotEqual(r.returncode, 0)
-        self.assertIn("installed site settings differ", r.stderr)
-        self.assertFalse(self.path("DOCKER_UNIT_FILE").exists())
+        text = self.sitefile.read_text()
+        for changed in (text.replace(":8080", ":8081"), text + 'dns_address = "127.0.0.54"\n'):
+            with self.subTest(changed=changed):
+                self.sitefile.write_text(changed)
+                r = self.simulate(b / "run.sh", "--yes")
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn("installed site settings differ", r.stderr)
+                self.assertFalse(self.path("DOCKER_UNIT_FILE").exists())
 
     def test_apply_failure_rolls_back_an_unsafe_but_matching_archive(self):
         for entry in ((tarfile.REGTYPE, "../hostfile"), (tarfile.SYMTYPE, "unexpected-link"),

@@ -31,6 +31,7 @@ class TestLaptopPolicy(unittest.TestCase):
         self.assertEqual(len(doc["rows"]), len(cat))
         for rid, tier in (("github-read", "free"), ("route-read", "free"), ("github-issue", "touch"),
                           ("github-comment", "touch"), ("github-pr", "touch"), ("github-push", "touch"),
+                          ("github-write", "window"),
                           ("route-write", "touch"), ("key-lend", "touch"), ("remote-systemctl", "touch"),
                           ("remote-docker", "touch"), ("remote-compose", "touch"), ("remote-reboot", "touch"),
                           ("k8s-delete-pod", "touch"), ("k8s-scale", "touch"), ("k8s-apply-edit", "touch"),
@@ -59,7 +60,7 @@ class TestLaptopPolicy(unittest.TestCase):
         r = tiers.row(doc, "route-write")
         self.assertEqual((r["tier"], r["set_by"]), ("window", "answers"))
         split = tiers.seed(cat, dict(ans, split=[{"from": "route-write", "into": [
-            dict(cat[7], id="route-write-example", tier="window")]}]))
+            dict(next(r for r in cat if r["id"] == "route-write"), id="route-write-example", tier="window")]}]))
         self.assertIsNone(tiers.row(split, "route-write"))
         self.assertEqual(tiers.row(split, "route-write-example")["tier"], "window")
 

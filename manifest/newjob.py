@@ -67,7 +67,7 @@ consumes_queue = false
 reads_pub = []
 submits_to = []
 
-# [routes.telegram]   chat_id, topic, verbs, max_bytes, content = "restricted"|"text", words, link_hosts
+# [routes.telegram]   target (site.toml) or chat_id and topic; verbs, max_bytes, content, words, link_hosts
 # [routes.fetch]      hosts = ["exact.host"], max_bytes
 # [routes.anthropic]  betas = [...]
 # [routes.mcp.servers] <server> = ["read tool", ...]
@@ -109,8 +109,7 @@ publishes = true
 betas = ["@claude-code"]
 
 # [routes.telegram]
-# chat_id = "-1001234567890"
-# topic = 101
+# target = "{cls}"           # configure [telegram.targets] in site.toml
 # verbs = ["sendMessage"]
 # max_bytes = 4000
 # content = "text"
@@ -521,8 +520,7 @@ def build(cls: str, jobs_dir: str, out_dir: str, sysv: System) -> str:
         raise ManifestError("refusing: " + "; ".join(problems))
 
     files = generate.files_for(m)
-    with open(mpath) as f:
-        files[f"{_E()}/jobs/{cls}.toml"] = f.read()
+    files[f"{_E()}/jobs/{cls}.toml"] = schema.installed_manifest(m)
     # the agentgateway config is not shipped: the apply script regenerates it from the manifests installed when it
     # runs (a config built now would drop a class installed in between). Generated here only to refuse early.
     _agw().render(_agw().generate(all_m))
@@ -965,10 +963,8 @@ def check(jobs_dir: str, sysv: System, operator_user_units: str | None = None) -
             inst = sysv.read(f"{_E()}/jobs/{cls}.toml")
             if inst is None:
                 bad(f"{cls}: installed manifest missing")
-            else:
-                with open(m.source) as f:
-                    if f.read() != inst:
-                        bad(f"{cls}: installed manifest differs from {m.source}")
+            elif inst != schema.installed_manifest(m):
+                bad(f"{cls}: installed manifest differs from {m.source}")
         except PermissionError:
             hidden(f"{cls}: {_E()}/jobs/{cls}.toml (permission)")
         # no config growth in the job's dirs

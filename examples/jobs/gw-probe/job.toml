@@ -15,8 +15,7 @@ ttl_seconds = 300
 runtime_max_sec = 120
 
 [routes.telegram]
-chat_id = "-1001234567890"
-topic = 101
+target = "gw-probe"                     # configure [telegram.targets] in site.toml
 verbs = ["sendMessage"]
 max_bytes = 200
 content = "restricted"

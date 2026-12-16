@@ -28,8 +28,7 @@ reads_pub = ["publish-report"]   # group pub-publish-report: read another class'
 [routes.anthropic]
 
 [routes.telegram]
-chat_id = "-1001234567890"
-topic = 102
+target = "claude-digest"                # configure [telegram.targets] in site.toml
 verbs = ["sendMessage"]
 max_bytes = 4000
 content = "text"

@@ -57,8 +57,9 @@ sudo chmod 0644 /srv/jobs/agent-weekly/disk-use.md
 ```
 
 Keep the allocated UID in `jobs/agent-weekly/job.toml`. Use the linked manifest to fill in the brief path,
-read-only binds and `[io]` entries. To receive the Telegram summary, add your own chat and topic in
-`[routes.telegram]`, seal and load `telegram-bot-token` for the gateway, make sure the bot can post there, then set `notify = true`.
+read-only binds and `[io]` entries. To receive the Telegram summary, configure `agent-weekly` in
+`[telegram.targets]` in `site.toml` and reference it with `target` in `[routes.telegram]`. Seal and load
+`telegram-bot-token` for the gateway, make sure the bot can post there, then set `notify = true`.
 Otherwise leave `notify = false` and omit the route.
 
 Seal the class's own Claude setup token, supplying the value on stdin, then build and review the class bundle:

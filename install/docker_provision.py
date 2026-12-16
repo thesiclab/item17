@@ -24,10 +24,11 @@ _REQUIRED = ("docker", "dockerd", "containerd", "containerd-shim-runc-v2", "runc
 
 
 def host_checks(root: Path, site_file: str, user: str, uid: int, prefix: str, proxy: str, dns: bool,
-                archive_url: str, simulated: bool) -> None:
+                dns_address: str, archive_url: str, simulated: bool) -> None:
     s = config.load(site_file)
-    if (s.prefix, s.operator, s.v("egress", "proxy"), s.v("egress", "allow_dns"),
-            s.v("egress", "docker_archive_url"), s.v("egress", "docker")) != (prefix, user, proxy, dns, archive_url, True):
+    if (s.prefix, s.operator, s.v("egress", "proxy"), s.v("egress", "allow_dns"), s.v("egress", "dns_address"),
+            s.v("egress", "docker_archive_url"), s.v("egress", "docker")) != (
+            prefix, user, proxy, dns, dns_address, archive_url, True):
         raise ValueError("installed site settings differ from this Docker bundle")
     n = paths.table(s)
     dirs = ("/usr", "/usr/local", "/usr/local/lib", "/etc", "/etc/systemd", "/etc/systemd/system",
@@ -159,6 +160,7 @@ def main() -> int:
     checks.add_argument("prefix")
     checks.add_argument("proxy")
     checks.add_argument("dns", type=int, choices=(0, 1))
+    checks.add_argument("dns_address")
     checks.add_argument("archive_url")
     checks.add_argument("simulated", type=int, choices=(0, 1))
     prep = commands.add_parser("prepare")
@@ -175,7 +177,8 @@ def main() -> int:
     a = p.parse_args()
     try:
         if a.cmd == "checks":
-            host_checks(a.root, a.site, a.user, a.uid, a.prefix, a.proxy, bool(a.dns), a.archive_url, bool(a.simulated))
+            host_checks(a.root, a.site, a.user, a.uid, a.prefix, a.proxy, bool(a.dns), a.dns_address,
+                        a.archive_url, bool(a.simulated))
         elif a.cmd == "prepare":
             prepare(a.destination, [a.static, a.extras], a.archive_url, a.archives_dir)
         elif a.cmd == "manifest":

@@ -125,3 +125,9 @@ read_tools = ["search", "get_message", "list_folders"]
 [approve]
 rp_id = "approve.example.com"
 door_users = ["gate"]
+
+[telegram.targets]
+agent-weekly = { chat_id = "-1001234567890", topic = 103 }
+backup = { chat_id = "-1001234567890", topic = 104 }
+claude-digest = { chat_id = "-1001234567890", topic = 102 }
+daily-score = { chat_id = "-1001234567890", topic = 101 }

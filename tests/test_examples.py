@@ -43,12 +43,19 @@ FAKE_PATH_PREFIXES = ("/home/operator", "/srv", "/usr/bin/",
 FAKE_PATH_EXACT = {"/home", "/tmp", "/var/tmp"}
 
 
+def example_telegram_targets(text):
+    """Enable the commented settings exactly as a reader of the example would."""
+    lines = text.split("# [telegram.targets]", 1)[1].split("\n\n", 1)[0].splitlines()[1:]
+    return "[telegram.targets]\n" + "\n".join(line.removeprefix("# ") for line in lines) + "\n"
+
+
 class Examples(unittest.TestCase):
     def site(self):
         with open(os.path.join(ROOT, "examples", "site.toml"), encoding="utf-8") as f:
             text = f.read()
         text = text.replace('read_everything = []  ', 'read_everything = ["backup"]  ', 1)
         text = text.replace('raw = []  ', 'raw = ["restic", "claude-token", "vapid-key"]  ', 1)
+        text += "\n" + example_telegram_targets(text)
         d = tempfile.mkdtemp()
         self.addCleanup(lambda: __import__("shutil").rmtree(d, True))
         p = os.path.join(d, "site.toml")
@@ -105,9 +112,25 @@ class Examples(unittest.TestCase):
         self.assertEqual(shlex.split(command.replace("$site_file", site_file)),
                          ["sudo", "tools/item17", "run", "agent-weekly", "--site", site_file])
 
+    def test_key_sweep_install_documents_a_working_telegram_target(self):
+        with open(os.path.join(ROOT, "docs", "key-sweep.md"), encoding="utf-8") as f:
+            install = f.read().split("## Install\n", 1)[1].split("## ", 1)[0]
+        before_command = install.split("sudo tools/item17 install-class", 1)[0]
+        snippet = re.search(r"```toml\n(.*?)\n```", before_command, re.DOTALL)
+        self.assertIsNotNone(snippet, "configure the target before running install-class")
+        with open(os.path.join(ROOT, "examples", "site.toml"), encoding="utf-8") as f:
+            site = config.loads(f.read() + "\n" + snippet[1])
+        with config.using(site):
+            grant = load(os.path.join(CLASSES, "key-sweep", "job.toml")).tctx()["telegram"]
+            self.assertEqual(grant["chat_id"], "-1001234567890")
+
     def test_example_values_are_fake(self):
-        """Every example manifest: chat ids and topics from the documented fake set, hosts under the example
-        domains, and every absolute host path under the documented fake layout (no real home, no real mount)."""
+        """Named example destinations use the documented fake set; hosts and paths use the fake layout."""
+        with open(os.path.join(ROOT, "examples", "site.toml"), encoding="utf-8") as f:
+            targets = tomllib.loads(example_telegram_targets(f.read()))["telegram"]["targets"]
+        for target in targets.values():
+            self.assertEqual(target["chat_id"], "-1001234567890")
+            self.assertIn(target["topic"], range(101, 110))
         tomls = []
         for dp, _dirs, files in os.walk(os.path.join(ROOT, "examples")):
             tomls += [os.path.join(dp, n) for n in files if n.endswith(".toml")]
@@ -118,8 +141,9 @@ class Examples(unittest.TestCase):
             routes = d.get("routes", {})
             tg = routes.get("telegram")
             if tg:
-                self.assertEqual(tg["chat_id"], "-1001234567890", p)
-                self.assertTrue(101 <= tg["topic"] <= 109, p)
+                self.assertIn(tg["target"], targets, p)
+                self.assertNotIn("chat_id", tg, p)
+                self.assertNotIn("topic", tg, p)
             for route in routes.values():
                 for key in ("hosts", "link_hosts"):
                     for h in route.get(key, []) if isinstance(route, dict) else []:
