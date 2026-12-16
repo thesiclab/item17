@@ -105,4 +105,3 @@ class SweepTests(LeaseFiles):
         meta = (self.root / 'mode/sweep.json').stat()
         self.assertEqual(stat.S_IMODE(meta.st_mode), 0o600)
         self.assertEqual(meta.st_uid, self.account.pw_uid)
-

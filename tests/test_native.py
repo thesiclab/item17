@@ -71,7 +71,8 @@ class NativeTests(unittest.TestCase):
             site = Path(scratch) / 'site.toml'
             site.write_text('schema = 1\n[site]\nname = "example"\n'
                             '[tiers.answers]\nadd = [{ id = "local-status", area = "local", '
-                            'action = "Read status", what = "Reads local status", tier = "touch" }]\n')
+                            'action = "Read status", what = "Reads local status", tier = "touch" }]\n'
+                            '[paths]\nwallet_config = "/etc/example/wallet.toml"\n')
 
             def run(bundle, install_root, simulate, lock_fd):
                 self.assertTrue(simulate)
@@ -293,8 +294,10 @@ vault_provider = "op"
 vaults = ["work"]
 provider_sha256 = "{'1' * 64}"
 tpm_pcrs = ""
+[tiers.answers]
+add = [{{ id = "local-status", area = "local", action = "Read status", what = "Reads local status", tier = "free" }}]
 ''')
-            site, text = native.install_site(REPO, 'nobody', source)
+            site, text, answers = native.install_site(REPO, 'nobody', source)
             names = paths.table(site)
             sweep = root / names['SAS_SWEEP_DIR'].lstrip('/')
             report = root / names['SAS_SWEEP_REPORT'].lstrip('/')
@@ -302,10 +305,13 @@ tpm_pcrs = ""
             provider = root / names['SAS_RUN_DIR'].lstrip('/') / 'provider'
             installed_site = root / site.etc.lstrip('/') / 'site.toml'
             with config.using(site):
-                bundle = native.build_install(site, REPO, 65534, b'test gateway payload', site_config=text)
+                bundle = native.build_install(site, REPO, 65534, b'test gateway payload',
+                                              site_config=text, site_answers=answers)
                 result = self.run_bundle(bundle, root)
                 self.assertEqual(result.returncode, 0, result.stdout)
                 self.assertEqual(config.load(installed_site).v('sas', 'vault_provider'), 'op')
+                doc = tiers.read(root / names['TIERS'].lstrip('/'), os.geteuid())
+                self.assertEqual(tiers.row(doc, 'local-status')['tier'], 'free')
                 self.assertEqual(sweep.stat().st_mode & 0o777, 0o700)
                 self.assertFalse(provider.exists())
                 registry = root / names['SAS_DEVICES'].lstrip('/')
