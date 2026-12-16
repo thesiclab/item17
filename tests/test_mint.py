@@ -354,8 +354,9 @@ class TestRefreshNarrow(unittest.TestCase):
                     c.settimeout(3)
                     c.connect(refresh_path)
                     got = c.recv(4096)
-            self.assertEqual(got, b"")
-            self.assertIn("too many open requests", self.m.log.events[-1]["reason"])
+                # The refusal is logged before EOF; teardown can log an unrelated accept error.
+                self.assertEqual(got, b"")
+                self.assertIn("too many open requests", self.m.log.events[-1]["reason"])
 
     def test_refresh_other_uid_refused(self):
         with self.assertRaises(Refused):

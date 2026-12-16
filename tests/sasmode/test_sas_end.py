@@ -202,10 +202,12 @@ class RunnerTests(LeaseFiles):
             self.assertEqual(arm.call_count, 1)
 
     def test_failed_start_stops_units(self):
+        self.file.unlink()  # Start without the active lease installed by RunnerTests.setUp.
         stopped = [False]
 
         def ctl(action, *units):
             if action == "start":
+                self.assertTrue(self.lease.refresh())  # A partial start published a lease before failing.
                 raise subprocess.CalledProcessError(1, "systemctl start")
             stopped[0] = units == (service.paths.SAS_UNIT,)
             self.lease.clear()
