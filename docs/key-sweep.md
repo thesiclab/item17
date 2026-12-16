@@ -106,19 +106,26 @@ reviewed every week.
 
 ## Install
 
-Render and install the class first (its TEST says when the scan's self test has not yet run).
-Then render and install the scan units. The config path defaults to `/etc/<prefix>/key-sweep.toml`. To use another
-path, set `[paths] key_sweep_config`. Set `key_sweep_config` below to that path or its default.
-The unit renderer requires a root-owned config under root-owned directories, with no symlinks or group/other write
-access. Set `user` to a non-root account.
+Before installing `examples/classes/key-sweep/job.toml`, configure its `key-sweep` destination in `./site.toml`:
+
+```toml
+[telegram.targets]
+key-sweep = { chat_id = "-1001234567890", topic = 106 }
+```
+
+Use your own numeric chat ID and omit `topic` if you don't use a thread. If `[telegram.targets]` already exists,
+add the `key-sweep` entry to that table. Use the same site settings for the core and class installs, and seal
+the gateway's `telegram-bot-token` credential before installing the class. See [Telegram destinations](site-settings.md#telegram).
+
+Install the class first (its TEST sends one line; until the scan's self test has run it says so). Then install
+the scan's units, rendered from the site config:
 
 ```sh
-python3 -I install/render.py --site ./site.toml --file examples/classes/key-sweep/job.toml > job.toml
-python3 -I install/render.py --site ./site.toml --file examples/classes/key-sweep/key-sweep.toml > key-sweep.toml
-sudo tools/item17 install-class job.toml --site ./site.toml --run
-sudo install -m 0644 -o root -g root key-sweep.toml "$key_sweep_config"
+sudo tools/item17 install-class examples/classes/key-sweep/job.toml --site ./site.toml --run
+sudo install -m 0644 -o root -g root key-sweep.toml /etc/<prefix>/key-sweep.toml
 sudo install -d -m 0750 -o root -g job-key-sweep /var/lib/key-sweep/scan
-sudo python3 -I keysweep/units.py --site ./site.toml --out /etc/systemd/system
+sudo python3 -I <FW_LIB>/keysweep/units.py --config /etc/<prefix>/key-sweep.toml --prefix <prefix> \
+    --lib <FW_LIB> --out /etc/systemd/system
 sudo systemctl daemon-reload
 sudo systemctl start <prefix>-key-sweep-scan-test.service   # the self test: position checks + one generated key
 sudo systemctl start <prefix>-job-key-sweep-test.service    # the class's TEST again: now it reads the self test

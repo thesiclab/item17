@@ -1,5 +1,5 @@
 {
   "readers": {
-    "@OPERATOR@": ["egress-proxy.service", "@PREFIX@-job-*.service", "@PREFIX@-job-*.timer"]
+    "operator": ["i17-job-*.service", "i17-job-*.timer"]
   }
 }

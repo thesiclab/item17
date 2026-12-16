@@ -32,7 +32,7 @@ export_writes = []               # folders under /srv/pub/<operator> the operato
 bin = "/usr/bin/python3"         # the interpreter the units run
 
 [gateway]
-# agentgateway = "/usr/local/lib/lab-agw/current/agentgateway"  # default follows [site] prefix
+agentgateway = "/usr/local/lib/i17-agw/current/agentgateway"
 bridge_port = 8088               # inside each job's network namespace
 
 [ports]                          # loopback ports; a site adapter or loopback MCP server adds its own entry
@@ -58,11 +58,11 @@ state_binds = {}                 # class -> state folders outside /var/lib it bi
                                  # (example: { requests = ["/srv/shared/notes"] })
 
 [claude]                         # only for Claude classes
-# bin = "/usr/local/lib/lab-claude/current/claude"  # default follows [site] prefix
+bin = "/usr/local/lib/i17-claude/current/claude"
 betas = []                       # anthropic-beta values the pinned Claude Code may send (`betas = ["@claude-code"]`)
 
 # [codex]                        # only for agent jobs with a site-provided openai gateway route
-# bin = "/usr/local/lib/lab-codex/current/codex"  # default follows [site] prefix
+# bin = "/usr/local/lib/i17-codex/current/codex"
 
 [alert]
 sender = "journal"               # or "telegram" (its own bot, not behind the gateway)
@@ -72,7 +72,7 @@ telegram = {}                    # with telegram: { chat_id = "-1001234567890", 
 
 [probe]
 schedule = "05:30"               # the chain probe, in the site zone
-telegram = {}
+telegram = {}                    # e.g. { chat_id = "-1001234567890", topic = 101 }; empty uses [alert] telegram
 
 [credentials]
 raw = []                         # raw credentials a manifest may load (names, or a table name -> what it is)
@@ -81,7 +81,7 @@ raw = []                         # raw credentials a manifest may load (names, o
 wrappers = []                    # vault CLI wrappers that call the secret guard
 
 [backup]                         # only for the backup class (examples/classes/backup): restic to a rest-server
-# restic = "/usr/local/lib/lab-restic/restic"  # default follows [site] prefix
+restic = "/usr/local/lib/i17-restic/restic"
 repository = ""                  # "rest:https://<host>:<port>/<path>/"; empty = the class refuses to run
 rest_user = ""
 cacert = ""                      # the rest-server's certificate (pinned), root-owned
@@ -107,11 +107,20 @@ push_class = ""                  # the job class that sends phone alerts (exampl
 path = ""                        # empty = no site package
 entry_points = {}                # e.g. { adapters = "mysite.adapters", compare_rules = "mysite.compare" }
 
-# [paths]                        # optional: overrides of prefix-derived defaults
-# key_sweep_config = "/etc/lab/key-sweep.toml"            # default: /etc/<prefix>/key-sweep.toml
-# wallet_config = "/etc/lab/wallet.toml"                 # default: /etc/<prefix>/wallet.toml
-# wallet_credstore = "/etc/credstore.encrypted/lab-wallet" # default: /etc/credstore.encrypted/<prefix>-wallet
-# To use the lab namespace for a new install, set [site] prefix = "lab".
+# [github]                       # optional GitHub identity lanes (docs/github.md)
+# identities = ""                # off; example: "/etc/i17/github/github-identities.toml"
+# git_port = 15181               # IPv4 loopback Git Smart HTTP listener
+
+# [telegram.targets]             # optional named job destinations (docs/site-settings.md); empty by default
+# agent-weekly = { chat_id = "-1001234567890", topic = 103 }
+# backup = { chat_id = "-1001234567890", topic = 104 }
+# claude-digest = { chat_id = "-1001234567890", topic = 102 }
+# daily-score = { chat_id = "-1001234567890", topic = 101 }
+# key-sweep = { chat_id = "-1001234567890", topic = 106 }
+# status-bot = { chat_id = "-1001234567890", topic = 103 }
+# wallet-subs = { chat_id = "-1001234567890", topic = 107 }
+# gw-probe = { chat_id = "-1001234567890", topic = 101 }
+# dep-steward = { chat_id = "-1001234567890", topic = 104 }
 
 [upgrade]                        # examples/upgrade/config.json and docs/upgrade.md
 enabled = false                  # set true after installing the per-host keys and the approval service
@@ -137,6 +146,7 @@ test_credentials = []           # allow names from the root-owned scripts/test_c
 [egress]                         # optional egress proxy and rootless Docker (docs/docker.md)
 proxy = ""                       # e.g. "127.0.0.1:8080"; empty = no proxy
 allow_dns = false                # allow Docker to query the local DNS stub
+# dns_address = "127.0.0.54"     # optional IPv4 loopback stub; default 127.0.0.53, only with allow_dns
 docker = false                   # true requires proxy and a separate item17 docker-install
 docker_archive_url = ""          # e.g. "https://example.com/docker/static/linux/x86_64"
 
