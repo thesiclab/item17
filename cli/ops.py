@@ -76,13 +76,13 @@ def seal_target(s: "config.Site", name: str, target: str) -> dict:
 
 
 def build_seal(s: "config.Site", name: str, target: str, pcrs: str | None = None,
-               negtest: str | None = None) -> Bundle:
+               *, native: bool = False) -> Bundle:
     t = seal_target(s, name, target)
     b = Bundle(f"seal-{name}", f"seal {name} for {target}", s)
     b.undo_what = f"seal {name} for {target} (the previous sealed file comes back, or the new one goes)"
     b.var("PREFIX", s.prefix)
-    b.var("FW_LINK", s.fw_lib)
-    b.var("NEGTEST", negtest or f"{s.fw_lib}/install/agw-negtest.sh")
+    b.var("NATIVE_SEAL", "1" if native else "0")
+    b.var("NEGTEST", f"{s.fw_lib}/install/" + ("native-isolation" if native else "agw-negtest.sh"))
     b.var("NAME", t["cred_name"])
     b.var("CRED", t["path"])
     b.var("CLASS_SEAL", "1" if target.startswith("class:") else "0")
@@ -159,21 +159,28 @@ if [[ "$CLASS_SEAL" == 1 ]]; then lock_class_store; fi
 if [[ -e "$ROOT$CRED" ]]; then install -m 0600 "$ROOT$CRED" "$STATE/sealed-$NAME-$TS"; fi
 pcr_args=()
 if [[ "$PCRS_SET" == 1 ]]; then pcr_args=("--tpm2-pcrs=$PCRS"); fi
+encrypt_key="$KEY"
+seal_report=""
+if [[ "$NATIVE_SEAL" == 1 && "$SIMULATE" == 1 ]]; then
+	export SYSTEMD_CREDENTIAL_SECRET="$HERE/credential.secret"
+	encrypt_key=host
+	seal_report="SIM (live host would report): "
+fi
 if [[ "$CLASS_SEAL" == 1 ]]; then
 	(
 		stage=$(mktemp "${ROOT}${CRED%/*}/.seal-XXXXXXXX")
 		trap 'rm -f -- "$stage"' EXIT
-		printf '%s' "$VALUE" | systemd-creds encrypt "--with-key=$KEY" "${pcr_args[@]}" "--name=$NAME" - "$stage"
+		printf '%s' "$VALUE" | systemd-creds encrypt "--with-key=$encrypt_key" "${pcr_args[@]}" "--name=$NAME" - "$stage"
 		publish_class_seal "$stage"
 	)
 else
-	printf '%s' "$VALUE" | systemd-creds encrypt "--with-key=$KEY" "${pcr_args[@]}" "--name=$NAME" - "$ROOT$CRED"
+	printf '%s' "$VALUE" | systemd-creds encrypt "--with-key=$encrypt_key" "${pcr_args[@]}" "--name=$NAME" - "$ROOT$CRED"
 fi
 unset VALUE
 chmod 0600 "$ROOT$CRED"
 chown root:root "$ROOT$CRED" 2>/dev/null || true
-if [[ "$KEY" == host+tpm2 ]]; then info "sealed to the TPM: $CRED"
-else info "sealed with the host key (trial mode, weaker: a copy of this disk can open it): $CRED"; fi
+if [[ "$KEY" == host+tpm2 ]]; then info "${seal_report}sealed to the TPM: $CRED"
+else info "${seal_report}sealed with the host key (trial mode, weaker: a copy of this disk can open it): $CRED"; fi
 if [[ -n "$DROPIN_DIR" ]]; then write_dropin; fi
 if [[ -n "$SERVICE" && -e "$ROOT/etc/systemd/system/$SERVICE.service" ]]; then
 	root_cmd systemctl daemon-reload
@@ -224,6 +231,10 @@ DROPIN = r"""write_dropin() { # the service's credential drop-in from the sealed
 		fi
 	} >"$d/10-credentials.conf"
 	chmod 0644 "$d/10-credentials.conf"
+	if [[ "$NATIVE_SEAL" == 1 ]] && ! grep -q '^LoadCredentialEncrypted=' "$d/10-credentials.conf"; then
+		rm -f -- "$d/10-credentials.conf"
+		if [[ -z $(ls -A -- "$d") ]]; then rmdir -- "$d"; fi
+	fi
 }
 """
 

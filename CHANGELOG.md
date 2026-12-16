@@ -6,6 +6,8 @@ change only with a migration note.
 
 ## Unreleased
 
+- [Native profile](docs/trailcam-native.md#seal-a-key): seal a standalone gateway key, then run its undo before
+  uninstalling. Seal and preflight output distinguish TPM sealing from host-key-only trial mode.
 - Add optional [GitHub identity lanes](docs/github.md) for local users and service units, with sealed gateway credentials and approval tiers for writes and merges.
 - [Site settings](docs/site-settings.md): wallet and key-sweep paths follow the site, and example files render with its prefix and install paths.
 - Job manifests can use named [Telegram destinations](docs/site-settings.md) from site.toml; Docker's DNS stub is configurable, and the [credential-status provider interface](docs/credential-status.md) is documented.

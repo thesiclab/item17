@@ -451,7 +451,10 @@ add = [{{ id = "local-status", area = "local", action = "Read status", what = "R
         stubs.mkdir()
         (stubs / 'systemd-creds').write_text(
             f'#!/bin/bash\n[[ "$1" == has-tpm2 ]] && exit {0 if tpm else 1}\n'
-            'if [[ "$1" == encrypt ]]; then v="$(cat)"; printf "sealed:%s" "${#v}" >"${!#}"; fi\n')
+            'if [[ "$1" == encrypt ]]; then\n'
+            '  [[ "$2" == --with-key=host && "$SYSTEMD_CREDENTIAL_SECRET" == "$ROOT/"* ]] || exit 1\n'
+            '  v="$(cat)"; printf "sealed:%s" "${#v}" >"${!#}"\n'
+            'fi\n')
         (stubs / 'systemd-creds').chmod(0o755)
         return stubs
 
@@ -459,8 +462,14 @@ add = [{{ id = "local-status", area = "local", action = "Read status", what = "R
         with tempfile.TemporaryDirectory(dir=REPO) as scratch:
             root = Path(scratch)
             self.assertEqual(self.run_bundle(self.install_bundle(root), root).returncode, 0)
+            installed = root / self.site.fw_lib.lstrip('/') / 'tools/item17-native'
+            preview = subprocess.run([sys.executable, '-IB', str(installed), 'seal', 'github-token',
+                                      '--operator', 'nobody', '--simulate', '--root', str(root)],
+                                     input='n\n', text=True, capture_output=True, timeout=5)
+            self.assertEqual(preview.returncode, 0, preview.stdout + preview.stderr)
+            self.assertIn('Stopped. Nothing was changed.', preview.stdout)
             stubs = self.creds_stub(root, tpm=False)
-            result = self.run_bundle(native.build_seal(self.site, 'github-token'), root, answer='y\ns3cret',
+            result = self.run_bundle(native.build_seal(self.site, 'github-token', root), root, answer='y\ns3cret',
                                      suffix='02', path=stubs)
             self.assertEqual(result.returncode, 0, result.stdout)
             self.assertIn('sealed with the host key (trial mode, weaker: a copy of this disk can open it)', result.stdout)
@@ -487,11 +496,27 @@ add = [{{ id = "local-status", area = "local", action = "Read status", what = "R
         with tempfile.TemporaryDirectory(dir=REPO) as scratch:
             root = Path(scratch)
             self.assertEqual(self.run_bundle(self.install_bundle(root), root).returncode, 0)
-            result = self.run_bundle(native.build_seal(self.site, 'github-token'), root, answer='y\nv',
+            result = self.run_bundle(native.build_seal(self.site, 'github-token', root), root, answer='y\nv',
                                      suffix='02', path=self.creds_stub(root, tpm=True))
             self.assertEqual(result.returncode, 0, result.stdout)
             self.assertIn('sealed to the TPM', result.stdout)
             self.assertNotIn('weaker', result.stdout)
+
+    def test_seal_refuses_to_replace_a_door_credential(self):
+        with tempfile.TemporaryDirectory(dir=REPO) as scratch:
+            root = Path(scratch)
+            self.assertEqual(self.run_bundle(self.install_bundle(root), root).returncode, 0)
+            sealed = root / 'etc/credstore.encrypted/trailcam-agw/github-token'
+            sealed.write_text('existing door seal')
+            dropin = root / 'etc/systemd/system/trailcam-agw.service.d'
+            dropin.mkdir()
+            (dropin / '20-doors.conf').write_text('[Service]\nLoadCredentialEncrypted=github-token:/example\n')
+            result = self.run_bundle(native.build_seal(self.site, 'github-token', root), root, answer='y\nreplacement',
+                                     suffix='02', path=self.creds_stub(root, tpm=False))
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('no gateway door or enrollment drop-ins', result.stdout)
+            self.assertEqual(sealed.read_text(), 'existing door seal')
+            self.assertFalse((dropin / '10-credentials.conf').exists())
 
     def test_native_seal_needs_the_installed_profile(self):
         with tempfile.TemporaryDirectory(dir=REPO) as scratch:
