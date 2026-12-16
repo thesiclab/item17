@@ -1,4 +1,4 @@
-"""The pure door decision (common/tiers_decide.py) over the laptop policy."""
+"""The pure door decision (common/tiers_decide.py) over a configured policy."""
 
 import unittest
 

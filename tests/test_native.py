@@ -12,11 +12,12 @@ import tempfile
 import threading
 import tomllib
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from adapt import telegram_shim
 from cli import credential_status, native
-from common import config, paths, tokens
+from common import config, paths, tiers, tokens
 from common.httpmini import Request
 from gate.server import Gate
 from gate.verbs import Reject
@@ -61,6 +62,41 @@ class NativeTests(unittest.TestCase):
 
     def install_bundle(self, root):
         return native.build_install(self.site, REPO, 65534, b'test gateway payload')
+
+    def test_install_seeds_site_answers(self):
+        with tempfile.TemporaryDirectory(dir=REPO) as scratch:
+            root = Path(scratch) / 'root'
+            root.mkdir(mode=0o700)
+            site = Path(scratch) / 'site.toml'
+            site.write_text('schema = 1\n[site]\nname = "example"\n'
+                            '[tiers.answers]\nadd = [{ id = "local-status", area = "local", '
+                            'action = "Read status", what = "Reads local status", tier = "touch" }]\n')
+
+            def run(bundle, install_root, simulate, lock_fd):
+                self.assertTrue(simulate)
+                result = self.run_bundle(bundle, install_root)
+                self.assertEqual(result.returncode, 0, result.stdout)
+                return result.returncode
+
+            argv = ['install', '--operator', 'nobody', '--gateway', 'unused',
+                    '--simulate', '--root', str(root), '--site', str(site)]
+            with (patch.object(native, 'read_gateway', return_value=b'test gateway payload'),
+                  patch.object(native.pwd, 'getpwnam', return_value=SimpleNamespace(pw_uid=65534, pw_gid=65534)),
+                  patch.object(native.grp, 'getgrgid'),
+                  patch.object(native, 'run_bundle', side_effect=run) as runner):
+                site.chmod(0o666)
+                self.assertEqual(native.main(argv, repo=REPO), 1)
+                runner.assert_not_called()
+                self.assertEqual(list(root.iterdir()), [])
+                site.chmod(0o600)
+                self.assertEqual(native.main(argv, repo=REPO), 0)
+            tiers_path = root / paths.TIERS.lstrip('/')
+            doc = tiers.read(tiers_path, os.geteuid())
+            self.assertEqual(tiers.row(doc, 'local-status')['tier'], 'touch')
+            self.assertTrue(tiers.row(doc, 'sas-on')['fixed'])
+            self.assertEqual(tiers.row(doc, 'sas-on')['tier'], 'touch')
+            self.assertEqual(tiers_path.stat().st_mode & 0o777, 0o644)
+            self.assertEqual(config.load(root / 'etc/trailcam/site.toml').name, 'trailcam')
 
     def test_desk_touch_templates_follow_a_different_prefix(self):
         from install import render
@@ -273,15 +309,23 @@ class NativeTests(unittest.TestCase):
             self.assertEqual(self.run_bundle(self.install_bundle(root), root).returncode, 0)
             site_file = root / 'etc/trailcam/site.toml'
             with self.assertRaisesRegex(ValueError, 'rp_id'):
-                native.build_approve_page(self.site, REPO, root, '100.64.0.1', [])
-            before = site_file.read_text().replace('rp_id = ""', 'rp_id = "approve.example.org"\ncert_tool = ""')
+                native.build_approve_page(self.site, REPO, root)
+            base = site_file.read_text().replace('rp_id = ""', 'rp_id = "approve.example.com"\ncert_tool = ""')
+            site_file.write_text(base)
+            with self.assertRaisesRegex(ValueError, 'listen'):
+                native.build_approve_page(self.site, REPO, root)
+            for listen, devices, error in (
+                    ('not-an-ip', '{}', 'listen'), ('192.0.2.1', '{}', 'listen'),
+                    ('100.64.0.1', '{ phone = "100.64.0.1" }', 'operator_devices'),
+                    ('100.64.0.1', '{ Phone = "100.64.0.7" }', 'operator_devices'),
+                    ('100.64.0.1', '{ phone = "192.0.2.7" }', 'operator_devices'),
+                    ('100.64.0.1', '{ phone = "100.64.0.7", laptop = "100.64.0.7" }', 'operator_devices')):
+                with self.subTest(listen=listen, devices=devices), self.assertRaisesRegex(ValueError, error):
+                    site_file.write_text(base + f'listen = "{listen}"\noperator_devices = {devices}\n')
+                    native.build_approve_page(self.site, REPO, root)
+            before = base + 'listen = "100.64.0.1"\n[approve.operator_devices]\nphone = "100.64.0.7"\nlaptop = "192.168.1.5"\n'
             site_file.write_text(before)
-            for listen, devices in (('8.8.8.8', []), ('100.64.0.1', ['phone=100.64.0.1']),
-                                    ('100.64.0.1', ['Phone=100.64.0.7']), ('100.64.0.1', ['phone=1.1.1.1'])):
-                with self.subTest(listen=listen, devices=devices), self.assertRaises(ValueError):
-                    native.build_approve_page(self.site, REPO, root, listen, devices)
-            bundle = native.build_approve_page(self.site, REPO, root, '100.64.0.1',
-                                               ['phone=100.64.0.7', 'laptop=192.168.1.5'])
+            bundle = native.build_approve_page(self.site, REPO, root)
             result = self.run_bundle(bundle, root, suffix='02')
             self.assertNotEqual(result.returncode, 0, result.stdout)
             self.assertIn('FAIL certificate installed by hand', result.stdout)
@@ -302,7 +346,7 @@ class NativeTests(unittest.TestCase):
             self.assertIn('SIM (not run): systemctl enable --now trailcam-approve-web.socket', result.stdout)
             self.assertNotIn('approve-cert', result.stdout)
             with self.assertRaisesRegex(ValueError, 'already set up'):
-                native.build_approve_page(self.site, REPO, root, '100.64.0.1', [])
+                native.build_approve_page(self.site, REPO, root)
             undo = root / native.native_state(self.site).lstrip('/') / 'undo-native-approve-page-20261211T000003.sh'
             result = subprocess.run(['bash', str(undo), '--yes'], text=True, capture_output=True, timeout=10,
                                     env=dict(native.ENV, SIMULATE='1', ROOT=str(root)))
@@ -312,8 +356,8 @@ class NativeTests(unittest.TestCase):
             self.assertFalse(socket_unit.exists())
             self.assertEqual((tls / 'key.pem').read_text(), 'key.pem')
             # with a certificate tool the setup gets the pair itself and renews it weekly
-            site_file.write_text(before.replace('cert_tool = ""', 'cert_tool = "/bin/true"'))
-            result = self.run_bundle(native.build_approve_page(self.site, REPO, root, '10.1.2.3', []), root, suffix='04')
+            site_file.write_text(base.replace('cert_tool = ""', 'cert_tool = "/bin/true"') + 'listen = "10.1.2.3"\n')
+            result = self.run_bundle(native.build_approve_page(self.site, REPO, root), root, suffix='04')
             self.assertEqual(result.returncode, 0, result.stdout)
             self.assertIn('tools/approve-cert', result.stdout)
             self.assertIn('systemctl enable --now trailcam-approve-cert.timer', result.stdout)

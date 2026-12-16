@@ -3,7 +3,6 @@ import argparse
 import fcntl
 import grp
 import hashlib
-import ipaddress
 import json
 import os
 from pathlib import Path
@@ -18,7 +17,7 @@ import tomllib
 
 from cli import credential_status, preflight
 from cli.script import Bundle
-from common import config, paths
+from common import config, paths, tiers
 from install import client_stamp, native_runtime, render
 from manifest import schema
 
@@ -284,7 +283,7 @@ def service_ids(count, etc=Path("/etc")):
     raise ValueError("insufficient unused, non-delegated system account IDs")
 
 
-def build_install(s, repo, gid, gateway, ids=()):
+def build_install(s, repo, gid, gateway, ids=(), *, site_answers=None):
     b = profile_bundle("install", "install empty Trailcam pipe", s)
     source = repo / "install/credential-status/provider.py"
     site_paths = paths.table(s)
@@ -332,7 +331,12 @@ def build_install(s, repo, gid, gateway, ids=()):
     tiers_path = Path(site_paths["TIERS"])
     if not tiers_path.is_relative_to(site_paths["APPROVE_ETC"]) or ".." in tiers_path.parts:
         raise ValueError("native tier list must be under the approval configuration directory")
-    b.var("TIERS", tiers_path)
+    policy = repo / "templates/approve"
+    catalog = json.loads((policy / "tiers-catalog.json").read_bytes())
+    answers = json.loads((policy / "tiers-answers.json").read_bytes())
+    if site_answers:
+        answers = tiers.with_site_answers(answers, site_answers)
+    b.add(str(tiers_path), tiers.dumps(tiers.seed(catalog, answers)))
     cfg, record = native_runtime.gateway_config({})
     b.add(f"{s.etc}/agentgateway/config.yaml", cfg)
     b.add(f"{s.etc}/agentgateway/config.yaml.sha256", record)
@@ -360,7 +364,8 @@ def build_install(s, repo, gid, gateway, ids=()):
     files = [p for p in b.files if p not in status.files]
     b.array("NFILES", files)
     b.array("NMODES", [f"{b.modes[p]:04o}" for p in files])
-    b.array("NIMMUTABLE", [p for p in files if p != f"{s.etc}/site.toml"])
+    mutable = {f"{s.etc}/site.toml", str(tiers_path)}
+    b.array("NIMMUTABLE", [p for p in files if p not in mutable])
     b.checks += status.checks + r'''
 check 'no active install record' absent "$STATE/current"
 for p in "$LIB_NATIVE.d" "/usr/local/lib/$PREFIX-fw-install" "/usr/local/lib/$PREFIX-agw"; do
@@ -408,12 +413,9 @@ done
 install -d -m 0755 "$ROOT$JOBS" "$ROOT$DOORS" "$ROOT/var/lib/$PREFIX-mint" "$ROOT/var/lib/$PREFIX-mint/pub"
 install -d -m 0700 "$ROOT/var/lib/$PREFIX-mint/keys" "$(dirname "$ROOT$SEAL")"
 if [[ "$SIMULATE" != 1 ]]; then chown -R "$PREFIX-mint:$PREFIX-mint" "/var/lib/$PREFIX-mint"; fi
-install -d -m 0755 "$ROOT$APPROVE_ETC" "$ROOT$APPROVE_STATE" "$(dirname "$ROOT$TIERS")"
+install -d -m 0755 "$ROOT$APPROVE_ETC" "$ROOT$APPROVE_STATE"
 install -d -m 0700 "$ROOT$APPROVE_STATE/exec"
 install -d -m 0755 -- "$ROOT$SAS_PUBLIC"
-"${NATIVE_SIM_PY:-$NATIVE_PY}" -IB "$ROOT$LIB_NATIVE/tools/tiers-seed" \
-    --catalog "$ROOT$LIB_NATIVE/templates/approve/tiers-catalog.json" \
-    --answers "$ROOT$LIB_NATIVE/templates/approve/tiers-answers.json" --out "$ROOT$TIERS"
 if [[ "$SIMULATE" == 1 ]]; then
     ITEM17_SITE="$ROOT$ETC/site.toml" "${NATIVE_SIM_PY:-$NATIVE_PY}" -IB "$ROOT$LIB_NATIVE/mint/server.py" keygen \
         --key-dir "$ROOT/var/lib/$PREFIX-mint/keys" --jwks "$ROOT/var/lib/$PREFIX-mint/pub/jwks.json"
@@ -891,48 +893,40 @@ def with_approve(text, values):
     return "\n".join(out) + "\n"
 
 
-def build_approve_page(s, repo, root, listen, devices):
-    """Turn on the staged approval page: its [approve] settings, its listener, its certificate (docs/approve.md)."""
+def build_approve_page(s, repo, root):
+    """Turn on the staged approval page using the installed [approve] settings (docs/approve.md)."""
     from adapt import approve_web
     owned_profile(root, s)
     site_path = root / s.etc.lstrip("/") / "site.toml"
     secure(site_path, os.geteuid())
     current = site_path.read_text(encoding="utf-8")
     live = config.loads(current)
-    rp_id = live.v("approve", "rp_id")
-    if not approve_web.RP_ID_RE.fullmatch(rp_id or ""):
-        raise ValueError("set [approve] rp_id (the page's host name) in the site config first")
-    if live.v("approve", "listen"):
-        raise ValueError("the approval page is already set up ([approve] listen is set); run its undo first")
+    if live.prefix != s.prefix:
+        raise ValueError("the installed site prefix does not match the native profile")
+    socket_unit = render.fill(PAGE_SOCKET, s)
+    socket_path = f"{UNIT_DIR}/{socket_unit}"
+    staged_socket = root / socket_path.lstrip("/")
+    if staged_socket.is_symlink() or staged_socket.exists():
+        raise ValueError("the approval page is already set up; run its undo first")
     try:
-        address = ipaddress.IPv4Address(listen)
-    except ValueError:
-        raise ValueError("--listen: an IPv4 address") from None
-    if not approve_web._private(address):
-        raise ValueError("--listen: a private address (RFC 1918 or 100.64.0.0/10)")
-    table = {}
-    for item in devices:
-        name, sep, ip = item.partition("=")
-        if not sep or name in table:
-            raise ValueError(f"--device {item}: NAME=IP, each name once")
-        table[name] = ip
-    if len(approve_web.operator_devices(table, address)) != len(table):
-        raise ValueError("--device: a lowercase name and a private IPv4 that is not --listen, at most 32")
+        page = approve_web.site_config(live)
+    except approve_web.StartError as e:
+        raise ValueError(str(e)) from e
+    if page.listen is None:
+        raise ValueError("set [approve] listen (the page's private IPv4) in site.toml first")
+    table = live.v("approve", "operator_devices")
+    if len(page.devices) != len(table):
+        raise ValueError("[approve] operator_devices: at most 32 lowercase names with distinct private IPv4s, not listen")
+    rp_id, listen = page.rp_id, str(page.listen)
     web_user = f"{s.prefix}-approve-web"
-    devices_toml = "{ " + ", ".join(f'{k} = "{v}"' for k, v in table.items()) + " }" if table else "{}"
-    text = with_approve(current, {"web_user": json.dumps(web_user), "listen": json.dumps(listen),
-                                  "operator_devices": devices_toml})
-    new = config.loads(text)
-    if new.v("approve", "operator_devices") != table or new.v("approve", "listen") != listen:
-        raise ValueError("the new site config does not read back as written")
+    text = with_approve(current, {"web_user": json.dumps(web_user)})
+    config.loads(text)
     b = profile_bundle("approve-page", "set up the approval page", s)
-    approvals, _ = _approval_paths(b, s)
-    socket_path = approvals[PAGE_SOCKET]
     tls = f"{paths.table(s)['APPROVE_ETC']}/tls"
     p = s.prefix
-    cert_tool = new.v("approve", "cert_tool")
+    cert_tool = live.v("approve", "cert_tool")
     b.add(f"{s.etc}/site.toml", text)
-    b.add(socket_path, render.fill((repo / "templates/approve" / PAGE_SOCKET).read_text(), new, PAGE_SOCKET))
+    b.add(socket_path, render.fill((repo / "templates/approve" / PAGE_SOCKET).read_text(), live, PAGE_SOCKET))
     b.var("SITE_SHA", hashlib.sha256(current.encode()).hexdigest())
     b.var("PAGE_SOCKET", socket_path)
     b.var("TLS", tls)
@@ -941,7 +935,7 @@ def build_approve_page(s, repo, root, listen, devices):
     b.var("CERT_TOOL", cert_tool)
     b.var("APPROVE_UNIT", f"{p}-approve.service")
     b.var("WEB_UNIT", f"{p}-approve-web.service")
-    b.var("SOCKET_UNIT", render.fill(PAGE_SOCKET, s))
+    b.var("SOCKET_UNIT", socket_unit)
     b.var("TIMER_UNIT", f"{p}-approve-cert.timer")
     b.array("COPY", [f"{s.etc}/site.toml", socket_path, tls])
     b.checks += r'''
@@ -960,7 +954,7 @@ if [[ "$SIMULATE" != 1 ]]; then
 fi
 '''
     who = ", ".join(f"{k} ({v})" for k, v in table.items()) or "none (cancel from the terminal only)"
-    b.plan = [f"Set [approve] web_user = {web_user}, listen = {listen}, operator_devices: {who}.",
+    b.plan = [f"Set [approve] web_user = {web_user}; use configured operator devices: {who}.",
               f"Install the page listener $PAGE_SOCKET (HTTPS on {listen}:443) and restart $APPROVE_UNIT.",
               (f"Get the page's certificate for {rp_id} now ($CERT_TOOL) and renew it weekly ($TIMER_UNIT)."
                if cert_tool else f"Use the certificate pair installed by hand in $TLS."),
@@ -1091,6 +1085,7 @@ def parser():
             p.add_argument("--root", type=Path)
         if action == "install":
             p.add_argument("--gateway", required=True, type=Path)
+            p.add_argument("--site", type=Path, help="read initial [tiers] answers from a trusted site.toml")
         elif action == "enroll-telegram":
             p.add_argument("--uid", required=True, type=int)
             p.add_argument("--chat", required=True, type=int)
@@ -1098,9 +1093,6 @@ def parser():
     page = subs.add_parser("approve-page", allow_abbrev=False, help="the approval page (docs/approve.md)")
     setup = page.add_subparsers(dest="page", required=True).add_parser("setup", allow_abbrev=False)
     setup.add_argument("--operator", required=True)
-    setup.add_argument("--listen", required=True, help="the page's private IPv4 (port 443)")
-    setup.add_argument("--device", action="append", default=[], metavar="NAME=IP",
-                       help="an operator device that may cancel from the page (repeatable)")
     setup.add_argument("--simulate", action="store_true")
     setup.add_argument("--root", type=Path)
     door = subs.add_parser("door", allow_abbrev=False, help="add, remove or check a door (docs/doors.md)")
@@ -1244,11 +1236,12 @@ def main(argv=None, *, repo):
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 if a.action == "install":
                     ids = () if simulate else service_ids(len(layout(s)[0]))
-                    b = build_install(s, repo, operator.pw_gid, gateway, ids)
+                    site_answers = config.load_trusted(a.site).v("tiers", "answers") if a.site else None
+                    b = build_install(s, repo, operator.pw_gid, gateway, ids, site_answers=site_answers)
                 elif a.action == "uninstall":
                     b = build_uninstall(s, root)
                 elif a.action == "approve-page":
-                    b = build_approve_page(s, repo, root, a.listen, a.device)
+                    b = build_approve_page(s, repo, root)
                 else:
                     owned_profile(root, s)
                     if any(a.uid in block for block in delegated_ids()):
@@ -1263,6 +1256,7 @@ def main(argv=None, *, repo):
             return sweep.offer(s, s.fw_lib, command=f"sudo {s.fw_lib}/tools/item17-native sweep "
                                                     "(with Trailcam: trailcam item17 sweep)")
         return rc
-    except (OSError, ValueError, KeyError, config.SiteError, schema.ManifestError, subprocess.SubprocessError) as e:
+    except (OSError, ValueError, KeyError, config.SiteError, tiers.TierError,
+            schema.ManifestError, subprocess.SubprocessError) as e:
         print(f"item17-native: {e}", file=sys.stderr)
         return 1

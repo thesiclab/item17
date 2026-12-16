@@ -1,6 +1,6 @@
 {
  "v": 1,
- "note": "The laptop policy: door rows and the session hook's rows. Merge, Sas Mode, upgrade batches, watched job code and a requester's disk operation stay Touch for good.",
+ "note": "Framework actions that stay Touch for good.",
  "fixed": ["github-pr-merge", "sas-on", "upgrade-gate-approve", "jobs-install-watch", "root-requester-disk"],
  "add": [],
  "split": [],

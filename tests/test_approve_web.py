@@ -23,6 +23,7 @@ from adapt import approve_web as web
 from common import approve_canon as canon
 from common import approve_enroll as enroll
 from common import approve_verify as av
+from common import config
 from tests.test_approve_enroll import authdata, cbor
 from tests.test_approve_gate import Base, park_msg
 from tests.test_approve_verify import ORIGIN, RP_ID, SoftAuthenticator, b64u
@@ -73,9 +74,14 @@ class Page(unittest.TestCase):
             {"id": "B" * 22, "label": "phone", "kind": "platform"}]}))
         self.sock = FakeSocket(str(self.root / "approve.sock"))
         self.addCleanup(self.sock.srv.close)
-        self.cfg = web.Config(RP_ID, web.ipaddress.IPv4Address("100.64.0.1"),
-                              web.operator_devices({"phone": "100.64.0.7"}, web.ipaddress.IPv4Address("100.64.0.1")),
-                              "homebox")
+        self.cfg = web.site_config(config.loads(f'''schema = 1
+[site]
+name = "host1"
+[approve]
+rp_id = "{RP_ID}"
+listen = "100.64.0.1"
+operator_devices = {{ phone = "100.64.0.7" }}
+'''))
         self.svc = web.Service(self.cfg, static_dir=str(static), static_owner=ME, approvers_path=str(self.approvers),
                                approvers_owner=ME, approve_sock=str(self.root / "approve.sock"), approve_owner=ME,
                                enroll_dir=str(self.root / "enroll"), push_path=str(self.root / "push.json"),
@@ -87,7 +93,7 @@ class Page(unittest.TestCase):
     def test_routes_and_host(self):
         self.assertEqual(self.svc.handle("GET", "/", {"host": "other.example.com"}, b"").status, 421)
         page = self.svc.handle("GET", "/r/q20300102120000-0123abcd", {"host": RP_ID}, b"")
-        self.assertEqual((page.status, page.body), (200, b'<meta name="item17-host" content="homebox">'))
+        self.assertEqual((page.status, page.body), (200, b'<meta name="item17-host" content="host1">'))
         self.assertEqual(self.svc.handle("GET", "/sw.js", {"host": RP_ID}, b"").status, 200)
         self.assertEqual(self.svc.handle("GET", "/manifest.webmanifest", {"host": RP_ID}, b"").status, 404)
         icon = self.svc.handle("GET", "/static/icon-512.png", {"host": RP_ID}, b"")

@@ -1,0 +1,9 @@
+schema = 1
+
+[site]
+name = "host1"
+
+[tiers.answers]
+add = [
+  { id = "example-publish", area = "example", action = "Publish a report", what = "Replaces the public report.", tier = "touch" },
+]

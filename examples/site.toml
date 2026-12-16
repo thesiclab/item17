@@ -98,8 +98,11 @@ door_users = []                  # system users whose processes may park actions
 signer_users = []                # system users that may deliver a proof (a touch service); root always may
 away_reminder_s = 900            # one alert (a link, never the request's words) when a touch has waited this long; 0 = off
 web_user = ""                    # the approval page's service user (docs/approve.md); empty = no page
-listen = ""                      # the page's own private IPv4 (port 443), e.g. "100.64.0.1"; empty = no page
-operator_devices = {}            # devices that may cancel from the page: { phone = "100.64.0.7" } (private IPv4s)
+listen = ""                      # the page's private IPv4 (port 443); empty = no page
+operator_devices = {}            # named private IPv4s that may cancel or use the connector
+# Example (replace the placeholders with private IPv4 addresses):
+# listen = "<page-ipv4>"
+# operator_devices = { phone = "<phone-ipv4>" }
 cert_tool = "/usr/bin/tailscale" # issues the page's certificate (tools/approve-cert); "" = install the pair by hand
 push_class = ""                  # the job class that sends phone alerts (examples/classes/approve-push); "" = none
 
@@ -127,6 +130,15 @@ entry_points = {}                # e.g. { adapters = "mysite.adapters", compare_
 # wallet-subs = { chat_id = "-1001234567890", topic = 107 }
 # gw-probe = { chat_id = "-1001234567890", topic = 101 }
 # dep-steward = { chat_id = "-1001234567890", topic = 104 }
+
+[tiers]                          # optional choices for a new approval tier list
+answers = {}                     # keep the framework's defaults; add no site rows
+# [tiers.answers]                # replace the empty answers line above to customize
+# add = [{ id = "example-publish", area = "example", action = "Publish a report", what = "Replaces the public report", tier = "touch" }]
+# fixed = ["example-publish"]    # optionally keep a Touch row fixed
+# set = [{ id = "route-read", tier = "window" }]
+# split = [{ from = "route-write", into = [{ id = "route-write-example", area = "routes", action = "Write a report", what = "Updates a report", tier = "touch" }] }]
+# HTTP doors are configured separately in /etc/<prefix>/doors/<name>.json; see docs/doors.md.
 
 [upgrade]                        # examples/upgrade/config.json and docs/upgrade.md
 enabled = false                  # set true after installing the per-host keys and the approval service

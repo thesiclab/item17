@@ -87,7 +87,7 @@ class DoorFile(unittest.TestCase):
         self.assertEqual(ow.rows_for("GET", "/api/v1/auths/API_KEY"), ["open-webui-read", "open-webui-secret-read"])
         self.assertEqual(ow.rows_for("POST", "/api/v1/models/create"), ["open-webui-write"])
         gh = doors.load(str(FIXTURES / "github.json"))
-        self.assertEqual((gh.host, gh.tls), ("api.github.com:443", True))
+        self.assertEqual((gh.host, gh.tls), ("api.example.com:443", True))
         self.assertEqual(gh.rows_for("PUT", "/repos/o/r/pulls/7/merge"), ["github-write", "github-merge"])
         self.assertEqual([r["tier"] for r in gh.tier_rows()], ["free", "touch", "touch"])
         tiers.add_rows({"v": 1, "rows": []}, gh.tier_rows() + ow.tier_rows(), now=1)   # valid tier rows
