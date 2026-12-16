@@ -105,32 +105,10 @@ It keeps a root-only undo snapshot of the empty pipe including its mint key; ret
 it using your retention policy once rollback is no longer needed. Use the printed uninstall undo path for restoration.
 Do not run historical undo scripts against a new installation.
 
-## Dispatch to a named Hermes role
+## Run named Hermes roles
 
-Use a root-installed Hermes runtime with the native `gateway attach` session protocol and websockets 15.
-Set `[gateway].ollama_port` to a loopback Ollama listener with cloud disabled. Generate each role separately
-with `newjob CLASS --kind agent --engine hermes --skeleton`, set the named profile and exact model grant,
-and name the unprivileged Trailcam user in `dispatch_users`. Stage a credential-free profile copy in that
-job's private state (`home/.hermes/profiles/ROLE`); leave original homes in place. Use the normal Item 17 class
-installation and TEST flow. Do not enable Hermes Webapp ingress for these jobs.
-
-Trailcam can invoke the local client with the installed Hermes Python, as the dispatch user, without sudo:
-
-```sh
-HERMES_PYTHON -I FRAMEWORK/tools/hermes_dispatch.py PREFIX CLASS ROLE \
-  --create REQUEST_ID --submission SUBMISSION_ID < prompt.txt
-HERMES_PYTHON -I FRAMEWORK/tools/hermes_dispatch.py PREFIX CLASS ROLE \
-  --session SESSION_ID --admission ADMISSION_ID
-```
-
-The first command emits the session and durable admission as JSON lines, not completion. Add `--wait` to
-also wait for settlement, or use the second command from a fresh client. Retain both stable request IDs if
-an acknowledgment is lost; replay only the same request and prompt. A timeout is not cancellation.
-
-Stock Arthur Desktop's saved Remote Machine connections require Hermes Webapp operator authentication,
-not a scoped Unix capability. They cannot safely connect to this endpoint. Desktop needs a session-only
-connection type that authenticates to a role-bound adapter and uses only create, resume, submit and receipt;
-do not provide an operator token or expose the upstream Webapp to work around this.
+Named Hermes roles need a full Item 17 installation, not the empty native pipe on this page. See
+[Agent jobs](agent-jobs.md#dispatch-to-a-named-hermes-role) for enrollment and local Trailcam dispatch.
 
 ## Release
 

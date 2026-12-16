@@ -158,6 +158,14 @@ class DispatchSocket(unittest.IsolatedAsyncioTestCase):
                                                                     "toolsets": ["memory"]}))
         self.assertFalse(self.path.exists())
 
+    async def test_rejects_oversized_utf8_submission_before_forwarding_a_turn(self):
+        async with self.listening():
+            send = SimpleNamespace(create="test", session=None, admission=None, submission="turn",
+                                   text="🦉" * (64 * 1024), wait=False, timeout=3)
+            with self.assertRaisesRegex(ValueError, "frame limit"):
+                await dispatch(self.path, self.role, send, lambda _event: None)
+            self.assertFalse(self.admitted)
+
     async def test_refuses_default_foreign_browser_and_wrong_uid(self):
         from dataclasses import replace
         async with self.listening():

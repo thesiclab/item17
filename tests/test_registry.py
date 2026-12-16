@@ -407,12 +407,14 @@ class LoaderSafety(unittest.TestCase):
             self.load(s)
 
 
-# Every import in core is on this allowlist (stdlib, the core's own packages, the two pip deps),
+# Every import in core is on this allowlist (stdlib, core packages and scoped pip dependencies),
 # including imports inside functions; none reaches a site package or a module that left core.
 CORE_PACKAGES = {"common", "mint", "gate", "bridge", "agentgateway", "manifest", "alert", "jread", "adapt", "backup",
                  "install", "tools", "migrate", "inventory", "cli", "item17_client", "sasmode", "keysweep", "heal", "wallet",
                  "jobs"}  # jobs/ ships with the framework; the run executor reads the script-review attestation
 THIRD_PARTY = {"cryptography", "jwt"}
+HERMES_DEPS = {"tools/hermes_job.py": {"ruamel", "websockets"},
+               "tools/hermes_dispatch.py": {"websockets"}}
 
 
 def core_path(name: str) -> str:
@@ -449,7 +451,8 @@ class CoreImports(unittest.TestCase):
                         where = os.path.relpath(p, ROOT)
                         for name in mods:
                             top = name.split(".")[0]
-                            if top == "__future__" or top in stdlib or top in THIRD_PARTY:
+                            if (top == "__future__" or top in stdlib or top in THIRD_PARTY
+                                    or top in HERMES_DEPS.get(where, ())):
                                 continue
                             if top not in CORE_PACKAGES or not self.exists(name):
                                 bad.append(f"{where}: {name}")

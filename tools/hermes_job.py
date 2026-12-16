@@ -1,7 +1,7 @@
 """Persistent worker for the Hermes engine of an Item 17 agent job."""
 import asyncio
 from contextlib import asynccontextmanager, suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from http import HTTPStatus
 import json
 import os
@@ -12,6 +12,7 @@ import signal
 import stat
 import sys
 import tempfile
+from types import SimpleNamespace
 from urllib.parse import urlencode, urlsplit
 
 from websockets.asyncio.client import connect
@@ -23,9 +24,9 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "client"))
 from common.peer import peer_uid  # noqa: E402
 from item17_client import env_name  # noqa: E402
+from tools.hermes_dispatch import MAX_RPC, dispatch  # noqa: E402
 
 MAX_CLIENTS = 16
-MAX_RPC = 256 * 1024
 MAX_EVENT = 2 * 1024 * 1024
 RPC_FIELDS = {
     "ping": (),
@@ -297,6 +298,23 @@ async def _heartbeat(settings, home):
             pass
 
 
+async def smoke(settings, home):
+    """Exercise the normal dispatch protocol in TEST's private throwaway home."""
+    probe = replace(settings, socket=home / "dispatch.sock", uids=frozenset({os.getuid()}), toolsets=[])
+    events = []
+    send = SimpleNamespace(create="test-create", session=None, admission=None, submission="test-turn",
+                           text="Reply with the single word OK.", wait=False, timeout=15)
+    async with Dispatch(probe, home).serve():
+        await dispatch(probe.socket, probe.profile, send, events.append)
+        admission = events[-1]
+        follow = SimpleNamespace(create=None, session=admission["session_id"], admission=admission["admission_id"],
+                                 submission=None, timeout=120)
+        rc = await dispatch(probe.socket, probe.profile, follow, events.append)
+    result = events[-1].get("result") or {}
+    if rc or not result.get("final_response", "").strip():
+        raise Refused("Hermes TEST did not settle an inference turn")
+
+
 async def run_gateway(settings, home, test):
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
@@ -313,6 +331,7 @@ async def run_gateway(settings, home, test):
     try:
         await _ready(settings, home, process, stop)
         if test:
+            await smoke(settings, home)
             return 0
         async with Dispatch(settings, home).serve():
             tasks = [asyncio.create_task(coro) for coro in (process.wait(), stop.wait(), _heartbeat(settings, home))]
@@ -355,10 +374,10 @@ def main():
                     (directory / "config.yaml").write_text("{}\n")
                 rc = asyncio.run(run_gateway(settings, test_home, True))
             if rc == 0:
-                print("agent-job test: Hermes named WebSocket ready")
+                print("agent-job test: Hermes named dispatch and inference ready")
             return rc
         return asyncio.run(run_gateway(settings, home, False))
-    except (KeyError, OSError, ValueError, WebSocketException):
+    except (KeyError, OSError, TimeoutError, ValueError, WebSocketException):
         print("agent-job: Hermes configuration invalid or named WebSocket unavailable", file=sys.stderr)
         return 1
 

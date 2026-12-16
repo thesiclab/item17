@@ -11,6 +11,16 @@ from urllib.parse import urlencode
 from websockets.asyncio.client import unix_connect
 from websockets.exceptions import WebSocketException
 
+MAX_RPC = 256 * 1024
+
+
+def encode_call(method, serial, params):
+    frame = json.dumps({"jsonrpc": "2.0", "id": serial, "method": method, "params": params},
+                       ensure_ascii=False, separators=(",", ":"))
+    if len(frame.encode("utf-8")) > MAX_RPC:
+        raise ValueError("request exceeds the dispatch frame limit")
+    return frame
+
 
 async def dispatch(socket, role, args, emit):
     uri = "ws://localhost/api/ws?" + urlencode({"profile": role})
@@ -21,7 +31,7 @@ async def dispatch(socket, role, args, emit):
         async def call(method, **params):
             nonlocal serial
             serial += 1
-            await ws.send(json.dumps({"jsonrpc": "2.0", "id": serial, "method": method, "params": params}))
+            await ws.send(encode_call(method, serial, params))
             while True:
                 reply = json.loads(await ws.recv())
                 if reply.get("id") == serial:
@@ -79,8 +89,8 @@ def main():
     if (args.admission and not args.session) or (args.wait and not args.submission):
         parser.error("--admission needs --session; --wait needs --submission")
     if args.submission:
-        args.text = sys.stdin.read(256 * 1024 + 1)
-        if not args.text.strip() or len(args.text) > 256 * 1024:
+        args.text = sys.stdin.read(MAX_RPC + 1)
+        if not args.text.strip() or len(args.text) > MAX_RPC:
             parser.error("prompt must be nonempty and fit within the dispatch frame limit")
     socket = Path(f"/run/{args.prefix}-job-{args.job_class}/dispatch.sock")
     try:
