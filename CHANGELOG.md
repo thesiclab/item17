@@ -6,7 +6,9 @@ change only with a migration note.
 
 ## Unreleased
 
-- [Site approval settings](docs/site-approval-settings.md) seed optional tier rows from `site.toml`; native approval page setup reads its listen address and device list from the installed site config.
+- Add optional [GitHub identity lanes](docs/github.md) for local users and service units, with sealed gateway credentials and approval tiers for writes and merges.
+- [Site settings](docs/site-settings.md): wallet and key-sweep paths follow the site, and example files render with its prefix and install paths.
+- Job manifests can use named [Telegram destinations](docs/site-settings.md) from site.toml; Docker's DNS stub is configurable, and the [credential-status provider interface](docs/credential-status.md) is documented.
 - [Rotating job credentials](docs/rotating-credentials.md) can re-seal a refreshed CLI session after a run.
 - Add the optional [upgrade adapter](docs/upgrade.md): one Touch for a checked batch, with per-host keys and run records.
 - Add the optional [remote door](docs/remote-door.md) for approved systemd, Docker, Compose and Kubernetes changes.
@@ -33,8 +35,8 @@ change only with a migration note.
   server's read-only hints decide when `read_tools` is empty, and refreshes after a 401
   ([#138](https://github.com/thesiclab/item17/issues/138)).
 - Native install: ships the approval page, its account and its certificate units (not started) and the alert
-  sender the approval service needs to start; `tools/item17-native approve-page setup` turns the page on
-  ([trailcam-native.md](docs/trailcam-native.md#approval-page),
+  sender the approval service needs to start; `tools/item17-native approve-page setup --listen IP
+  [--device NAME=IP]` turns the page on ([trailcam-native.md](docs/trailcam-native.md#approval-page),
   [#161](https://github.com/thesiclab/item17/issues/161)). Phone alerts stay with the full install.
 - MCP routes can use an [operator-enrolled OAuth grant](docs/mcp-oauth.md) through a read-only loopback relay.
 - The vault front, `item17 vault` ([docs/vault.md](docs/vault.md),
