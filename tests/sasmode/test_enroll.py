@@ -77,7 +77,7 @@ tpm_pcrs="7+11"
         self.enterContext(patch.object(enroll, "root_directory", side_effect=root_dir))
         self.enterContext(patch("sasmode.factors.root_directory", side_effect=root_dir))
         # Only the synthetic tree stands in for root's private files.
-        for name in ("fstat", "stat"):
+        for name in ("fstat", "lstat", "stat"):
             real_stat = getattr(os, name)
 
             def root_owner(*args, fn=real_stat, **kwargs):
