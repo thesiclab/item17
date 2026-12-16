@@ -275,11 +275,27 @@ class Touch:
 
     def step(self) -> None:
         q = self.call("desk_queue")
-        creds = self.desk_ready() if q and q.get("ok") is True and q.get("entries") else []
-        doc = compose(q, "desk" if creds else "page", self.now())
-        if not self.show(doc) or doc["state"] != "red" or not creds:
+        creds = []
+        vault_desk = False
+        rows = q.get("entries") if q and q.get("ok") is True else None
+        entries = [e for e in rows if isinstance(e, dict)] if isinstance(rows, list) else []
+        if entries:
+            device = entries[0].get("sas_device")
+            if device is None:
+                creds = self.desk_ready()
+            elif device["policy"] == "desk-touch" and self.key_path and self.now() >= self.off_until:
+                try:
+                    vault_desk = bool(desk.list_devices(self.run))
+                except desk.DeskError as e:
+                    self.log.event("device_list_failed", reason=e.reason)
+        doc = compose(q, "desk" if creds or vault_desk else "page", self.now())
+        if not self.show(doc) or doc["state"] != "red":
             return
-        entries = [e for e in q["entries"] if isinstance(e, dict)]
+        if vault_desk:
+            sas_touch(self.client, entries[0], self.rp_id, self.key_path, self.log, self.run)
+            return
+        if not creds:
+            return
         batch = batch_of(entries)
         if len(batch) > 1:
             self.touch_batch(batch, creds)
@@ -412,6 +428,25 @@ class Touch:
             now = self.now()
             self.hold = {k: v for k, v in self.hold.items() if v > now}
             time.sleep(max(0.0, STEP_S - (time.monotonic() - t0)))
+
+
+def sas_touch(client: Client, row: dict, rp_id: str, key_path: str, log: Log, run) -> None:
+    """A vault Sas On uses only its selected presence-only hmac-secret credential."""
+    rid = row["request"]
+    begun = client.call("begin", request=rid)
+    if begun.get("ok") is not True or begun.get("device") != row["sas_device"]:
+        return
+    log.event("asking", request=rid, reason="sas_on")
+    try:
+        proof = desk.sas_proof(canon.b64u_decode(begun["challenge"]), rp_id, "https://" + rp_id,
+                               begun["device"]["id"], key_path, run=run)
+    except desk.DeskError as e:
+        if e.reason in ("no_credential", "timeout"):
+            return
+        raise
+    result = client.call("finish", request=rid, desk=proof)
+    if result.get("ok") is not True:
+        log.event("desk_finish_refused", request=rid, reason=result.get("reason"))
 
 
 def main() -> int:

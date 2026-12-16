@@ -7,9 +7,9 @@
   item17 vault log --since <ISO time> | relogin pass
 
 Unprivileged: never reads a vault, key, token file or provider credential itself. Authorization is at the sockets.
-A value is Sas Mode only and goes only into a command (adapt/sas_exec.py), never to stdout. A read of a vault the
-Sas broker serves (`[sas] vaults`) goes to the broker; any other read goes to the vault door, which tells the
-broker about the value so the end-of-lease sweep can look for it.
+A value is Sas Mode only and goes only into a command (adapt/sas_exec.py), never to stdout.
+The vault door authorizes named reads. If a Sas broker is configured, the client tells it about door values
+so the end-of-lease sweep can look for them.
 """
 from __future__ import annotations
 
@@ -34,49 +34,20 @@ USAGE = ('get --exec NAME <reason> <item> [field] [vault] [--exec NAME <item> [f
          '(values: Sas Mode only) | list <vault> | put <reason> <title> [vault] (value on stdin) | status | keep-check '
          '| log --since <ISO time> | relogin pass')
 TOOL = 'item17 vault get'
-BROKER_ERRORS = ('bad_request', 'unknown_vault', 'not_in_vault', 'ambiguous_item', 'empty_value', 'audit_error',
-                 'provider_error')
 
 
-def same_lease(a, b):
-    return a is not None and b is not None and (a.generation, a.boot_id) == (b.generation, b.boot_id)
+def _same_lease(a, b):
+    return b is not None and (a.generation, a.boot_id) == (b.generation, b.boot_id)
 
 
 def _vault(name):
-    """-> (name, provider, served by the Sas broker). Raises KeyError for an unknown or missing vault."""
+    """-> (name, provider). Raises KeyError for an unknown or missing vault."""
     name = name or config.site().v('vault', 'default')
-    provider, _ = vaults()[name]
-    sas = config.site().data['sas']
-    return name, provider, provider == sas['vault_provider'] and name in sas['vaults']
+    return name, vaults()[name][0]
 
 
 def _broker_configured():
     return bool(config.site().v('sas', 'vault_provider'))
-
-
-def _sas_read(msg, lease):
-    from sasmode.read_wire import ERROR_TAG, REPLY_LIMIT, encode_read_request, open_value
-
-    packet, key = encode_read_request(msg['reason'], msg['item'], msg['field'], vault=msg['vault'])
-    try:
-        with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as conn:
-            conn.settimeout(65)  # provider resolve and read each have a 30 s cap
-            conn.connect(paths.SAS_READ_SOCKET)
-            if peer_uid(conn) != 0 or conn.send(packet) != len(packet):
-                raise ProtocolError('Sas Mode broker unavailable')
-            reply, _, flags, _ = conn.recvmsg(REPLY_LIMIT)
-        if not reply or flags & (socket.MSG_TRUNC | socket.MSG_CTRUNC):
-            raise ProtocolError('Sas Mode broker unavailable')
-        if not same_lease(lease, access.local_status()):
-            raise ProtocolError('Sas Mode ended')
-        if reply[:1] == ERROR_TAG:
-            error = reply[1:].decode('ascii', 'replace')
-            if error not in BROKER_ERRORS:
-                raise ProtocolError('invalid Sas Mode broker reply')
-            return {'ok': False, 'reason': error}, b''
-        return {'ok': True}, open_value(reply, key)
-    except (OSError, ValueError):
-        raise ProtocolError('Sas Mode broker unavailable') from None
 
 
 def _sas_note(msg, value, lease):
@@ -93,7 +64,7 @@ def _sas_note(msg, value, lease):
             reply = conn.recv(64)
     except OSError:
         raise ProtocolError('Sas Mode broker unavailable') from None
-    if reply != NOTED or not same_lease(lease, access.local_status()):
+    if reply != NOTED or not _same_lease(lease, access.local_status()):
         raise ProtocolError('Sas Mode broker did not take the value for the end-of-lease sweep; nothing was run')
 
 
@@ -134,12 +105,12 @@ def _get(argv, call, sock, launch):
         raise ValueError()
     reads = []
     for g, rid in zip(groups, requests):
-        name, provider, brokered = _vault(g[2] if len(g) > 2 else None)
-        one = dict(op='read', reason=argv[0], item=g[0], field=g[1] if len(g) > 1 else DEFAULT_FIELD[provider],
-                   vault=name)
+        name, provider = _vault(g[2] if len(g) > 2 else None)
+        one = dict(v=1, op='read', reason=argv[0], item=g[0],
+                   field=g[1] if len(g) > 1 else DEFAULT_FIELD[provider], vault=name)
         if rid:
             one['request'] = rid
-        reads.append((one, brokered and not rid))
+        reads.append(one)
     live = access.local_status()
     # In Sas Mode a value goes only into a command in a Sas run scope (adapt/sas_exec.py), never to stdout.
     if live is not None and run is None:
@@ -147,27 +118,24 @@ def _get(argv, call, sock, launch):
         return 5
     if run is None:
         # Outside Sas Mode the door refuses every value read (sas_only) and says why.
-        reply, _ = call(sock, dict(v=1, **reads[0][0]))
+        reply, _ = call(sock, reads[0])
         return _refused(reply)
     if live is None:
         print(f'{TOOL}: --exec runs only in Sas Mode, from the session', file=sys.stderr)
         return 5
     no_core_dumps()
     values = []
-    for k, (one, brokered) in enumerate(reads):
-        if brokered:
-            reply, out = _sas_read(one, live)
-        else:
-            reply, out = call(sock, dict(v=1, **one))
-            if reply['ok'] and not same_lease(live, access.local_status()):
-                raise ProtocolError('Sas Mode ended')
+    for k, one in enumerate(reads):
+        reply, out = call(sock, one)
+        if reply['ok'] and not _same_lease(live, access.local_status()):
+            raise ProtocolError('Sas Mode ended')
         if not reply['ok']:
             return _refused(reply, run[k] if len(run) > 1 else None)
-        if not brokered and _broker_configured():
+        if _broker_configured():
             _sas_note(one, out, live)
         values.append(out)
     try:
-        return launch(list(zip(run, values)), command)  # replaces this process; returns only in tests
+        return launch(list(zip(run, values)), command, lease=live)  # replaces this process
     except (ValueError, OSError) as exc:
         print(f'{TOOL}: {exc}', file=sys.stderr)
         return 1

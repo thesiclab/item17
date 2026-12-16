@@ -777,8 +777,8 @@ def load(path: str) -> Site:
     return parse(doc, path)
 
 
-def load_trusted(path: str | os.PathLike[str]) -> Site:
-    """Read a policy file owned by the effective user through trusted directories."""
+def read_trusted(path: str | os.PathLike[str]) -> str:
+    """Read site text owned by the effective user through trusted directories."""
     source = os.fspath(path)
     absolute = source if os.path.isabs(source) else os.path.join(os.getcwd(), source)
     parts = [p for p in absolute.split("/") if p and p != "."]
@@ -805,12 +805,15 @@ def load_trusted(path: str | os.PathLike[str]) -> Site:
             st = os.fstat(f.fileno())
             if not stat.S_ISREG(st.st_mode) or st.st_uid != owner or st.st_mode & 0o022:
                 raise SiteError(f"untrusted site file: {source}")
-            doc = tomllib.load(f)
+            return f.read().decode("utf-8")
     except OSError as e:
         raise SiteError(f"untrusted site path {source}: {e.strerror}") from None
-    except tomllib.TOMLDecodeError as e:
+    except UnicodeDecodeError as e:
         raise SiteError(f"{source}: {e}") from None
-    return parse(doc, source)
+
+
+def load_trusted(path: str | os.PathLike[str]) -> Site:
+    return loads(read_trusted(path), os.fspath(path))
 
 
 def loads(text: str, source: str = "<string>") -> Site:

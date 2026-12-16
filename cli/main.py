@@ -40,6 +40,7 @@ running system changes, even as root):
   item17 egress-lock
   item17 docker-install --static SHA256 --extras SHA256
   item17 undo run ID
+  item17 sas enroll [--re-enroll]       (runs directly at the operator's root terminal; hidden prompts)
 
 Common: --site FILE (default: $ITEM17_SITE, else <framework>/SITE), --out DIR (default ./build/item17).
 """
@@ -158,6 +159,22 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("binary")
     sub.add_parser("close", parents=[common, rootc])
     sub.add_parser("egress-lock", parents=[common, rootc])
+    sas = sub.add_parser("sas", parents=[common]).add_subparsers(dest="sas_action", required=True)
+    p = sas.add_parser("enroll")
+    p.add_argument("--site", default=argparse.SUPPRESS, help="site.toml (same as on item17 sas)")
+    p.add_argument("--re-enroll", action="store_true", help="replace the entire Sas enrollment")
+    p = sas.add_parser("recover", help="replace lost Sas devices using the recovery passphrase")
+    p.add_argument("--site", default=argparse.SUPPRESS, help="site.toml (same as on item17 sas)")
+    p = sas.add_parser("devices", parents=[common], help="list commissioned vault authenticators")
+    p = sas.add_parser("begin", parents=[common], help="request Sas On from this foreground terminal")
+    p.add_argument("credential_id")
+    vault = sub.add_parser("vault").add_subparsers(dest="vault_action", required=True)
+    p = vault.add_parser("get", parents=[common], help="run a command with one vault field on stdin")
+    p.add_argument("--reason", required=True)
+    p.add_argument("--field", default="password")
+    p.add_argument("--vault")
+    p.add_argument("item")
+    p.add_argument("--exec", dest="command", nargs=argparse.REMAINDER, required=True)
     p = sub.add_parser("docker-install", parents=[common, rootc])
     p.add_argument("--static", required=True, metavar="SHA256", help="independently verified Docker static digest")
     p.add_argument("--extras", required=True, metavar="SHA256", help="independently verified rootless extras digest")
@@ -257,7 +274,16 @@ def _inventory(a, s) -> int:
 
 def main(argv=None) -> int:
     argv = sys.argv[1:] if argv is None else list(argv)
-    if argv[:1] == ["vault"]:
+    broker_exec = False
+    if argv[:2] == ["vault", "get"]:
+        # The broker's --reason form is distinct from the vault front's --exec NAME form.
+        for word in argv[2:]:
+            if word in ("--exec", "--"):
+                break
+            if word == "--reason" or word.startswith("--reason="):
+                broker_exec = True
+                break
+    if argv[:1] == ["vault"] and not broker_exec:
         # the operator's vault client (docs/vault.md); its own words, no --site (it reads the installed site)
         from adapt import vault_front
         return vault_front.main(argv[1:])
@@ -274,6 +300,21 @@ def main(argv=None) -> int:
                   f"sudo tools/item17 install-core --site {a.path} --run (it installs the file as /etc/<prefix>/site.toml)")
             return 0
         s = _site(a)
+        if a.cmd == "sas":
+            if a.sas_action in ("devices", "begin"):
+                import json
+                from adapt.approve_touch import Client
+                from common import paths
+                approval = Client(paths.APPROVE_SOCKET)
+                reply = (approval.call("sas/devices") if a.sas_action == "devices" else
+                         approval.call("sas/begin", credential_id=a.credential_id))
+                print(json.dumps(reply))
+                return 0 if reply.get("ok") is True else 1
+            from sasmode import enroll
+            return enroll.run(True, recover=True) if a.sas_action == "recover" else enroll.run(a.re_enroll)
+        if a.cmd == "vault":
+            from sasmode import exec_client
+            return exec_client.run(a.reason, a.item, a.field, a.command, vault=a.vault)
         if a.cmd == "script":
             from adapt import scripts
             from subprocess import SubprocessError

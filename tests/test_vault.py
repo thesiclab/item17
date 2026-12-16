@@ -281,23 +281,40 @@ class Front(SiteCase):
             return replies.pop(0)
 
         with mock.patch.object(vault_front.access, 'local_status', return_value=lease), \
-                mock.patch.object(vault_front, '_sas_read', return_value=({'ok': True}, b'b1')) as broker, \
                 mock.patch.object(vault_front, '_sas_note') as note, mock.patch('sys.stderr', err), \
                 mock.patch('sys.stdout', mock.Mock(buffer=io.BytesIO())):
-            code = vault_front.main(argv, sock='/x', call=call, launch=lambda p, c: launched.append((p, c)) or 0,
-                                    stdin=stdin)
-        return code, calls, launched, broker, note, err.getvalue()
+            def launch(pairs, command, *, lease):
+                launched.append((pairs, command, lease))
+                return 0
 
-    def test_exec_reads_from_the_broker_and_the_door(self):
-        code, calls, launched, broker, note, _ = self.run_front(
+            code = vault_front.main(argv, sock='/x', call=call, launch=launch, stdin=stdin)
+        return code, calls, launched, note, err.getvalue()
+
+    def test_multiple_door_reads_feed_the_sweep_and_one_run_under_the_granting_lease(self):
+        code, calls, launched, note, _ = self.run_front(
             ['get', '--exec', 'USER', 'login', 'mail', 'username', 'personal', '--exec', 'TOKEN', 'api key', '--',
-             'cmd', '-x'], lease=self.LEASE)
+             'cmd', '-x'], lease=self.LEASE, replies=[({'ok': True}, b'user'), ({'ok': True}, b'token')])
         self.assertEqual(code, 0)
-        self.assertEqual(broker.call_args.args[0]['vault'], 'personal')
-        self.assertEqual(calls, [{'v': 1, 'op': 'read', 'reason': 'login', 'item': 'api key', 'field': 'credential',
-                                  'vault': 'work'}])
-        note.assert_called_once()  # the door's value is noted for the end-of-lease sweep
-        self.assertEqual(launched, [([('USER', b'b1'), ('TOKEN', b'v1')], ['cmd', '-x'])])
+        self.assertEqual(calls, [dict(v=1, op='read', reason='login', item='mail', field='username', vault='personal'),
+                                 dict(v=1, op='read', reason='login', item='api key', field='credential', vault='work')])
+        self.assertEqual(note.call_args_list, [mock.call(calls[0], b'user', self.LEASE),
+                                               mock.call(calls[1], b'token', self.LEASE)])
+        self.assertEqual(launched, [([('USER', b'user'), ('TOKEN', b'token')], ['cmd', '-x'], self.LEASE)])
+
+    def test_named_broker_vault_cannot_skip_door_refusal_or_touch(self):
+        argv = ['get', '--exec', 'X', 'review', 'fixture', 'password', 'personal', '--', 'true']
+        for reply, expected in (({'ok': False, 'reason': 'not_exportable'}, 3),
+                                ({'ok': False, 'reason': 'not_listed'}, 3),
+                                ({'ok': False, 'parked': RID, 'tier': 'touch'}, 4)):
+            with self.subTest(reply=reply):
+                code, _, launched, _, _ = self.run_front(argv, lease=self.LEASE, replies=[(reply, b'')])
+                self.assertEqual((code, launched), (expected, []))
+
+    def test_named_exec_only_launches_with_values_authorized_by_the_door(self):
+        code, _, launched, _, _ = self.run_front(
+            ['get', '--exec', 'X', 'review', 'fixture', 'password', 'personal', '--', 'true'],
+            lease=self.LEASE, replies=[({'ok': True}, b'door fixture')])
+        self.assertEqual((code, launched), (0, [([('X', b'door fixture')], ['true'], self.LEASE)]))
 
     def test_no_value_to_stdout_in_sas_mode_and_no_exec_outside(self):
         code, calls, *_, err = self.run_front(['get', 'r', 'api key'], lease=self.LEASE)
@@ -406,7 +423,46 @@ class MaskedRunner(unittest.TestCase):
         os.write(w, b'v')
         os.close(w)
         with mock.patch('sys.stderr', io.StringIO()):
-            self.assertEqual(sas_exec.run([str(r), 'A', 'x.scope', '--', 'true']), 125)
+            self.assertEqual(sas_exec.run([str(r), 'A', 'x.scope', '--', '1', 'boot', 'true']), 125)
+
+    def test_runner_checks_granting_lease_after_entering_scope(self):
+        unit = f'{sas_exec.runscope.scope_prefix()}{uuid.uuid4()}.scope'
+        for lease in (None, mock.Mock(mode='off', generation=1, boot_id='boot'),
+                      mock.Mock(mode='sas', generation=2, boot_id='boot'),
+                      mock.Mock(mode='sas', generation=1, boot_id='other-boot')):
+            with self.subTest(lease=lease):
+                fd, writer = os.pipe()
+                os.write(writer, b'fixture')
+                os.close(writer)
+                with (mock.patch.object(sas_exec, 'in_scope', return_value=True),
+                      mock.patch('sasmode.status.read_status', return_value=lease),
+                      mock.patch.object(sas_exec.os, 'isatty', return_value=False),
+                      mock.patch.object(sas_exec.subprocess, 'Popen', side_effect=OSError()) as spawn,
+                      mock.patch('sys.stderr', io.StringIO())):
+                    self.assertEqual(sas_exec.run([str(fd), 'A', unit, '--', '1', 'boot', 'true']), 125)
+                spawn.assert_not_called()
+
+    def test_runner_passes_the_command_and_door_value_for_a_matching_live_lease(self):
+        fd, writer = os.pipe()
+        os.write(writer, b'fixture')
+        os.close(writer)
+        unit = f'{sas_exec.runscope.scope_prefix()}{uuid.uuid4()}.scope'
+        lease = mock.Mock(mode='sas', generation=1, boot_id='boot')
+        spawn = sas_exec.subprocess.Popen
+
+        def start(*args, **kwargs):
+            child = spawn(*args, **kwargs)
+            self.addCleanup(child.stdout.close)
+            self.addCleanup(child.stderr.close)
+            return child
+
+        with (mock.patch.object(sas_exec, 'in_scope', return_value=True),
+              mock.patch('sasmode.status.read_status', return_value=lease),
+              mock.patch.object(sas_exec.os, 'isatty', return_value=False),
+              mock.patch.object(sas_exec.subprocess, 'Popen', side_effect=start),
+              mock.patch.object(sas_exec.signal, 'signal')):
+            self.assertEqual(sas_exec.run([str(fd), 'A', unit, '--', '1', 'boot', '/bin/sh', '-c',
+                                          'test "$A" = fixture']), 0)
 
 
 if __name__ == '__main__':

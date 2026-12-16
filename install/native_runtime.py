@@ -127,9 +127,14 @@ def notify():
 
 
 def check_site(path, operator):
-    """Only [approve] may diverge from the native install's site template."""
-    template = Path(__file__).resolve().parents[1] / "templates/install/trailcam-native.toml"
-    expected = config.loads(template.read_text().replace("@OPERATOR@", operator)).data
+    """Only [approve] may diverge from the native install's original site config."""
+    fw = Path(__file__).resolve().parents[1]
+    baseline = fw / "install/native-site.toml"
+    if baseline.exists():
+        expected = config.load(baseline).data
+    else:
+        template = fw / "templates/install/trailcam-native.toml"
+        expected = config.loads(template.read_text().replace("@OPERATOR@", operator)).data
     current = config.load(path).data
     return all(current[k] == v for k, v in expected.items() if k != "approve")
 

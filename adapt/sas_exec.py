@@ -15,7 +15,7 @@ Each value reaches the command only as its environment variable NAME, through a 
 command line). The command's stdout and stderr pass through the runner (pipes, or one pty when the runner's own
 stdout and stderr are a terminal, so the command sees a terminal as it would without Sas Mode), which writes MASK
 wherever any of the values appears, so an echo, a verbose HTTP client or an error message cannot carry one into the
-conversation. The runner reads the values only after checking it runs in that scope.
+conversation. The runner checks the scope and the granting lease before launching the command.
 
 Not covered, by design of a uid boundary: a command that writes the value to a file (the end-of-lease sweep,
 sasmode/sweep.py, looks for it there) or hands it to a process outside its scope (systemd-run, tmux).
@@ -36,7 +36,7 @@ if __name__ == '__main__':  # the runner starts as a script under python3 -I: fi
     sys.path[0] = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 from common.nodump import no_core_dumps  # noqa: E402
-from sasmode import runscope  # noqa: E402
+from sasmode import runscope, status  # noqa: E402
 
 SYSTEMD_RUN = '/usr/bin/systemd-run'
 MASK = b'[Sas value hidden]'
@@ -75,7 +75,7 @@ def split(argv):
     return argv[:at] + groups[0], names, groups[1:], command
 
 
-def launch(pairs, command, *, systemd_run=SYSTEMD_RUN, runner=None):
+def launch(pairs, command, *, lease, systemd_run=SYSTEMD_RUN, runner=None):
     """pairs: [(NAME, value), ...]. Replace this process with the command in a new Sas run scope; never returns."""
     values = [value.rstrip(b'\n') for _, value in pairs]
     payload = b'\0'.join(values)
@@ -97,7 +97,8 @@ def launch(pairs, command, *, systemd_run=SYSTEMD_RUN, runner=None):
     os.execv(systemd_run, [systemd_run, '--user', '--scope', '--quiet', '--collect', '--slice=-.slice',
                            f'--unit={unit}', '--',
                            sys.executable, '-IB', runner or os.path.abspath(__file__),
-                           str(read), ','.join(name for name, _ in pairs), unit, '--', *command])
+                           str(read), ','.join(name for name, _ in pairs), unit, '--',
+                           str(lease.generation), lease.boot_id, *command])
 
 
 def scrub(buffer, values, hidden=b'', final=False):
@@ -185,11 +186,11 @@ def _on_terminal(command, env, values):
 
 
 def run(argv):
-    """The runner inside the scope: <value fd> <NAME[,NAME...]> <unit> -- <command> [args]."""
+    """Run inside the registered scope, with the generation and boot ID of the granting lease."""
     fd, names, unit, dash, *command = argv
     fd = int(fd)
     names = names.split(',')
-    if (dash != '--' or not command or len(set(names)) != len(names)
+    if (dash != '--' or len(command) < 3 or len(set(names)) != len(names)
             or any(NAME.fullmatch(n) is None for n in names) or not runscope.scope_name(unit)
             or not in_scope(unit)):
         os.close(fd)
@@ -201,6 +202,13 @@ def run(argv):
     values = payload.split(b'\0')
     if len(payload) > VALUE_LIMIT or len(values) != len(names) or not all(values):
         print('sas-exec: no usable value; nothing was run', file=sys.stderr)
+        return 125
+    # Off clears status before walking scopes. Checking after registration means teardown either sees
+    # this scope, or the runner sees the cleared lease. A new lease cannot authorize an old value.
+    generation, boot_id, *command = command
+    lease = status.read_status()
+    if (lease is None or lease.mode != 'sas' or (str(lease.generation), lease.boot_id) != (generation, boot_id)):
+        print('sas-exec: granting Sas lease ended; nothing was run', file=sys.stderr)
         return 125
     env = dict(os.environb)
     env.update((name.encode('ascii'), value) for name, value in zip(names, values))

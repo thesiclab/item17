@@ -13,8 +13,7 @@ UMask=0077
 ExecStart=@PY@ -I @FW_LIB@/adapt/approve_gate.py
 Restart=always
 RestartSec=2
-ReadWritePaths=/etc/@PREFIX@/approve
-ReadWritePaths=-/srv/pub/@PREFIX@-approve-push
+ReadWritePaths=/etc/@PREFIX@/approve -/srv/pub/@PREFIX@-approve-push
 RestrictAddressFamilies=AF_UNIX
 IPAddressDeny=any
 PrivateNetwork=yes
@@ -34,6 +33,8 @@ RestrictRealtime=yes
 RestrictSUIDSGID=yes
 LockPersonality=yes
 LimitCORE=0
+# Sas On proofs can contain a reusable PRF result.
+MemorySwapMax=0
 SystemCallFilter=@system-service
 SystemCallArchitectures=native
 Environment=PYTHONDONTWRITEBYTECODE=1 PYTHONNOUSERSITE=1

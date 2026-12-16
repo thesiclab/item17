@@ -1,4 +1,5 @@
 """Offline native profile checks; no host units, accounts, firewall, or public upstream."""
+import configparser
 from contextlib import contextmanager
 import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -70,7 +71,8 @@ class NativeTests(unittest.TestCase):
             site = Path(scratch) / 'site.toml'
             site.write_text('schema = 1\n[site]\nname = "example"\n'
                             '[tiers.answers]\nadd = [{ id = "local-status", area = "local", '
-                            'action = "Read status", what = "Reads local status", tier = "touch" }]\n')
+                            'action = "Read status", what = "Reads local status", tier = "touch" }]\n'
+                            '[paths]\nwallet_config = "/etc/example/wallet.toml"\n')
 
             def run(bundle, install_root, simulate, lock_fd):
                 self.assertTrue(simulate)
@@ -112,6 +114,25 @@ class NativeTests(unittest.TestCase):
         self.assertIn('LoadCredential=desk_key:/etc/deskbox/approve/desk/key.pem', unit)
         self.assertNotIn('trailcam', rule + unit)
         self.assertIsNone(render.PLACEHOLDER_RE.search(rule + unit))
+
+    def test_installed_approval_services_keep_prf_memory_out_of_swap(self):
+        base = native.site_text(REPO, 'nobody').replace('trailcam', 'deskbox')
+        text = base + f'''
+[vault]
+vaults = {{ work = "op:abc123" }}
+[sas]
+vault_provider = "op"
+vaults = ["work"]
+provider_sha256 = "{'1' * 64}"
+'''
+        site = config.loads(text)
+        payload = native.build_install(site, REPO, 65534, b'test gateway payload', site_config=text).files
+        for name in ('approve', 'approve-touch'):
+            with self.subTest(unit=name):
+                ini = configparser.ConfigParser(interpolation=None)
+                ini.read_string(payload[f'/etc/systemd/system/deskbox-{name}.service'])
+                self.assertEqual(ini['Service'].get('MemorySwapMax'), '0')
+                self.assertEqual(ini['Service'].get('LimitCORE'), '0')
 
     def test_transaction_empty_uninstall_and_undo(self):
         with tempfile.TemporaryDirectory(dir=REPO) as scratch:
@@ -260,6 +281,62 @@ class NativeTests(unittest.TestCase):
             self.assertNotIn('systemctl start trailcam-sas', result.stdout)
             self.assertFalse(any('trailcam-sas' in line for line in result.stdout.splitlines()
                                  if 'SIM (not run): systemctl enable --now' in line))
+
+    def test_vault_install_and_uninstall_keep_sweep_runtime_out_of_undo(self):
+        with tempfile.TemporaryDirectory(dir=REPO) as scratch:
+            root = Path(scratch)
+            source = root / 'site.toml'
+            source.write_text(native.site_text(REPO, 'nobody') + f'''
+[vault]
+vaults = {{ work = "op:abc123" }}
+[sas]
+vault_provider = "op"
+vaults = ["work"]
+provider_sha256 = "{'1' * 64}"
+tpm_pcrs = ""
+[tiers.answers]
+add = [{{ id = "local-status", area = "local", action = "Read status", what = "Reads local status", tier = "free" }}]
+''')
+            site, text, answers = native.install_site(REPO, 'nobody', source)
+            names = paths.table(site)
+            sweep = root / names['SAS_SWEEP_DIR'].lstrip('/')
+            report = root / names['SAS_SWEEP_REPORT'].lstrip('/')
+            audit = root / names['SAS_AUDIT_DIR'].lstrip('/')
+            provider = root / names['SAS_RUN_DIR'].lstrip('/') / 'provider'
+            installed_site = root / site.etc.lstrip('/') / 'site.toml'
+            with config.using(site):
+                bundle = native.build_install(site, REPO, 65534, b'test gateway payload',
+                                              site_config=text, site_answers=answers)
+                result = self.run_bundle(bundle, root)
+                self.assertEqual(result.returncode, 0, result.stdout)
+                self.assertEqual(config.load(installed_site).v('sas', 'vault_provider'), 'op')
+                doc = tiers.read(root / names['TIERS'].lstrip('/'), os.geteuid())
+                self.assertEqual(tiers.row(doc, 'local-status')['tier'], 'free')
+                self.assertEqual(sweep.stat().st_mode & 0o777, 0o700)
+                self.assertFalse(provider.exists())
+                registry = root / names['SAS_DEVICES'].lstrip('/')
+                registry.touch(mode=0o600)
+                result = self.run_bundle(native.build_uninstall(site, root), root, suffix='02')
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertIn('undo Sas enrollment', result.stdout)
+                registry.unlink()
+                (sweep / 'pending').touch()
+                report.write_text('report')
+                (audit / 'reads.jsonl').write_text('audit')
+                result = self.run_bundle(native.build_uninstall(site, root), root, suffix='03')
+                self.assertEqual(result.returncode, 0, result.stdout)
+            state = root / native.native_state(site).lstrip('/')
+            restore = state / 'undo-native-uninstall-20261211T000003.sh'
+            self.assertFalse(sweep.exists())
+            self.assertFalse(report.exists())
+            result = subprocess.run(['bash', str(restore), '--yes'], text=True, capture_output=True, timeout=10,
+                                    env=dict(native.ENV, SIMULATE='1', ROOT=str(root)))
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertTrue(sweep.is_dir())
+            self.assertFalse((sweep / 'pending').exists())
+            self.assertEqual(report.read_text(), 'report')
+            self.assertEqual((audit / 'reads.jsonl').read_text(), 'audit')
+            self.assertFalse(provider.exists())
 
     def test_failed_install_and_failed_uninstall_restore(self):
         with tempfile.TemporaryDirectory(dir=REPO) as scratch:
