@@ -50,6 +50,10 @@ class SasOneHourInstallTests(unittest.TestCase):
         self.assertEqual(elevate['Unit']['OnFailure'], stop_name)
         self.assertEqual(elevate['Service']['Type'], 'notify')
         self.assertEqual(elevate['Service']['KillMode'], 'control-group')
+        self.assertEqual(elevate['Service']['ExecStopPost'], f'{site.python} -IB {site.fw_lib}/sasmode/elevate.py revoke-ssh')
+        self.assertFalse(site.v('sas', 'ssh_certificates'))
+        for name in ('ssh_lease.py', 'ssh_signer.py'):
+            self.assertIn(f'{site.fw_lib}/sasmode/{name}', payload)
         stop = unit(stop_name)
         self.assertEqual(stop['Unit']['Conflicts'], sas_name)
         self.assertEqual(stop['Unit']['After'], sas_name)

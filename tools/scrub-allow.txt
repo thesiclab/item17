@@ -119,3 +119,4 @@ tests/wallet_e2e_sepolia.py	*	faucet.circle.com	Circle's public testnet USDC fau
 keysweep/sweep.py	*	gitlab.com	door-question default: GitLab's public API host for a found GitLab token
 keysweep/sweep.py	*	api.openai.com	door-question default: OpenAI's public API host for a found OpenAI key
 keysweep/sweep.py	*	slack.com	door-question default: Slack's public API host for a found Slack token
+sasmode/ssh_signer.py	*	-cert-v01@openssh.com	OpenSSH certificate algorithm suffix, not an address

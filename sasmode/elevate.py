@@ -11,11 +11,12 @@ import socket
 import struct
 import subprocess
 import sys
+import threading
 
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from common import paths  # noqa: E402
+from common import config, paths  # noqa: E402
 from common.peer import PeerInspector, peer_uid  # noqa: E402
 from sasmode import access, audit, status  # noqa: E402
 from sasmode.peer import foreground, in_session  # noqa: E402
@@ -84,14 +85,19 @@ def _request(conn, ident):
 
 def _run(conn, command, data, *, deadline, clock, active) -> int:
     """Bound the run by boottime, output and the live client; reap its process group."""
+    site = config.site()
+    env = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "HOME": "/root",
+           "USER": "root", "LOGNAME": "root", "LANG": "C.UTF-8"}
+    if site.v("sas", "ssh_certificates"):
+        names = paths.table(site)
+        env[names["SAS_SSH_ENV"]] = names["SAS_SSH_CONFIG"]
     fd = os.memfd_create("sas-stdin", os.MFD_CLOEXEC)
     with os.fdopen(fd, "w+b") as stdin:
         stdin.write(data)
         stdin.seek(0)
         proc = subprocess.Popen(["/bin/bash", "-c", command], stdin=stdin, stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT, cwd="/", start_new_session=True,
-                                env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "HOME": "/root",
-                                     "USER": "root", "LOGNAME": "root", "LANG": "C.UTF-8"})
+                                env=env)
     try:
         poller = select.poll()
         poller.register(conn, select.POLLIN)
@@ -168,9 +174,17 @@ def handle(conn, operator_uid, *, inspector=None, clock=status.boottime_ns,
         inspector.close(ident.pidfd)
 
 
-def main():
+def main(*, stop=False):
     if os.geteuid() != 0:
         raise PermissionError("Sas Mode runner requires root")
+    site = config.site()
+    ssh_enabled = site.v("sas", "ssh_certificates")
+    if stop:
+        if ssh_enabled:
+            from sasmode import ssh_lease
+
+            ssh_lease.stop(site)
+        return
     uid = access.site_operator_uid()
     if uid == 0:
         raise ValueError("Sas Mode requires a non-root operator")
@@ -183,6 +197,10 @@ def main():
             os.chmod(path, 0o666)  # verified uid, cgroup and pidfd decide admission
             server.listen(8)
             ready()
+            if ssh_enabled:
+                from sasmode import ssh_lease
+
+                threading.Thread(target=ssh_lease.run, args=(site, uid), name="sas-ssh", daemon=True).start()
             while True:
                 conn, _ = server.accept()
                 with conn:
@@ -192,4 +210,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    main(stop=sys.argv[1:] == ["revoke-ssh"])

@@ -224,6 +224,7 @@ SCHEMA: dict[str, dict[str, tuple[str, Any]]] = {
         "op": ("path", "/usr/bin/op"),
     },
     "sas": {                                    # Sas Mode (docs/sas-mode.md)
+        "ssh_certificates": ("bool", False),
         # "" = Sas Mode is root only (no vault). "pass" or "op": Sas On also unseals that provider's credential
         # (TPM share + the operator's key) and a root broker serves reads of `vaults` during the lease.
         "vault_provider": ("str", ""),

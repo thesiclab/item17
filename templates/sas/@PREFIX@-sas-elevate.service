@@ -10,6 +10,7 @@ OnFailure=@PREFIX@-sas-stop.service
 Type=notify
 NotifyAccess=main
 ExecStart=@PY@ -IB @FW_LIB@/sasmode/elevate.py
+ExecStopPost=@PY@ -IB @FW_LIB@/sasmode/elevate.py revoke-ssh
 TimeoutStartSec=15s
 TimeoutStopSec=5s
 KillMode=control-group

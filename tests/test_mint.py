@@ -7,14 +7,14 @@ import json
 import os
 import socket
 import threading
-import time
 import unittest
+from contextlib import contextmanager
 from unittest.mock import patch
 
 from common import config, tokens
 from common.peer import PeerInspector, parse_systemd_address, unit_from_cgroup, PeerError
 from manifest.schema import ManifestIndex
-from mint.server import Mint, RefreshAdmission, Refused, serve
+from mint.server import Mint, RefreshAdmission, Refused, _listen, serve
 from tests.helpers import FakeInspector, TmpDir, addr, example_index, quiet_log, signer, uid_of_examples
 
 
@@ -23,6 +23,29 @@ def make_mint(insp, **kw):
     m = Mint(s, example_index(), inspector=insp, invocation_id=lambda u: "0123456789abcdef0123456789abcdef",
              uid_of=uid_of_examples, log=quiet_log("mint"), **kw)
     return m
+
+
+@contextmanager
+def _running_mint(mint, directory, admit=None):
+    mint_path, refresh_path = f"{directory}/m.sock", f"{directory}/r.sock"
+    ready, stop = threading.Event(), threading.Event()
+
+    def listen(path, mode):
+        listener = _listen(path, mode)
+        if path == refresh_path:
+            ready.set()  # serve opens this listener second; both can now accept connections.
+        return listener
+
+    worker = threading.Thread(target=serve, args=(mint, mint_path, refresh_path, stop, admit), daemon=True)
+    with patch("mint.server._listen", new=listen):
+        worker.start()
+        try:
+            if not ready.wait(3):
+                raise AssertionError("mint sockets did not start listening")
+            yield mint_path, refresh_path
+        finally:
+            stop.set()
+            worker.join(2)
 
 
 class TestAddressAndCgroup(unittest.TestCase):
@@ -70,21 +93,11 @@ class TestMintRefusals(unittest.TestCase):
         with TmpDir() as d:
             mint = Mint(signer(), example_index(), inspector=PeerInspector(), invocation_id=lambda u: None,
                         uid_of=uid_of_examples, log=quiet_log("mint"))
-            stop = threading.Event()
-            t = threading.Thread(target=serve, args=(mint, f"{d}/mint.sock", f"{d}/refresh.sock", stop), daemon=True)
-            t.start()
-            for _ in range(50):
-                if os.path.exists(f"{d}/mint.sock"):
-                    break
-                time.sleep(0.02)
-            c = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            c.bind(addr(nonce=os.urandom(8).hex()))
-            c.connect(f"{d}/mint.sock")
-            c.settimeout(3)
-            got = c.recv(4096)
-            c.close()
-            stop.set()
-            t.join(2)
+            with _running_mint(mint, d) as (mint_path, _), socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as c:
+                c.settimeout(3)
+                c.bind(addr(nonce=os.urandom(8).hex()))
+                c.connect(mint_path)
+                got = c.recv(4096)
             self.assertEqual(got, b"")
             refusals = [e for e in mint.log.events if e["ev"] == "refuse"]
             self.assertTrue(refusals and "is not 0" in refusals[-1]["reason"], mint.log.events)
@@ -234,27 +247,15 @@ class TestMintHappy(unittest.TestCase):
         """systemd reads until EOF: the token arrives whole over a real socket (inspector faked to root)."""
         with TmpDir() as d:
             mint = make_mint(FakeInspector(uid=0))
-            stop = threading.Event()
-            t = threading.Thread(target=serve, args=(mint, f"{d}/m.sock", f"{d}/r.sock", stop), daemon=True)
-            t.start()
-            for _ in range(50):
-                if os.path.exists(f"{d}/m.sock"):
-                    break
-                time.sleep(0.02)
-            c = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            c.bind(addr(nonce=os.urandom(8).hex()))
-            c.connect(f"{d}/m.sock")
-            buf = b""
-            while True:
-                b = c.recv(65536)
-                if not b:
-                    break
-                buf += b
-            c.close()
-            self.assertEqual(oct(os.stat(f"{d}/m.sock").st_mode & 0o777), "0o600")
-            self.assertEqual(oct(os.stat(f"{d}/r.sock").st_mode & 0o777), "0o666")
-            stop.set()
-            t.join(2)
+            with _running_mint(mint, d) as (mint_path, refresh_path):
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as c:
+                    c.settimeout(3)
+                    c.bind(addr(nonce=os.urandom(8).hex()))
+                    c.connect(mint_path)
+                    with c.makefile("rb") as stream:
+                        buf = stream.read()
+                self.assertEqual(oct(os.stat(mint_path).st_mode & 0o777), "0o600")
+                self.assertEqual(oct(os.stat(refresh_path).st_mode & 0o777), "0o666")
             self.assertEqual(tokens.verify(buf.decode(), mint.keyset)["uid"], 20010)
 
 
@@ -347,24 +348,15 @@ class TestRefreshNarrow(unittest.TestCase):
 
     def test_refresh_socket_over_the_cap_closes_without_a_thread(self):
         with TmpDir() as d:
-            stop = threading.Event()
             self.m.inspector = PeerInspector()
-            t = threading.Thread(target=serve, args=(self.m, f"{d}/m.sock", f"{d}/r.sock", stop,
-                                                     RefreshAdmission(per_uid=0)), daemon=True)
-            t.start()
-            for _ in range(50):
-                if os.path.exists(f"{d}/r.sock"):
-                    break
-                time.sleep(0.02)
-            c = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            c.settimeout(3)
-            c.connect(f"{d}/r.sock")
-            got = c.recv(4096)
-            c.close()
-            stop.set()
-            t.join(2)
-            self.assertEqual(got, b"")
-            self.assertIn("too many open requests", self.m.log.events[-1]["reason"])
+            with _running_mint(self.m, d, RefreshAdmission(per_uid=0)) as (_, refresh_path):
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as c:
+                    c.settimeout(3)
+                    c.connect(refresh_path)
+                    got = c.recv(4096)
+                # The refusal is logged before EOF; teardown can log an unrelated accept error.
+                self.assertEqual(got, b"")
+                self.assertIn("too many open requests", self.m.log.events[-1]["reason"])
 
     def test_refresh_other_uid_refused(self):
         with self.assertRaises(Refused):
@@ -454,21 +446,13 @@ class TestRefreshNarrow(unittest.TestCase):
     def test_refresh_socket_real_uid(self):
         """Over a real socket the caller's kernel uid (ours, not 20010) is checked: refused."""
         with TmpDir() as d:
-            stop = threading.Event()
             self.m.inspector = PeerInspector()
-            t = threading.Thread(target=serve, args=(self.m, f"{d}/m.sock", f"{d}/r.sock", stop), daemon=True)
-            t.start()
-            for _ in range(50):
-                if os.path.exists(f"{d}/r.sock"):
-                    break
-                time.sleep(0.02)
-            c = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            c.connect(f"{d}/r.sock")
-            c.sendall(json.dumps({"op": "refresh", "token": self.tok}).encode() + b"\n")
-            resp = json.loads(c.makefile().readline())
-            c.close()
-            stop.set()
-            t.join(2)
+            with _running_mint(self.m, d) as (_, refresh_path), socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as c:
+                c.settimeout(3)
+                c.connect(refresh_path)
+                c.sendall(json.dumps({"op": "refresh", "token": self.tok}).encode() + b"\n")
+                with c.makefile() as stream:
+                    resp = json.loads(stream.readline())
             self.assertIn("caller uid", resp["error"])
 
 
