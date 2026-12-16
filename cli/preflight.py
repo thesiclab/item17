@@ -31,7 +31,7 @@ STUB_RESOLVERS = {"127.0.0.53", "127.0.0.1", "::1"}
 TPM2_LIBS_UBUNTU_2404 = ("libtss2-esys-3.0.2-0t64", "libtss2-rc0t64", "libtss2-mu-4.0.1-0t64", "libtss2-tcti-device0t64")
 TPM2_LIBS_OTHER = ("install your distribution's tpm2-tss libraries (libtss2-esys, libtss2-rc, libtss2-mu, "
                    "libtss2-tcti-device)")
-TPM2_FALLBACK = "credentials sealed with the host key only (protects a copied credstore, not a stolen disk)"
+TPM2_FALLBACK = "credentials sealed with the host key only (trial mode, weaker: a copy of this disk can open sealed keys)"
 
 
 def tpm2_libs_hint(os_name: str) -> str:

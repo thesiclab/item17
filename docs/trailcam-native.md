@@ -73,6 +73,25 @@ Its TEST asks `https://<rp_id>/healthz` over TLS on `listen`. Its undo turns the
 Phone alerts (Web Push) need the full install: a native grant never holds a raw credential, so the push class
 cannot run here; laptops get phone approvals later through Trailcam's phone relay. The away reminder still alerts.
 
+## Seal a key
+
+In a root terminal, from the installed root-owned tool:
+
+```sh
+cd /usr/local/lib/trailcam-fw
+tools/item17-native seal example-token --operator operator
+```
+
+Check the plan, answer `y`, and enter the value at the hidden prompt. The key is never shown or written unsealed.
+Agentgateway loads the seal from `/etc/credstore.encrypted/trailcam-agw/` (directory root 0700, file root 0600).
+TEST checks that the seal opens in a throwaway unit without reading it and verifies gateway isolation.
+The result says `sealed to the TPM` with a working TPM, or `sealed with the host key (trial mode, weaker: a copy of this disk can open it)` without one.
+
+A standalone seal does not create a route. Use `seal NAME --for HOST --test PATH` above to create a door instead.
+Standalone seals cannot share the gateway with doors or Telegram enrollment. To switch, undo the standalone seals
+or remove the existing doors and enrollment first. Save the printed undo paths and run them newest first; undo
+restores the previous sealed file (or removes the new one) and clears the standalone credential drop-in when empty.
+
 ## Remove
 
 Run the exact `undo-native-enroll-telegram-…sh` path printed by enrollment, as root from a terminal, and confirm the plan. It withdraws the grant, stops its units, removes the seal and account, and checks that the empty pipe answers. Revoke the bot token with Telegram if it is no longer needed. Then use `trailcam item17 uninstall` as the original user, or from the verified checkout as root:
@@ -81,7 +100,10 @@ Run the exact `undo-native-enroll-telegram-…sh` path printed by enrollment, as
 tools/item17-native uninstall --operator operator
 ```
 
-Uninstall refuses if a class, door or seal remains: `door remove` each door first. It keeps a root-only undo snapshot of the empty pipe including its mint key; retain it for rollback, or dispose of it using your retention policy once rollback is no longer needed. Use the printed uninstall undo path for restoration. Do not run historical undo scripts against a new installation.
+Uninstall refuses if a class, door or seal remains. Remove each door and undo any standalone seals first.
+It keeps a root-only undo snapshot of the empty pipe including its mint key; retain it for rollback, or dispose of
+it using your retention policy once rollback is no longer needed. Use the printed uninstall undo path for restoration.
+Do not run historical undo scripts against a new installation.
 
 ## Release
 

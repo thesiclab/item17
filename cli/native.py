@@ -15,7 +15,7 @@ import sys
 import tempfile
 import tomllib
 
-from cli import credential_status, preflight
+from cli import credential_status, ops, preflight
 from cli.script import Bundle
 from common import config, paths, tiers
 from install import client_stamp, native_runtime, render
@@ -212,7 +212,8 @@ def framework_files(repo):
     yield repo / "install/native_runtime.py"
     yield repo / "install/negtest_rules.py"
     yield repo / "install/secret_guard.py"   # the vault door's caller check
-    for name in ("tools/item17-native", "tools/item17-door", "tools/door.py", "cli/door.py", "cli/native.py", "cli/script.py", "cli/preflight.py", "cli/credential_status.py",
+    for name in ("tools/item17-native", "tools/item17-door", "tools/door.py", "cli/door.py", "cli/native.py",
+                 "cli/ops.py", "cli/script.py", "cli/preflight.py", "cli/credential_status.py",
                  "install/client_stamp.py", "install/render.py", "templates/install/trailcam-native.toml"):
         yield repo / name
 
@@ -346,7 +347,7 @@ def build_install(s, repo, gid, gateway, ids=(), *, site_config=None, site_answe
             mode = 0o755 if executable else 0o644
             b.add(f"{s.fw_lib}/{rel}", source.read_bytes(), mode)
     if s.v("sas", "vault_provider"):
-        for rel in ("tools/item17", "cli/main.py", "cli/ops.py"):
+        for rel in ("tools/item17", "cli/main.py"):
             b.add(f"{s.fw_lib}/{rel}", (repo / rel).read_bytes(), 0o755 if rel.startswith("tools/") else 0o644)
     b.add(f"{s.fw_lib}/SITE", f"{s.etc}/site.toml\n")
     b.add(f"{s.etc}/site.toml", site_config if site_config is not None else site_text(repo, s.operator))
@@ -1089,6 +1090,27 @@ info 'TEST: approval page off, site config restored'
     return b
 
 
+def build_seal(s, name, root):
+    """Seal a standalone gateway credential for the active native profile."""
+    b = ops.build_seal(s, name, "gateway", native=True)
+    b.state_path = native_state(s)
+    current = root / b.state_path.lstrip("/") / "current"
+    secure(current, os.geteuid())
+    b.var("INSTALL_RECORD", hashlib.sha256(current.read_bytes()).hexdigest())
+    b.checks += r'''
+no_managed_dropins() {
+    local d="$ROOT/etc/systemd/system/$SERVICE.service.d"
+    [[ ! -L "$d" ]] &&
+        { [[ ! -e "$d" ]] || [[ -d "$d" && -z $(find "$d" -mindepth 1 -maxdepth 1 ! -name 10-credentials.conf -print -quit) ]]; }
+}
+check 'no gateway door or enrollment drop-ins' no_managed_dropins
+'''
+    b.undo_prelude += r'''
+[[ -f "$STATE/current" && $(sha256sum <"$STATE/current" | cut -d' ' -f1) == "$INSTALL_RECORD" ]] || die 'not the active installation'
+'''
+    return b
+
+
 def secure(path, owner, directory=False):
     st = path.lstat()
     if (path.is_symlink() or st.st_uid != owner or st.st_mode & 0o022
@@ -1172,15 +1194,18 @@ def parser():
     rm.add_argument("name")
     rm.add_argument("--description", type=Path, help="the door file kept by `door add` (its undo passes it)")
     ds.add_parser("doctor", allow_abbrev=False)
-    seal = subs.add_parser("seal", allow_abbrev=False, help="seal a key for HOST: a generic door (docs/doors.md)")
+    seal = subs.add_parser("seal", allow_abbrev=False, help="seal a standalone key or create a generic door")
     seal.add_argument("name")
-    seal.add_argument("--for", dest="host", required=True, help="the service's host name (https)")
-    seal.add_argument("--test", required=True, help="a read path that answers 200 with the key, e.g. /user")
-    seal.add_argument("--header", default="Authorization")
+    seal.add_argument("--for", dest="host", help="create a generic door for this HTTPS host")
+    seal.add_argument("--test", help="the generic door's read path that answers 200 with the key, e.g. /user")
+    seal.add_argument("--header", help="generic door's credential header (default: Authorization)")
+    seal.add_argument("--operator", help="required for a standalone seal; ignored for a generic door")
+    seal.add_argument("--simulate", action="store_true")
+    seal.add_argument("--root", type=Path)
     sweep = subs.add_parser("sweep", allow_abbrev=False,
                             help="the secret sweep with you: keys your user can read, group by group (docs/key-sweep.md)")
     sweep.add_argument("--config", help="key-sweep.toml (default: [paths] key_sweep_config)")
-    for p in (door, seal, sweep):
+    for p in (door, sweep):
         p.add_argument("--operator", help="ignored: the door belongs to the installed profile's operator")
     return ap
 
@@ -1223,9 +1248,11 @@ def door_main(a, stdin=sys.stdin):
                     print("Stopped. Nothing was changed.")
                     return 0
                 return p.remove(d)
+            if os.path.lexists(f"{UNIT_DIR}/{s.prefix}-agw.service.d/10-credentials.conf"):
+                raise ValueError("undo standalone gateway seals before adding a door")
             from_stdin = a.action == "door" and a.file == "-"
             if a.action == "seal":
-                d = doors.generic(a.name, a.host, a.test, a.header)
+                d = doors.generic(a.name, a.host, a.test, a.header if a.header is not None else "Authorization")
             elif from_stdin:
                 d = doors.loads(stdin.buffer.read(doors.FILE_MAX + 1), "stdin")
             else:
@@ -1268,7 +1295,14 @@ def main(argv=None, *, repo):
         except (OSError, ValueError, KeyError, config.SiteError) as e:
             print(f"item17-native: {e}", file=sys.stderr)
             return 1
-    if a.action in ("door", "seal"):
+    generic_seal = a.action == "seal" and a.host is not None
+    if a.action == "seal":
+        if generic_seal:
+            if a.test is None or a.simulate or a.root is not None:
+                ap.error("a generic door seal requires --for HOST and --test PATH and cannot be simulated")
+        elif a.operator is None or a.test is not None or a.header is not None:
+            ap.error("a standalone seal requires --operator USER without --test or --header")
+    if a.action == "door" or generic_seal:
         try:
             return door_main(a)
         except (OSError, ValueError, KeyError, config.SiteError) as e:
@@ -1325,6 +1359,8 @@ def main(argv=None, *, repo):
                     b = build_uninstall(s, root)
                 elif a.action == "approve-page":
                     b = build_approve_page(s, repo, root)
+                elif a.action == "seal":
+                    b = build_seal(s, a.name, root)
                 else:
                     if any(a.uid in block for block in delegated_ids()):
                         raise ValueError("notifier UID or GID is delegated to another user")
@@ -1339,6 +1375,6 @@ def main(argv=None, *, repo):
                                                     "(with Trailcam: trailcam item17 sweep)")
         return rc
     except (OSError, ValueError, KeyError, config.SiteError, tiers.TierError,
-            schema.ManifestError, subprocess.SubprocessError) as e:
+            schema.ManifestError, subprocess.SubprocessError, ops.OpError) as e:
         print(f"item17-native: {e}", file=sys.stderr)
         return 1
