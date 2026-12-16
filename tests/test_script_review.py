@@ -11,6 +11,7 @@ from pathlib import Path
 
 from common import approve_canon as canon, config, paths, script_lint as lint
 from common.log import Log
+from install import render
 from jobs.script_review import fwtar, review as rv
 from manifest import generate, schema
 from tests.test_fwtar import Repo
@@ -256,8 +257,7 @@ class ReviewerManifest(unittest.TestCase):
     def test_example_is_a_private_queued_claude_job(self):
         site = config.site()
         src = Path(__file__).resolve().parents[1] / "examples/classes/script-review/job.toml"
-        data = tomllib.loads(src.read_text().replace("/usr/local/lib/i17-fw", site.fw_lib))
-        data["io"]["pub_readers"] = [site.operator, paths.RUN_PEER_USER]
+        data = tomllib.loads(render.fill(src.read_text(), site, str(src)))
         m = schema.parse(data)
         unit = generate.service(m)
         self.assertIn("PrivateNetwork=yes", unit)

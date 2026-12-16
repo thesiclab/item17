@@ -101,7 +101,7 @@ def parser() -> argparse.ArgumentParser:
     p = sub.add_parser("doctor", parents=[common])
     p.add_argument("--token-file")
     p = sub.add_parser("sweep", parents=[common])
-    p.add_argument("--config", help="key-sweep.toml (default: /etc/<prefix>/key-sweep.toml)")
+    p.add_argument("--config", help="key-sweep.toml (default: [paths] key_sweep_config)")
     p = sub.add_parser("undo", parents=[common])
     p.add_argument("action", choices=("list", "run"))
     p.add_argument("id", nargs="?")

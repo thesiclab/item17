@@ -85,8 +85,10 @@ class RenderError(Exception):
 def values(s: config.Site) -> dict[str, str | None]:
     """The core's placeholders; None = an optional part the site does not turn on (its templates are not rendered)."""
     from common import paths
+    from install import operator_docker
 
     ports = s.data["ports"]
+    n = paths.table(s)
     tz = s.v("site", "timezone")
     v = {
         "PREFIX": s.prefix,
@@ -95,6 +97,7 @@ def values(s: config.Site) -> dict[str, str | None]:
         "FW_LIB": s.fw_lib,
         "PY": s.python,
         "OPERATOR": s.operator,
+        "ENV_PREFIX": s.env_prefix,
         "TZ_SUFFIX": f" {tz}" if tz else "",
         "PROBE_HHMM": s.v("probe", "schedule"),
         "PROBE_UID": str(s.uid_min + 1),
@@ -106,14 +109,16 @@ def values(s: config.Site) -> dict[str, str | None]:
         # the healer's daily line; None (its templates are not rendered) unless [heal] enabled
         "HEAL_DAILY": s.v("heal", "daily") if s.v("heal", "enabled") else None,
         "HEAL_RESTART": ("[" + ", ".join(f'"{u}"' for u in heal_restart(s)) + "]") if s.v("heal", "enabled") else None,
-        "HEAL_CASE_QUEUE": os.path.basename(paths.table(s)["HEAL_CASE_QUEUE"]) if s.v("heal", "enabled") else None,
+        "HEAL_CASE_QUEUE": os.path.basename(n["HEAL_CASE_QUEUE"]) if s.v("heal", "enabled") else None,
         "GITHUB_GIT_PORT": str(s.v("github", "git_port")),
     }
-    from common import paths
-    from install import operator_docker
+    v.update({key: n[key] for key in ("WALLET_CONFIG", "WALLET_CREDSTORE", "WALLET_STATE",
+                                     "APPROVE_GATE_STATE", "APPROVE_INDICATOR", "APPROVE_PUSH_SUBS",
+                                     "HEAL_VERDICT_QUEUE_NAME", "RUN_PEER_USER", "AWS_EBS_SOCKET")})
 
     docker = s.v("egress", "docker")
-    n = paths.table(s) if docker else {}
+    if not docker:
+        n = {}
     v.update({key: n.get(key) for key in ("DOCKER_SLICE", "DOCKER_LIB", "DOCKER_ETC")})
     v["DOCKER_EGRESS_LOADER"] = n.get("EGRESS_LOADER")
     v["DOCKER_IP_ALLOW"] = " ".join(operator_docker.ip_allow(s)) if docker else None
@@ -298,17 +303,22 @@ def main(argv=None) -> int:
     g = ap.add_mutually_exclusive_group(required=True)
     g.add_argument("--out")
     g.add_argument("--list", action="store_true")
+    g.add_argument("--file", help="render one example/template to stdout")
     ap.add_argument("--site", help="site.toml (default: the site this tree is configured for)")
     a = ap.parse_args(argv)
     try:
         s = config.load(a.site) if a.site else config.site()
+        if a.file:
+            with open(a.file, encoding="utf-8", newline="") as f:
+                sys.stdout.write(fill(f.read(), s, a.file))
+            return 0
         if a.list:
             for rel in sorted(render(s)):
                 print(f"{rel}\t{installed_path(rel, s) or '-'}")
             return 0
         for p in write(a.out, s):
             print(f"wrote {p}")
-    except (config.SiteError, RenderError) as e:
+    except (OSError, config.SiteError, RenderError) as e:
         print(f"render: {e}", file=sys.stderr)
         return 1
     return 0

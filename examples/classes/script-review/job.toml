@@ -3,10 +3,10 @@ schema = 1
 class = "script-review"
 uid = 20063
 description = "Snapshot, lint and review approve-to-run script bundles"
-command = ["/usr/bin/python3", "-I", "/usr/local/lib/i17-fw/jobs/script_review/review.py"]
+command = ["@PY@", "-I", "@FW_LIB@/jobs/script_review/review.py"]
 
 [helpers]
-test = ["/usr/bin/python3", "-I", "/usr/local/lib/i17-fw/jobs/script_review/review.py", "--test"]
+test = ["@PY@", "-I", "@FW_LIB@/jobs/script_review/review.py", "--test"]
 
 [schedule]
 on_boot_sec = "2min"
@@ -14,7 +14,7 @@ on_unit_active_sec = "1min"
 
 [sandbox]
 runtime_max_sec = 18900
-bind_read_only = ["/usr/local/lib/i17-fw"]
+bind_read_only = ["@FW_LIB@"]
 
 [sandbox.hardening_opt_out]
 MemoryDenyWriteExecute = "The pinned Claude Code binary needs executable memory for its JavaScript runtime."
@@ -22,7 +22,7 @@ MemoryDenyWriteExecute = "The pinned Claude Code binary needs executable memory 
 [io]
 consumes_queue = true
 publishes = true
-pub_readers = ["operator", "i17-scripts"]
+pub_readers = ["@OPERATOR@", "@RUN_PEER_USER@"]
 
 [routes.anthropic]
 betas = ["@claude-code"]

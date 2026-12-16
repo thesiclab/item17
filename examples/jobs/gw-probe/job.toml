@@ -2,8 +2,8 @@
 schema = 1
 class = "gw-probe"
 uid = 20001
-description = "05:30 chain probe (alerts through i17-alert on failure)"
-command = ["/usr/bin/python3", "-I", "/usr/local/lib/i17-fw/alert/probe.py"]
+description = "05:30 chain probe (alerts through @PREFIX@-alert on failure)"
+command = ["@PY@", "-I", "@FW_LIB@/alert/probe.py"]
 
 [schedule]
 on_calendar = ["*-*-* 05:30:00"]

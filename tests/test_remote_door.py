@@ -9,12 +9,15 @@ from unittest.mock import Mock
 
 from adapt import remote_door as rd, remote_transport as rt
 from common import approve_canon as canon, door
+from common.config import site
+from install import render
 
 Q = 'q20300102120000-01234567'
 
 
 def config():
-    return canon.parse_canonical((Path(__file__).resolve().parents[1] / 'examples/remote/config.json').read_bytes())
+    path = Path(__file__).resolve().parents[1] / 'examples/remote/config.json'
+    return canon.parse_canonical(render.fill(path.read_bytes().decode(), site(), str(path)).encode())
 
 
 class RemoteDoorTests(unittest.TestCase):

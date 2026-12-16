@@ -13,7 +13,7 @@ with an API token the adapter holds. Every value is fake; point `[adapters.zabbi
 adapt = 15120                      # the shared adapter port the sample listens on
 
 [site_package]
-path = "/usr/local/lib/i17-site/current"   # root-owned, writable by root only
+path = "/usr/local/lib/<prefix>-site/current"   # substitute [site] prefix; root-owned, writable by root only
 entry_points = { adapters = "item17_example.adapters", compare_rules = "item17_example.compare",
                  secret_patterns = "item17_example.secret_shapes" }
 

@@ -19,23 +19,23 @@ Exit status: 0 done, 1 refused or failed (the adapter's reason is printed), 2 us
 from __future__ import annotations
 
 import argparse
-import glob
 import json
 import os
 import socket
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from common import config, paths  # noqa: E402
+
 ROUTE = "aws-ebs"
-SOCKET_GLOB = "/run/*-aws-ebs/agent.sock"   # the shipped unit's door is /run/<prefix>-aws-ebs/agent.sock
 
 
-def default_socket() -> str | None:
-    """AWS_EBS_SOCKET, else the one adapter door under /run; None when there is none or more than one."""
-    env = os.environ.get("AWS_EBS_SOCKET")
-    if env:
-        return env
-    found = sorted(glob.glob(SOCKET_GLOB))
-    return found[0] if len(found) == 1 else None
+def default_socket(s: config.Site) -> str:
+    """The selected site's adapter door, or its explicit environment override."""
+    return (os.environ.get(f"{s.env_prefix}_AWS_EBS_SOCKET") or os.environ.get("AWS_EBS_SOCKET")
+            or paths.table(s)["AWS_EBS_SOCKET"])
+
+
 WRITES = {"snapshot", "grow", "resize"}
 
 
@@ -84,8 +84,9 @@ def call(sock_path: str, verb: str, args: dict, timeout: float = CALL_TIMEOUT_S)
 
 def build(argv) -> tuple[str, dict, argparse.Namespace]:
     ap = argparse.ArgumentParser(prog="ebs", description="Fixed EBS verbs through the aws-ebs adapter.")
-    ap.add_argument("--socket", default=None, help=f"the adapter's socket (default: AWS_EBS_SOCKET, else the one "
-                                                    f"{SOCKET_GLOB})")
+    ap.add_argument("--site", help="site.toml used for the default socket")
+    ap.add_argument("--socket", help="adapter socket (default: <PREFIX>_AWS_EBS_SOCKET, then AWS_EBS_SOCKET, "
+                                   "then the site's adapter door)")
     ap.add_argument("--json", action="store_true", help="print the adapter's answer as JSON only")
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("volumes")
@@ -106,9 +107,13 @@ def build(argv) -> tuple[str, dict, argparse.Namespace]:
                    help="resize after a completed grow to the cap that the adapter has no record of (see docs)")
     a = ap.parse_args(argv)
     if a.socket is None:
-        a.socket = default_socket()
-        if a.socket is None:
-            ap.error(f"no single adapter socket at {SOCKET_GLOB}: give --socket or AWS_EBS_SOCKET")
+        try:
+            a.socket = default_socket(config.load(a.site) if a.site else config.site())
+        except config.SiteError as e:
+            if not a.site and (legacy := os.environ.get("AWS_EBS_SOCKET")):
+                a.socket = legacy
+            else:
+                ap.error(f"{e}; give --site or --socket")
     if a.cmd in WRITES and not a.yes:
         ap.error(f"{a.cmd} changes something: add --yes")
     verb, args = {

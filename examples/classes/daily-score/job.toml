@@ -5,10 +5,10 @@ schema = 1
 class = "daily-score"
 uid = 20010
 description = "Daily score read from a public API, one line to the chat"
-command = ["/usr/bin/python3", "-I", "/srv/jobs/daily-score/score.py"]
+command = ["@PY@", "-I", "/srv/jobs/daily-score/score.py"]
 
 [helpers]
-test = ["/usr/bin/python3", "-I", "/srv/jobs/daily-score/score.py", "--test"]
+test = ["@PY@", "-I", "/srv/jobs/daily-score/score.py", "--test"]
 
 [schedule]
 on_calendar = ["*-*-* 07:10:00"]

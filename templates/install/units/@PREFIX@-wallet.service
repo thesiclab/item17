@@ -8,9 +8,9 @@ Wants=network-online.target
 User=@PREFIX@-wallet
 Group=@PREFIX@-wallet
 # The door key and the door's bearer secret, sealed by `item17-wallet init`; opened for this unit only.
-LoadCredentialEncrypted=wallet-key:/etc/credstore.encrypted/@PREFIX@-wallet/wallet-key
-LoadCredentialEncrypted=wallet-door-secret:/etc/credstore.encrypted/@PREFIX@-wallet/wallet-door-secret
-ExecStart=@PY@ -ISB @FW_LIB@/tools/wallet.py --conf @ETC@/wallet.toml --state /var/lib/@PREFIX@-wallet serve --port @PORT_WALLET@ --lockup /var/lib/@PREFIX@-approve/gate/lockup.json
+LoadCredentialEncrypted=wallet-key:@WALLET_CREDSTORE@/wallet-key
+LoadCredentialEncrypted=wallet-door-secret:@WALLET_CREDSTORE@/wallet-door-secret
+ExecStart=@PY@ -ISB @FW_LIB@/tools/wallet.py --conf @WALLET_CONFIG@ --state @WALLET_STATE@ serve --port @PORT_WALLET@ --lockup @APPROVE_GATE_STATE@/lockup.json
 StateDirectory=@PREFIX@-wallet
 StateDirectoryMode=0700
 Restart=on-failure

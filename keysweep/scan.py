@@ -43,7 +43,9 @@ import subprocess
 import sys
 import tomllib
 
-CONFIG = "/etc/i17/key-sweep.toml"
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from common import config, paths, root_files  # noqa: E402
+
 REASON_MIN = 20
 DEFAULTS = {
     "user": "operator",
@@ -73,11 +75,15 @@ def _abs(p: str, home: str, where: str) -> str:
     return os.path.normpath(p) if "*" not in p else p
 
 
-def load_config(path: str) -> dict:
-    """The site's key-sweep.toml, validated: unknown keys are errors; every exclude and allow entry has a reason."""
+def load_config(path: str, *, trusted: bool = False) -> dict:
+    """Validate the scan settings; a privileged consumer can require a root-controlled file."""
     try:
-        with open(path, "rb") as f:
-            raw = tomllib.load(f)
+        if trusted:
+            with root_files.parent(path) as (directory, name), root_files.open_file(directory, name) as f:
+                raw = tomllib.load(f)
+        else:
+            with open(path, "rb") as f:
+                raw = tomllib.load(f)
     except (OSError, tomllib.TOMLDecodeError) as e:
         raise ConfigError(f"{path}: {e}") from None
     unknown = sorted(set(raw) - set(DEFAULTS))
@@ -351,12 +357,14 @@ def run(c: dict, test: bool, out) -> int:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="Key sweep scan (run as the operator's user, read-only, no network)")
-    ap.add_argument("--config", default=CONFIG)
+    ap.add_argument("--site", help="site.toml used for the default config path")
+    ap.add_argument("--config", help="key-sweep.toml (default: [paths] key_sweep_config)")
     ap.add_argument("--test", action="store_true", help="checks and one scan of a generated key; no sweep")
     a = ap.parse_args(argv)
     try:
-        c = load_config(a.config)
-    except ConfigError as e:
+        s = config.load(a.site) if a.site else None
+        c = load_config(a.config if a.config is not None else paths.table(s)["KEY_SWEEP_CONFIG"])
+    except (ConfigError, config.SiteError) as e:
         print(f"key-sweep: config: {e}", file=sys.stderr)
         return 2
     rc = run(c, a.test, sys.stdout)
