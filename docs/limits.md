@@ -149,9 +149,12 @@ Measured on Ubuntu 24.04, kernel 6.8, systemd 255 built without `BPF_FRAMEWORK`.
 - **It has gaps.** Cron jobs on distributions whose cron PAM stack runs pam_systemd may land in an allowed
   `session-*.scope` (unverified). A system unit with `User=<operator>` passes the nft rule (the nightly check flags it).
   Code running as the operator can start a scope with a name the secret guard allows.
-- **A manual `nft -f` that flushes our tables** is caught only by the negative test (every 10 minutes). A reload of
-  `nftables.service` reloads our table right after it, and a stop or restart takes our nft unit and agentgateway with
-  it. Starting `nftables.service` later, when it was not running, is caught by the negative test too.
+- **A manual `nft -f` that flushes our tables** is caught only by the negative test (every 10 minutes). The installed
+  `nftables.service` reload override stops protected listeners before loading `/etc/nftables.conf`, restores the gateway
+  and configured Git UID tables, and restarts only previously active listeners after all loads succeed. A failed load
+  leaves them stopped. Host stop/restart also takes the protected units with it. Custom host reload commands must retain
+  this guarded sequence; the generated override owns the distribution's default reload command. Starting
+  `nftables.service` later, when it was not running, is caught by the negative test too.
 
 ## 8. Adapters and cloud IAM
 

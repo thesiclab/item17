@@ -56,7 +56,7 @@ def own_groups(m) -> list[str]:
 REGEN = r"""# the agentgateway config from the manifests present now (never an old copy moved back), validated, then restarts
 regen_agw() {
 	local cfg="$ROOT$ETC/agentgateway/config.yaml"
-	env "ITEM17_SITE=$ROOT$ETC/site.toml" "$PY" -I "$ROOT$FW_LINK/agentgateway/gen.py" --manifests "$ROOT$ETC/jobs" --out "$cfg.new" || return 1
+	env "ITEM17_SITE=$ROOT$ETC/site.toml" "$PY" -I "$ROOT$FW_LINK/agentgateway/gen.py" --root "$ROOT" --manifests "$ROOT$ETC/jobs" --out "$cfg.new" || return 1
 	if [[ "$SIMULATE" != 1 ]]; then
 		"$AGW_BIN" -f "$cfg.new" --validate-only >/dev/null || { rm -f "$cfg.new"; echo "agentgateway refused the regenerated config"; return 1; }
 	fi
@@ -66,7 +66,7 @@ regen_agw() {
 }
 agw_current() { # the installed agentgateway config is what the manifests present now generate
 	local cfg="$ROOT$ETC/agentgateway/config.yaml" rc=0
-	env "ITEM17_SITE=$ROOT$ETC/site.toml" "$PY" -I "$ROOT$FW_LINK/agentgateway/gen.py" --manifests "$ROOT$ETC/jobs" --out "$cfg.check" || return 1
+	env "ITEM17_SITE=$ROOT$ETC/site.toml" "$PY" -I "$ROOT$FW_LINK/agentgateway/gen.py" --root "$ROOT" --manifests "$ROOT$ETC/jobs" --out "$cfg.check" || rc=1
 	cmp -s "$cfg.check" "$cfg" || rc=1
 	rm -f "$cfg.check"
 	return "$rc"

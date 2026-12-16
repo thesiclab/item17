@@ -165,6 +165,10 @@ SCHEMA: dict[str, dict[str, tuple[str, Any]]] = {
         "path": ("path", ""),
         "entry_points": ("table", {}),
     },
+    "github": {
+        "identities": ("path", ""),            # root-owned GitHub grant file; empty = off
+        "git_port": ("port", 15181),
+    },
     "telegram": {                              # named destinations for job-class routes (docs/site-settings.md)
         "targets": ("table", {}),
     },
@@ -425,6 +429,11 @@ def parse(doc: dict, source: str = "site.toml") -> "Site":
     if bool(ss["class"]) != ("slack_socket" in out["ports"]):
         raise SiteError(f"{source}: the Slack Socket Mode door needs both [slack_socket] class and [ports] slack_socket")
     _vault_and_sas(out["vault"], out["sas"], source)
+    github = out["github"]
+    identity_path = github["identities"]
+    if identity_path and (not identity_path.startswith("/") or identity_path.startswith("//")
+                          or os.path.normpath(identity_path) != identity_path or "*" in identity_path):
+        raise SiteError(f"{source}: github.identities must be a normalized absolute file path")
     jobs = out["jobs_store"]
     if jobs["repository"] and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}",
                                                jobs["repository"]):
@@ -474,6 +483,10 @@ def parse(doc: dict, source: str = "site.toml") -> "Site":
         raise SiteError(f"{source}: [mcp] holds only [mcp.servers.<name>]")
     servers = {}
     relay_ports = set(out["ports"].values()) | {out["gateway"]["bridge_port"]}
+    if identity_path:
+        if github["git_port"] in relay_ports:
+            raise SiteError(f"{source}: github.git_port: port already in use")
+        relay_ports.add(github["git_port"])
     callback_ports = set()
     for name, spec in (mcp.get("servers") or {}).items():
         servers[name] = _mcp_server(name, spec, source, out["network"]["lan_cidrs"])
@@ -545,6 +558,16 @@ def _telegram_target(t: dict, where: str, when: str, *, topics: bool = False) ->
         raise SiteError(f"{where}.topics: alert kind -> a positive topic id (e.g. {{ check = 101 }})")
 
 
+def check_mcp_credential(cred: Any, where: str) -> None:
+    """MCP credentials must never reuse the keys reserved for GitHub's constrained lanes."""
+    from common import github_identities
+
+    if cred is not None and (not isinstance(cred, str) or not CRED_RE.fullmatch(cred)):
+        raise SiteError(f"{where}: a credential name")
+    if cred in (github_identities.CLASSIC_CREDENTIAL, github_identities.MACHINE_CREDENTIAL):
+        raise SiteError(f"{where}: credential name is reserved for a GitHub lane")
+
+
 def _mcp_server(name: str, spec: Any, source: str, lan_cidrs: list[str]) -> dict:
     w = f"{source}: mcp.servers.{name}"
     if not WORD_RE.fullmatch(name) or not isinstance(spec, dict):
@@ -569,8 +592,7 @@ def _mcp_server(name: str, spec: Any, source: str, lan_cidrs: list[str]) -> dict
     if not tls and not _plain_http_ok(host, lan_cidrs):
         raise SiteError(f"{w}: plain http only to loopback or a [network] lan_cidrs address")
     cred = spec.get("credential")
-    if cred is not None and (not isinstance(cred, str) or not CRED_RE.fullmatch(cred)):
-        raise SiteError(f"{w}.credential: a credential name")
+    check_mcp_credential(cred, f"{w}.credential")
     tools = spec.get("read_tools", [])
     if not isinstance(tools, list) or not all(isinstance(t, str) and WORD_RE.fullmatch(t) for t in tools):
         raise SiteError(f"{w}.read_tools: a list of tool names")

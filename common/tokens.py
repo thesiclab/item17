@@ -38,6 +38,7 @@ DEFAULT_TTL = 900
 MAX_TTL = 3600
 DEFAULT_MAX_LIFETIME = 8 * 3600
 LEEWAY = 5
+MAX_TOKEN_LENGTH = 16 * 1024
 
 
 def issuer() -> str:
@@ -171,7 +172,10 @@ class Signer:
         self.issuer = issuer if issuer is not None else globals()["issuer"]()
 
     def sign(self, claims: dict) -> str:
-        return jwt.encode(claims, self.key, algorithm="EdDSA", headers={"kid": self.kid, "typ": TYP})
+        token = jwt.encode(claims, self.key, algorithm="EdDSA", headers={"kid": self.kid, "typ": TYP})
+        if len(token) > MAX_TOKEN_LENGTH:
+            raise TokenError("encoded token exceeds size limit")
+        return token
 
     def keyset(self) -> KeySet:
         return KeySet({self.kid: self.key.public_key()})
@@ -223,7 +227,7 @@ def build_claims(req: MintRequest, now: int | None = None) -> dict:
 
 def verify(token: str, keyset: KeySet, now: float | None = None, audience: str | None = None) -> dict:
     """Verify signature (by kid), iss, aud, exp, iat. Returns claims or raises TokenError."""
-    if not isinstance(token, str) or token.count(".") != 2 or len(token) > 16384:
+    if not isinstance(token, str) or token.count(".") != 2 or len(token) > MAX_TOKEN_LENGTH:
         raise TokenError("malformed token")
     try:
         header = jwt.get_unverified_header(token)

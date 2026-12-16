@@ -107,6 +107,10 @@ push_class = ""                  # the job class that sends phone alerts (exampl
 path = ""                        # empty = no site package
 entry_points = {}                # e.g. { adapters = "mysite.adapters", compare_rules = "mysite.compare" }
 
+# [github]                       # optional GitHub identity lanes (docs/github.md)
+# identities = ""                # off; example: "/etc/i17/github/github-identities.toml"
+# git_port = 15181               # IPv4 loopback Git Smart HTTP listener
+
 # [telegram.targets]             # optional named job destinations (docs/site-settings.md); empty by default
 # agent-weekly = { chat_id = "-1001234567890", topic = 103 }
 # backup = { chat_id = "-1001234567890", topic = 104 }

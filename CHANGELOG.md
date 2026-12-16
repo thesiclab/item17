@@ -6,6 +6,7 @@ change only with a migration note.
 
 ## Unreleased
 
+- Add optional [GitHub identity lanes](docs/github.md) for local users and service units, with sealed gateway credentials and approval tiers for writes and merges.
 - Job manifests can use named [Telegram destinations](docs/site-settings.md) from site.toml; Docker's DNS stub is configurable, and the [credential-status provider interface](docs/credential-status.md) is documented.
 - [Rotating job credentials](docs/rotating-credentials.md) can re-seal a refreshed CLI session after a run.
 - Add the optional [upgrade adapter](docs/upgrade.md): one Touch for a checked batch, with per-host keys and run records.
