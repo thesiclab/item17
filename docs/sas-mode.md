@@ -32,6 +32,40 @@ Sas Mode turns off after the hour, on **Lock up**, on `/sas off`, or if the serv
 Turning it off stops the root runner and its unit's processes, not the agent session. It does not undo changes
 made as root or recall processes deliberately started outside the runner's unit.
 
+## Optional SSH certificates
+
+SSH certificates are off by default. To use an existing SSH user CA and existing host trust, set
+`ssh_certificates = true` under `[sas]`. Missing or invalid SSH setup does not stop local Sas commands
+or vault access. No host trust, accounts, SSH grants, or CA material are installed by Sas Mode.
+
+Supply these root-owned inputs through root-controlled, nonsymlinked directories:
+
+- `/etc/<prefix>/sas-ssh/user_ca.pub`: the existing Ed25519 CA public key.
+- `/etc/credstore.encrypted/<prefix>-sas-ssh/ssh-user-ca`: the existing encrypted systemd credential,
+  sealed for credential name `ssh-user-ca`, mode `0600`. Only the isolated signing unit loads it.
+- `/etc/<prefix>/sas-ssh/hosts.json`: an object with `principal` (the exact principal hosts already
+  accept), `sources` (one or two distinct canonical IPv4 `/32` source addresses as seen by the hosts),
+  and `hosts` (a nonempty object keyed by lowercase aliases). Each host has `address` (canonical IPv4),
+  `port` (integer), `user` (remote login), and `host_key` (the pinned `ssh-ed25519` public key line,
+  without the address prefix). Use independently verified pins; there is no trust-on-first-use.
+
+An existing deployment may need its private site package to map these inputs to its existing trust.
+Preserve the CA's existing serial high-water mark and issuance ledger when migrating with the same CA;
+do not share a CA with an independent serial allocator. The patch does not migrate site state.
+
+Once Sas Mode is on, use the existing foreground root runner, for example
+`trailcam-sas-root -- 'ssh -F "$TRAILCAM_SAS_SSH_CONFIG" ALIAS'` (use your own site prefix and alias).
+If the config is not ready, SSH fails without falling back; see the elevate unit's SSH diagnostics.
+The temporary identities are bound to the verified lease. Certificates allow a PTY, not forwarding,
+and expire no later than the verified deadline or five minutes from the verified heartbeat used to issue
+them. Off, Lock up and expiry stop local clients in the elevate unit and remove its temporary identities.
+
+The elevate state directory retains the issuance ledger and `revocations.txt`, a cumulative OpenSSH KRL
+serial specification. Rendering it does not build or distribute a KRL or change host trust. Certificate
+expiry prevents new logins; the SSH host uses its own clock, so keep issuer and host clocks
+synchronized. Expiry does not end detached remote work or undo remote changes. The Pipecall
+forced-command door does not use these certificates.
+
 ## With a vault
 
 The same one-hour lease can also let the interactive session read from a vault. Leave `[sas] vault_provider`
