@@ -2,7 +2,7 @@
   "v": 1,
   "door": "github",
   "service": "GitHub REST and GraphQL API",
-  "upstream": "https://api.github.com",
+  "upstream": "https://api.example.com",
   "auth": {"header": "Authorization", "prefix": "Bearer "},
   "rows": [
     {"id": "github-read", "methods": ["GET", "HEAD"], "tier": "free",
@@ -16,6 +16,6 @@
      "what": "Merges a pull request (REST merge, or a GraphQL call, which can merge)."}
   ],
   "test": {"method": "GET", "path": "/rate_limit", "expect": 200},
-  "limits": ["git push and clone over ssh need the git listener (the GitHub door, G3)"],
+  "limits": ["This door does not handle Git over SSH."],
   "probe": {"path": "/user", "account": "login", "access": "read and write, as the key's scopes allow"}
 }

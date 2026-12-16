@@ -559,7 +559,9 @@ def route_prefixes() -> dict[str, str]:
             out[p] = r
     for r in registry.route_adapters():
         out[f"/{r}/"] = r
-    from common import doors
+    from common import doors, paths
+    if paths.GITHUB_IDENTITIES:
+        out["/github/"] = "github"
     for d in doors.door_names():
         out.setdefault(f"/{d}/", d)
     return out

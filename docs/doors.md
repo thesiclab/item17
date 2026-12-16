@@ -11,14 +11,15 @@ Every door is built the same way, by code, never by hand.
 
 ## The door file
 
-One JSON file per door, installed as `/etc/<prefix>/doors/<door>.json`. Example (the Open WebUI door):
+One JSON file per door, installed root-owned as `/etc/<prefix>/doors/<door>.json`. No doors are installed by default.
+Supply the site-specific service, upstream, headers, rows and test in that file. Example:
 
 ```json
 {
   "v": 1,
   "door": "open-webui",
   "service": "Open WebUI admin API, as its admin account",
-  "upstream": "http://127.0.0.1:3000",
+  "upstream": "https://api.example.com",
   "auth": {"header": "Authorization", "prefix": "Bearer "},
   "rows": [
     {"id": "open-webui-read", "methods": ["GET", "HEAD"], "tier": "free", "action": "...", "what": "..."},

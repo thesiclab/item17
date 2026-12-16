@@ -77,7 +77,7 @@ This builds a script under `./build/item17/` (without `--run` it stops there and
 first if you like), prints its plan and asks `Go ahead? [y/N]`. The question is read from the terminal
 (`/dev/tty`), so run it in one: piping `y` in fails with "No such device or address". Every `--run` and every
 `undo run` asks the same way. It writes its undo first,
-then creates the service users, the layout under `/etc/i17` and `/srv`, the units, the nft tables, the mint's
+then creates the service users, the layout under `/etc/<prefix>` and `/srv`, the units, the nft tables, the mint's
 signing key and the agentgateway config, runs the negative connect test as a hard sign-off, and verifies. Nothing
 starts a job yet.
 
@@ -96,25 +96,25 @@ test route; with the Telegram sender, seal the bot token (step 6) and the 05:30 
 
 ## 5. Declare a class
 
-Copy the quickstart class and its script:
+Render the quickstart class and its script with your [site settings](site-settings.md):
 
 ```sh
 mkdir -p jobs
-cp examples/quickstart/hello.toml jobs/hello.toml
+python3 -I install/render.py --site ./site.toml --file examples/quickstart/hello.toml > jobs/hello.toml
+python3 -I install/render.py --site ./site.toml --file examples/quickstart/hello.py > jobs/hello.py
 sudo install -d -m 0755 /srv/jobs/hello
-sudo install -m 0644 examples/quickstart/hello.py /srv/jobs/hello/hello.py
+sudo install -m 0644 jobs/hello.py /srv/jobs/hello/hello.py
 ```
 
 `hello.toml` fetches `https://example.com/` once a day and has no chat route (the journal sender needs none).
-Change `uid` if 20100 is outside your `[site] job_uid_min..job_uid_max`; if your `[site] prefix` is not `i17`,
-change the client path at the top of `hello.py`. Every path in the manifest names the class: `command` and
+Change `uid` if 20100 is outside your `[site] job_uid_min..job_uid_max`. The manifest's `command` and
 `sandbox.bind_read_only` both point at `/srv/jobs/hello`. If you start from one of the bigger examples instead,
 change every path in it (its `command`, `helpers`, `sandbox.bind_read_only`), not only the class name: a bind of a
 folder that does not exist stops the unit before your command starts.
 
 For a scheduled headless Claude or Codex run, use an [agent job](agent-jobs.md): write a brief instead of a script.
 
-A job reaches the gateway only through the bridge on its own loopback; `$I17_GW` says where (an
+A job reaches the gateway only through the bridge on its own loopback; the site-prefixed `GW` variable says where (an
 `http://127.0.0.1:<port>` URL or a `unix:<path>` socket). Use the client library in `client/`, as `hello.py`
 does: `gw.fetch(url)` sends `POST /fetch` with `{"url": ...}` in a JSON body. There is no `/fetch/<url>` path.
 
@@ -146,11 +146,13 @@ the framework reads `/etc/<prefix>/site.toml`, which only install-core writes. U
 migrate stop in their checks, before any change, with:
 
 ```
-FAIL the installed site config /etc/i17/site.toml differs from ./site.toml, which this bundle was built with: after a
-site edit, run item17 install-core again with it (or build with --site /etc/i17/site.toml)
+FAIL the installed site config /etc/<prefix>/site.toml differs from ./site.toml, which this bundle was built with: after a
+site edit, run item17 install-core again with it (or build with --site /etc/<prefix>/site.toml)
 ```
 
 ## 7. Look at it
+
+Set `prefix` below to the value of `[site] prefix` in your site file.
 
 ```sh
 sudo tools/item17 doctor --site ./site.toml   # the chain hop by hop: mint, JWKS, gate, agentgateway
@@ -159,7 +161,7 @@ sudo tools/item17 doctor --site ./site.toml   # the chain hop by hop: mint, JWKS
 tools/item17 check --site ./site.toml      # installed state against the manifests (the nightly check runs the same)
 sudo tools/item17 run hello --site ./site.toml  # as root: start the class's unit once and follow it
                                                 # (without root it prints the commands instead)
-journalctl -u i17-job-hello.service -u i17-gate.service -o cat --since -10min
+journalctl -u "${prefix}-job-hello.service" -u "${prefix}-gate.service" -o cat --since -10min
 ```
 
 What to expect: `run` keeps following the journal after the job ends; stop it with Ctrl-C. doctor says `SKIP

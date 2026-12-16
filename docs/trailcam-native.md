@@ -14,6 +14,10 @@ tools/item17-native install --operator operator --gateway /root/stage/agentgatew
 
 Review the printed plan and answer `y` to proceed; everything else declines. The installer refuses existing paths, units, users, and competing listeners rather than adopting them. TEST verifies the empty policy, status, and running pipe, including a denied direct gateway connection. `--simulate --root DIR` uses an existing private scratch directory instead of the system. It still checks the binary digest and asks for confirmation, but does not run systemd, nftables, or account changes.
 
+To customize the initial approval tiers, add `--site /root/stage/site.toml` to the install command. The installer
+uses only `[tiers] answers` from that file and still writes the stock Trailcam site configuration. See
+[site approval settings](site-approval-settings.md#initial-tier-list) for the file format and trust requirements.
+
 The profile owns `/etc/trailcam`, `/usr/local/lib/trailcam-fw`, and root-only `/usr/local/lib/trailcam-native-install` for undo records. `trailcam-nft.service` loads only its own table in one atomic transaction. It is ordered after `nftables.service`; a systemd reload or restart reapplies the native table. A host-wide flush and this reapplication are separate transactions. If an administrator runs `nft flush ruleset` outside systemd, **restart `trailcam-nft.service`** before relying on the pipe. For planned manual firewall changes, stop the pipe first. The installer does not edit the host firewall configuration.
 
 The credential indicator is available to the operator's primary group. Trailcam shows **Credentials locked**
@@ -54,16 +58,17 @@ first.
 ## Approval page
 
 The install stages the approval page (`trailcam-approve-web.service`, its account and its certificate timer) but does
-not start it. After `[approve] rp_id` is set and `trailcam-approve.service` runs, turn it on as root from the
-installed tool:
+not start it. Set `[approve] rp_id` and `listen` in the installed `site.toml`, and optionally set `operator_devices`.
+See [site approval settings](site-approval-settings.md). With `trailcam-approve.service` running, turn the page on
+as root from the installed tool:
 
 ```sh
-tools/item17-native approve-page setup --operator operator --listen 100.64.0.1 --device phone=100.64.0.7
+tools/item17-native approve-page setup --operator operator
 ```
 
-It sets `[approve] web_user`, `listen` and `operator_devices` (each `--device NAME=IP` may cancel from the page),
-installs the listener on `listen`:443, restarts the approval service, gets the certificate with `[approve] cert_tool`
-(or uses the pair installed by hand in `/etc/trailcam/approve/tls` when `cert_tool = ""`) and starts the listener.
+It sets `[approve] web_user`, installs the listener on the configured `listen`:443, restarts the approval service,
+gets the certificate with `[approve] cert_tool` (or uses the pair installed by hand in `/etc/trailcam/approve/tls`
+when `cert_tool = ""`) and starts the listener.
 Its TEST asks `https://<rp_id>/healthz` over TLS on `listen`. Its undo turns the page off and restores `site.toml`.
 Phone alerts (Web Push) need the full install: a native grant never holds a raw credential, so the push class
 cannot run here; laptops get phone approvals later through Trailcam's phone relay. The away reminder still alerts.

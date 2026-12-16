@@ -14,6 +14,8 @@ import subprocess
 import tomllib
 import unittest
 
+from common import config
+from install import render
 from manifest import generate as g
 from manifest.schema import parse
 from tests.helpers import ROOT
@@ -26,9 +28,7 @@ HOLDS_CAPSET = {"capset", "@privileged", "@system-service"}
 
 def manifest(path):
     with open(path, encoding="utf-8") as f:
-        text = f.read()
-    # the examples name the default prefix; the tests' site has its own framework folder
-    return parse(tomllib.loads(text.replace("/usr/local/lib/i17-fw/", g._fw().rstrip("/") + "/")))
+        return parse(tomllib.loads(render.fill(f.read(), config.site(), path)))
 
 
 def capset_after_filters(lines: list[str]) -> str:

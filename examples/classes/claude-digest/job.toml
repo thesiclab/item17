@@ -6,10 +6,10 @@ schema = 1
 class = "claude-digest"
 uid = 20020
 description = "Weekday digest of the nightly report, written by Claude, posted to the chat"
-command = ["/usr/bin/python3", "-I", "/srv/jobs/claude-digest/digest.py"]
+command = ["@PY@", "-I", "/srv/jobs/claude-digest/digest.py"]
 
 [helpers]
-test = ["/usr/bin/python3", "-I", "/srv/jobs/claude-digest/digest.py", "--dry-run"]
+test = ["@PY@", "-I", "/srv/jobs/claude-digest/digest.py", "--dry-run"]
 
 [schedule]
 on_calendar = ["Mon..Fri *-*-* 08:20:00"]

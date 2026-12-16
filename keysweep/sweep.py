@@ -43,7 +43,6 @@ import urllib.request
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from keysweep import scan, units  # noqa: E402
 
-PY = "/usr/bin/python3"
 ENV = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C.UTF-8"}
 SHOW = 12   # findings listed per group; the rest are counted
 
@@ -173,13 +172,13 @@ class Live:
                 f"--gid={self.pw.pw_gid}", "-p", f"RuntimeMaxSec={units.RUNTIME_MAX_SEC}"]
         for prop in units.SANDBOX:
             argv += ["-p", prop]
-        argv += ["--", PY, "-I", os.path.join(self.lib, "keysweep", "scan.py"), "--config", self.cfg]
+        argv += ["--", self.s.python, "-I", os.path.join(self.lib, "keysweep", "scan.py"), "--config", self.cfg]
         p = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, env=ENV, cwd="/", check=False)
         return [json.loads(line) for line in p.stdout.decode().splitlines() if line.startswith("{")]
 
     def as_user(self, args: list[str]) -> tuple[int, bytes]:
         pw = self.pw
-        p = subprocess.run([PY, "-I", os.path.join(self.lib, "keysweep", "fileops.py"), "--config", self.cfg, *args],
+        p = subprocess.run([self.s.python, "-I", os.path.join(self.lib, "keysweep", "fileops.py"), "--config", self.cfg, *args],
                            user=pw.pw_uid, group=pw.pw_gid, extra_groups=os.getgrouplist(pw.pw_name, pw.pw_gid),
                            env={**ENV, "HOME": pw.pw_dir}, cwd="/", umask=0o077, stdin=subprocess.DEVNULL,
                            stdout=subprocess.PIPE, check=False)
@@ -496,9 +495,9 @@ def offer(s, lib: str, inp=sys.stdin, out=sys.stdout, command: str = "sudo tools
 
 
 def main(argv=None, *, s=None, lib=None, inp=sys.stdin, out=sys.stdout) -> int:
-    from common import config
+    from common import config, paths
     ap = argparse.ArgumentParser(description="The secret sweep with the user (root, on a terminal)")
-    ap.add_argument("--config", help="key-sweep.toml (default: /etc/<prefix>/key-sweep.toml)")
+    ap.add_argument("--config", help="key-sweep.toml (default: [paths] key_sweep_config)")
     a = ap.parse_args(argv)
     if os.geteuid():
         print("the sweep runs as root (sudo): it reads as your user, writes the allowlist and seals doors",
@@ -516,7 +515,7 @@ def main(argv=None, *, s=None, lib=None, inp=sys.stdin, out=sys.stdout) -> int:
             except BlockingIOError:
                 print("another Item 17 change is running; try again when it is done", file=sys.stderr)
                 return 1
-            cfg = a.config or os.path.join(s.etc, "key-sweep.toml")
+            cfg = a.config or paths.KEY_SWEEP_CONFIG
             return Sweep(s, cfg, Live(s, cfg, lib or s.fw_lib), inp, out).run()
         finally:
             os.close(fd)

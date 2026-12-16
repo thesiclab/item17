@@ -21,6 +21,7 @@ import copy
 import ipaddress
 import os
 import re
+import stat
 import threading
 import tomllib
 from typing import Any
@@ -165,8 +166,20 @@ SCHEMA: dict[str, dict[str, tuple[str, Any]]] = {
         "path": ("path", ""),
         "entry_points": ("table", {}),
     },
+    "github": {
+        "identities": ("path", ""),            # root-owned GitHub grant file; empty = off
+        "git_port": ("port", 15181),
+    },
+    "paths": {
+        "key_sweep_config": ("path", "/etc/<prefix>/key-sweep.toml"),
+        "wallet_config": ("path", "/etc/<prefix>/wallet.toml"),
+        "wallet_credstore": ("path", "/etc/credstore.encrypted/<prefix>-wallet"),
+    },
     "telegram": {                              # named destinations for job-class routes (docs/site-settings.md)
         "targets": ("table", {}),
+    },
+    "tiers": {
+        "answers": ("table", {}),              # optional changes to the initial approval tier list
     },
     "jobs_store": {                             # reviewed releases for job classes (docs/jobs-store.md)
         "enabled": ("bool", False),
@@ -401,6 +414,13 @@ def parse(doc: dict, source: str = "site.toml") -> "Site":
     home = op["home"]
     if not home.startswith("/"):
         raise SiteError(f"{source}: operator.home must be absolute")
+    for key, path in out["paths"].items():
+        if not path.startswith("/") or path.startswith("//") or path == "/" or "*" in path or "@" in path or \
+                os.path.normpath(path) != path:
+            raise SiteError(f"{source}: paths.{key}: use a normalized absolute path below / without globs or @")
+        if key == "wallet_config" and any(path == folder or path.startswith(folder + "/") for folder in
+                                          ("/home", "/root", "/run/user", "/tmp", "/var/tmp", "/dev")):
+            raise SiteError(f"{source}: paths.{key}: choose a path visible to the wallet service (for example, under /etc)")
     ops = out["ops"]
     for user, lane in ops["callers"].items():
         _check("user", user, f"{source}: ops.callers")
@@ -425,6 +445,11 @@ def parse(doc: dict, source: str = "site.toml") -> "Site":
     if bool(ss["class"]) != ("slack_socket" in out["ports"]):
         raise SiteError(f"{source}: the Slack Socket Mode door needs both [slack_socket] class and [ports] slack_socket")
     _vault_and_sas(out["vault"], out["sas"], source)
+    github = out["github"]
+    identity_path = github["identities"]
+    if identity_path and (not identity_path.startswith("/") or identity_path.startswith("//")
+                          or os.path.normpath(identity_path) != identity_path or "*" in identity_path):
+        raise SiteError(f"{source}: github.identities must be a normalized absolute file path")
     jobs = out["jobs_store"]
     if jobs["repository"] and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}",
                                                jobs["repository"]):
@@ -474,6 +499,10 @@ def parse(doc: dict, source: str = "site.toml") -> "Site":
         raise SiteError(f"{source}: [mcp] holds only [mcp.servers.<name>]")
     servers = {}
     relay_ports = set(out["ports"].values()) | {out["gateway"]["bridge_port"]}
+    if identity_path:
+        if github["git_port"] in relay_ports:
+            raise SiteError(f"{source}: github.git_port: port already in use")
+        relay_ports.add(github["git_port"])
     callback_ports = set()
     for name, spec in (mcp.get("servers") or {}).items():
         servers[name] = _mcp_server(name, spec, source, out["network"]["lan_cidrs"])
@@ -545,6 +574,16 @@ def _telegram_target(t: dict, where: str, when: str, *, topics: bool = False) ->
         raise SiteError(f"{where}.topics: alert kind -> a positive topic id (e.g. {{ check = 101 }})")
 
 
+def check_mcp_credential(cred: Any, where: str) -> None:
+    """MCP credentials must never reuse the keys reserved for GitHub's constrained lanes."""
+    from common import github_identities
+
+    if cred is not None and (not isinstance(cred, str) or not CRED_RE.fullmatch(cred)):
+        raise SiteError(f"{where}: a credential name")
+    if cred in (github_identities.CLASSIC_CREDENTIAL, github_identities.MACHINE_CREDENTIAL):
+        raise SiteError(f"{where}: credential name is reserved for a GitHub lane")
+
+
 def _mcp_server(name: str, spec: Any, source: str, lan_cidrs: list[str]) -> dict:
     w = f"{source}: mcp.servers.{name}"
     if not WORD_RE.fullmatch(name) or not isinstance(spec, dict):
@@ -569,8 +608,7 @@ def _mcp_server(name: str, spec: Any, source: str, lan_cidrs: list[str]) -> dict
     if not tls and not _plain_http_ok(host, lan_cidrs):
         raise SiteError(f"{w}: plain http only to loopback or a [network] lan_cidrs address")
     cred = spec.get("credential")
-    if cred is not None and (not isinstance(cred, str) or not CRED_RE.fullmatch(cred)):
-        raise SiteError(f"{w}.credential: a credential name")
+    check_mcp_credential(cred, f"{w}.credential")
     tools = spec.get("read_tools", [])
     if not isinstance(tools, list) or not all(isinstance(t, str) and WORD_RE.fullmatch(t) for t in tools):
         raise SiteError(f"{w}.read_tools: a list of tool names")
@@ -737,6 +775,42 @@ def load(path: str) -> Site:
     except tomllib.TOMLDecodeError as e:
         raise SiteError(f"{path}: {e}") from None
     return parse(doc, path)
+
+
+def load_trusted(path: str | os.PathLike[str]) -> Site:
+    """Read a policy file owned by the effective user through trusted directories."""
+    source = os.fspath(path)
+    absolute = source if os.path.isabs(source) else os.path.join(os.getcwd(), source)
+    parts = [p for p in absolute.split("/") if p and p != "."]
+    if ".." in parts or not parts or source.endswith(("/", "/.")):
+        raise SiteError(f"untrusted site path: {source}")
+    owner = os.geteuid()
+    dir_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    try:
+        parent = os.open("/", dir_flags)
+        try:
+            for i, part in enumerate(parts):
+                st = os.fstat(parent)
+                if st.st_uid not in (0, owner) or st.st_mode & 0o022:
+                    raise SiteError(f"untrusted site directory: {source}")
+                if i == len(parts) - 1:
+                    fd = os.open(part, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+                    break
+                child = os.open(part, dir_flags, dir_fd=parent)
+                os.close(parent)
+                parent = child
+        finally:
+            os.close(parent)
+        with os.fdopen(fd, "rb") as f:
+            st = os.fstat(f.fileno())
+            if not stat.S_ISREG(st.st_mode) or st.st_uid != owner or st.st_mode & 0o022:
+                raise SiteError(f"untrusted site file: {source}")
+            doc = tomllib.load(f)
+    except OSError as e:
+        raise SiteError(f"untrusted site path {source}: {e.strerror}") from None
+    except tomllib.TOMLDecodeError as e:
+        raise SiteError(f"{source}: {e}") from None
+    return parse(doc, source)
 
 
 def loads(text: str, source: str = "<string>") -> Site:

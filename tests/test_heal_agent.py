@@ -226,8 +226,8 @@ class Brain(unittest.TestCase):
 
 class Manifest(unittest.TestCase):
     def test_example_class_paths_and_scope(self):
-        with config.using(heal_site('scope = ["host1"]\n')):
-            data = tomllib.loads(EXAMPLE.read_text().replace("i17-", "tbx-"))
+        with config.using(heal_site('scope = ["host1"]\n')) as s:
+            data = tomllib.loads(render.fill(EXAMPLE.read_text(), s, str(EXAMPLE)))
             m = schema.parse(data)
             self.assertEqual(m.journal_reads, ["tbx-*.service", "host1-*.service", "!tbx-sas*.service"])
             unit = generate.service(m)
@@ -273,7 +273,7 @@ class JreadDeny(unittest.TestCase):
             etc = Path(d) / s.etc.lstrip("/")
             directory = etc / "jobs"
             directory.mkdir(parents=True)
-            (directory / "heal-agent.toml").write_text(EXAMPLE.read_text().replace("i17-", "tbx-"))
+            (directory / "heal-agent.toml").write_text(render.fill(EXAMPLE.read_text(), s, str(EXAMPLE)))
             policy_file = etc / "jread.json"
             policy_file.write_text(json.dumps({"readers": {s.operator: ["host1-worker.service"]}}))
             with redirect_stdout(io.StringIO()):
@@ -301,7 +301,8 @@ class InstallBundle(test_cli.Base):
         credential.parent.mkdir(parents=True, exist_ok=True)
         credential.touch()
         manifest = Path(self.d) / "heal-agent.toml"
-        manifest.write_text(EXAMPLE.read_text().replace("uid = 20090", "uid = 30090"))
+        manifest.write_text(render.fill(EXAMPLE.read_text(), config.load(str(site)), str(EXAMPLE))
+                            .replace("uid = 20090", "uid = 30090"))
         result = self.sim("install-class", str(manifest))
         self.assertLess(result.stdout.index("changed job-heal-agent"),
                         result.stdout.index("SIM (not run): systemctl start --wait"))

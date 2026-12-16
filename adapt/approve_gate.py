@@ -1140,6 +1140,14 @@ class Gate:
             if dec.verdict == "run":
                 self.ev("park_run", door=door, action=acts[0], tier=dec.tier)
                 return {"v": 1, "verdict": "run", "tier": dec.tier}
+            if dec.tier == "touch" and door == "github" and acts in (["github-pr-merge"], ["github-write"]):
+                # An exact HTTP retry finds its pending card or unspent grant, independent of its queue time.
+                for rid, r in self.requests.items():
+                    if (r["kind"] == "touch" and r["peer"] == peer and r["door"] == door
+                            and r["args_sha256"] == h and r["actions"] == acts and r["tier"] == dec.tier
+                            and now < r["not_after"] and r["state"] in ("sending", "done", "using", *LIVE)):
+                        return {"v": 1, "verdict": "park", "request": rid, "tier": dec.tier,
+                                "link": self.link(rid), "reason": dec.reason}
             row = next((a for a in dec.rows if tier_of(a) == dec.tier), acts[0])
             # every matched row is signed with it: a fixed or unknown one keeps the whole call out of a batch
             subj = {"action": row, "actions": list(dict.fromkeys(acts)), "args_sha256": h, "door": door,

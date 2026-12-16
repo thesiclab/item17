@@ -9,6 +9,8 @@ from unittest.mock import Mock
 
 from adapt import upgrade
 from common import approve_canon as canon, door
+from common.config import site
+from install import render
 from tests.helpers import quiet_log
 
 NOW = 1893456000  # Tuesday, 00:00 UTC
@@ -18,7 +20,8 @@ Q = 'q20300101000000-01234567'
 class UpgradeTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.cfg = json.loads((Path(__file__).resolve().parents[1] / 'examples/upgrade/config.json').read_bytes())
+        path = Path(__file__).resolve().parents[1] / 'examples/upgrade/config.json'
+        self.cfg = json.loads(render.fill(path.read_text(), site(), str(path)))
         for name in ('proposals_dir', 'reports_dir'):
             folder = self.root / name
             folder.mkdir()

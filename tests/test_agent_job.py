@@ -14,6 +14,7 @@ import unittest
 from unittest.mock import patch
 
 from common import config, registry
+from install import render
 from manifest import generate, newjob, schema
 from tools import agent_job
 
@@ -23,7 +24,7 @@ EXAMPLE = Path(__file__).resolve().parents[1] / "examples/classes/agent-weekly/j
 class AgentManifest(unittest.TestCase):
     def setUp(self):
         self.site = config.site()
-        self.data = tomllib.loads(EXAMPLE.read_text().replace("/i17-fw/", f"/{self.site.prefix}-fw/"))
+        self.data = tomllib.loads(render.fill(EXAMPLE.read_text(), self.site, str(EXAMPLE)))
 
     def test_claude_manifest_and_units(self):
         self.data["agent"]["model"] = "claude-example:1"

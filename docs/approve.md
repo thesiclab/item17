@@ -19,11 +19,8 @@ system's own actions) stay Touch for good. Cancelling a waiting request needs no
 `common/tiers.py` is the file format and its pure edits; `common/tiers_decide.py` decides one call (the strictest
 row it matches wins; a row that is not in the list counts as Touch) and whether a grant covers exactly one call.
 
-The laptop policy is `templates/approve/tiers-catalog.json` with `tiers-answers.json`: the door rows (GitHub reads
-Free; issue, comment, pull request and push Touch; merge Touch and fixed), the generic routes (reads Free, writes
-Touch; a preset may mark an AI completion call as a read), lending a key (Touch), Sas Mode on (Touch, fixed), and
-the session hook's rows. `tools/tiers-seed --catalog ... --answers ... --out tiers.json` builds the list once; it never
-overwrites one.
+The shipped catalog and answers files seed the framework's rows. Set `[tiers] answers` to add or change the seed
+for your site. See [site approval settings](site-approval-settings.md). The seed tool never overwrites a live list.
 
 See [Sas Mode on the laptop](sas-mode.md) for the separate one-hour root approval.
 
@@ -274,8 +271,9 @@ Phone alerts need the full install: native grants hold no raw credentials, so a 
   Authorization, TTL, Urgency and Topic. A phone the push service calls gone (404/410) is never pushed again.
 - The away reminder (Desk touch) stays the fallback.
 
-Setup, as root: set `[approve] push_class = "approve-push"`, add `vapid-key` to `[credentials] raw`, install the class
-(`item17 install-class`), then `tools/approve-push-key` (makes the subscriptions folder, a new VAPID key sealed for the
+Setup, as root: set `[approve] push_class = "approve-push"`, add `vapid-key` to `[credentials] raw`,
+[render the example manifest](site-settings.md#render-an-example) and install the class (`item17 install-class`).
+Then run `tools/approve-push-key` (makes the subscriptions folder, a new VAPID key sealed for the
 class, and `/etc/<prefix>/approve/push.json` with its public half; replacing the key means every phone opts in
 again). Restart the approval service and the class, then turn on Phone alerts on the page.
 

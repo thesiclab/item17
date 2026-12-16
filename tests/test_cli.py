@@ -562,8 +562,8 @@ class InstallCore(Base):
 
     def test_undo_covers_a_first_install_that_stopped_half_way(self):
         """The run record is written as the run goes, so the undo of a failed first install removes what it made."""
-        os.makedirs(self.p("/etc/i17/agentgateway/config.yaml.new"))   # the gateway config cannot be written
-        with open(self.p("/etc/i17/agentgateway/config.yaml.new/keep"), "w") as f:
+        os.makedirs(self.p("/etc/i17/agentgateway/config.yaml.tmp"))   # the gateway config cannot be written
+        with open(self.p("/etc/i17/agentgateway/config.yaml.tmp/keep"), "w") as f:
             f.write("x\n")
         r = self.sim("install-core", "--agw-bin", self.agw, ok=False)
         self.assertIn("agentgateway config generation failed", r.stdout + r.stderr)
@@ -575,7 +575,7 @@ class InstallCore(Base):
         self.assertFalse(os.path.exists(self.p("/etc/sysusers.d/i17-core.conf")))
         self.assertFalse(os.path.exists(self.p("/usr/local/lib/i17-agw")))
         self.assertIn("SIM (not run): userdel i17-mint", r.stdout)
-        self.assertTrue(os.path.isfile(self.p("/etc/i17/agentgateway/config.yaml.new/keep")), "what the run did not write stays")
+        self.assertTrue(os.path.isfile(self.p("/etc/i17/agentgateway/config.yaml.tmp/keep")), "what the run did not write stays")
 
     def test_teardown_leaves_unrecorded_files_in_the_gateway_folder(self):
         os.makedirs(self.p("/usr/local/lib/i17-agw/v1.6.0"))

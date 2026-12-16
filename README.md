@@ -89,8 +89,11 @@ are clean-up and undo gaps, mostly on the existing-setup (migrate) path.
 - **Job code store**: [docs/jobs-store.md](docs/jobs-store.md). Verify, approve, test and roll back releases of job code.
 - **Rotating credentials**: [docs/rotating-credentials.md](docs/rotating-credentials.md). Re-seal a CLI session after a job refreshes it.
 - **Site settings**: [Telegram destinations and the egress proxy](docs/site-settings.md).
+- **Site approval settings**: [docs/site-approval-settings.md](docs/site-approval-settings.md). Set the initial tiers, door descriptions and approval page addresses.
 - **Failure triage**: [docs/heal.md](docs/heal.md#heal-cases-and-the-heal-agent). The optional heal agent asks Claude
   about a failed unit and leaves a bounded verdict for the healer.
+- **Site settings**: [docs/site-settings.md](docs/site-settings.md). Set the install prefix, configure vault IDs,
+  and render examples for your site.
 
 Every root subcommand writes a script, prints its plan, asks `Go ahead? [y/N]`, writes its undo first and verifies
 after. `--simulate --root DIR` runs the same script against a temp root.
@@ -123,10 +126,11 @@ See [Credential status](docs/credential-status.md) for setup, the site adapter i
 | `templates/docker/`, [docs/docker.md](docs/docker.md) | optional rootless Docker for the operator with proxy-only egress |
 | `hooks/session_gate.py` | the session hook: the guard each of the agent's tool calls passes through; denies what needs the window or a touch, with the way forward |
 | `adapt/approve_gate.py`, `common/door.py`, `tools/approve-enroll`, `templates/approve/@PREFIX@-approve.service` | the approval service: requests, the window, cards and cancel on one root-owned Unix socket (no network port); the doors' client; YubiKey enrolment |
+| `docs/github.md`, `tools/item17-gh` | [GitHub identity lanes](docs/github.md): GitHub CLI and Git through the gate with local passes; GitHub credentials stay in agentgateway |
 | `adapt/ops.py`, `tools/item17-ops`, [docs/ops.md](docs/ops.md) | the optional local ops door: fixed operations, Unix peer credentials, and single-use approvals |
 | `adapt/approve_exec.py`, `adapt/approve_gate_exec.py`, `adapt/approve_operator_wire.py` | the laptop executor: writes grants, the window and the tier list only after a verified proof; lock up |
 | `common/approve_enroll.py`, `tools/approve-master-set` | enrolment of approval keys and the 24-word recovery phrase |
-| `common/tiers.py`, `common/tiers_decide.py`, `templates/approve/`, `tools/tiers-seed` | the tier list (Free, Window, Touch per action), the pure decision for one call, and the laptop policy the list is seeded from |
+| `common/tiers.py`, `common/tiers_decide.py`, `templates/approve/`, `tools/tiers-seed` | the tier list (Free, Window, Touch per action), the pure decision for one call, and the framework seed extended by site answers |
 | `common/approve_canon.py`, `common/approve_verify.py`, `common/approve_desk.py`, `docs/approve.md` | the approval core: canonical records and the verifier of a touch (WebAuthn assertion, recovery phrase, one touch for a batch) the root executor runs before it acts |
 | `adapt/run_exec.py`, [Approve to run](docs/approve-to-run.md), [Script review](docs/script-review.md) | review an exact root-script bundle, approve its plan with one touch, and check the resulting changes |
 | `keysweep/`, `docs/key-sweep.md` | the key sweep: a weekly gitleaks scan as the operator's user (read-only, no network) of every credential it can read outside the doors, the class that reports it, and the sweep with the user every install ends with (`item17 sweep`) |

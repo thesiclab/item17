@@ -89,6 +89,40 @@ class Validation(unittest.TestCase):
         self.assertEqual(s.v("operator", "host_label"), "box")
         self.assertNotIn("fetch", s.v("fetch", "user_agent").lower())
 
+    def test_path_defaults_for_both_prefixes(self):
+        for site_line, prefix in [('name = "box"', "i17"), ('name = "box"\nprefix = "lab"', "lab")]:
+            with self.subTest(prefix=prefix):
+                s = config.loads(minimal(site=site_line))
+                self.assertEqual(s.data["paths"], {
+                    "key_sweep_config": f"/etc/{prefix}/key-sweep.toml",
+                    "wallet_config": f"/etc/{prefix}/wallet.toml",
+                    "wallet_credstore": f"/etc/credstore.encrypted/{prefix}-wallet",
+                })
+
+    def test_path_refusals(self):
+        for key in config.SCHEMA["paths"]:
+            for bad in ('""', '"relative"', '"~/config"', '"/"', '"//etc/config"', '"/etc/../config"',
+                        '"/etc//config"', '"/etc/config/"', '"/etc/*"', '"/etc/@OTHER@"', '1'):
+                with self.subTest(key=key, value=bad), self.assertRaisesRegex(config.SiteError, rf"paths\.{key}"):
+                    config.loads(minimal(f"[paths]\n{key} = {bad}"))
+
+    def test_wallet_unit_uses_configured_paths(self):
+        from install import render
+        s = config.loads(minimal('[ports]\nwallet = 15140\n[paths]\nwallet_config = "/etc/lab/custom.toml"\n'
+                                 'wallet_credstore = "/etc/credstore.encrypted/lab-keys"',
+                                 site='name = "box"\nprefix = "lab"'))
+        unit = render.render(s)["install/units/lab-wallet.service"]
+        self.assertIn(" --conf /etc/lab/custom.toml --state /var/lib/lab-wallet serve ", unit)
+        self.assertIn("LoadCredentialEncrypted=wallet-key:/etc/credstore.encrypted/lab-keys/wallet-key\n", unit)
+        self.assertIn("LoadCredentialEncrypted=wallet-door-secret:/etc/credstore.encrypted/lab-keys/wallet-door-secret\n", unit)
+
+    def test_wallet_config_must_be_visible_in_service_namespace(self):
+        for folder in ("/home", "/root", "/run/user", "/tmp", "/var/tmp", "/dev"):
+            with self.subTest(folder=folder), self.assertRaisesRegex(config.SiteError, r"paths\.wallet_config"):
+                config.loads(minimal(f'[paths]\nwallet_config = "{folder}/wallet.toml"'))
+        s = config.loads(minimal('[paths]\nwallet_config = "/srv/keys/wallet.toml"'))
+        self.assertEqual(s.v("paths", "wallet_config"), "/srv/keys/wallet.toml")
+
     def test_egress_proxy_is_optional_and_must_be_ipv4_loopback(self):
         s = config.loads(minimal())
         self.assertEqual(s.data["egress"], {"proxy": "", "allow_dns": False, "dns_address": "127.0.0.53",
