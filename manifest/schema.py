@@ -329,7 +329,7 @@ class Manifest:
     after_run: str = ""
     # [sandbox.hardening_opt_out] name -> reason; names from HARDENING_OPT_OUTS (generate.EXTRA_HARDENING)
     hardening_opt_out: dict = field(default_factory=dict)
-    agent: dict | None = None   # [agent]: headless model runner for a one-shot job
+    agent: dict | None = None   # [agent]: a one-shot model runner or a persistent Hermes gateway
     rotating_credential: str = ""   # [credentials] rotating in site.toml, not a grant in the manifest
     source: str = ""
     raw: dict = field(default_factory=dict, repr=False)
@@ -531,6 +531,14 @@ def _route(name: str, d: dict, where: str) -> dict:
             **({"replies": True} if replies else {}),
             **({"reactions": list(reactions)} if reactions else {}),
         }
+    if name == "ollama":
+        _check_keys(d, {"models"}, where)
+        models = _strlist(d, "models", where, re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}"))
+        if not models:
+            raise ManifestError(f"{where}.models: at least one exact model name")
+        if config.site().data["gateway"]["ollama_port"] is None:
+            raise ManifestError(f"{where}: configure gateway.ollama_port in site.toml first")
+        return {"models": models}
     if name == "anthropic":
         _check_keys(d, {"betas", "max_bytes", "models", "server_tools", "search_domains", "edit_tool"}, where)
         betas = _strlist(d, "betas", where, re.compile(r"^@?[a-z0-9-]{3,64}$"), default=DEFAULT_ANTHROPIC_BETAS)
@@ -814,6 +822,34 @@ def _check_framework_code(argv, where: str) -> None:
         raise ManifestError(f"{where}: expected root-owned framework code under {prefix}, not {argv[0]}")
 
 
+HERMES_TOOLSETS = {"memory", "session_search", "todo"}
+
+
+def _hermes_agent(d: dict, where: str, *, routes: dict) -> dict:
+    _check_keys(d, {"engine", "python", "profile", "model", "toolsets", "dispatch_users"}, where)
+    python = _req(d, "python", str, where)
+    if not ABS_PATH_RE.fullmatch(python) or not python.startswith("/usr/local/") or os.path.normpath(python) != python:
+        raise ManifestError(f"{where}.python: use the absolute path to a root-installed Hermes Python under /usr/local")
+    profile = _req(d, "profile", str, where)
+    if not re.fullmatch(r"[a-z][a-z0-9_-]{0,63}", profile) or profile == "default":
+        raise ManifestError(f"{where}.profile: use a named Hermes profile, not default")
+    model = _req(d, "model", str, where)
+    if set(routes) != {"ollama"} or model not in routes["ollama"]["models"]:
+        raise ManifestError(f"{where}.model: choose a model explicitly granted in [routes.ollama]; no other routes")
+    toolsets = _strlist(d, "toolsets", where)
+    if set(toolsets) - HERMES_TOOLSETS:
+        raise ManifestError(f"{where}.toolsets: choose only from {', '.join(sorted(HERMES_TOOLSETS))}")
+    users = _strlist(d, "dispatch_users", where, READER_RE)
+    if not users or len(users) > 8 or "root" in users:
+        raise ManifestError(f"{where}.dispatch_users: name 1..8 unprivileged Unix users")
+    return {"engine": "hermes", "python": python, "profile": profile, "model": model,
+            "toolsets": sorted(set(toolsets)), "dispatch_users": sorted(set(users))}
+
+
+def _agent_runner() -> list[str]:
+    return [_v('PY'), "-I", _v('READ_EVERYTHING_CODE_PREFIX') + "tools/agent_job.py"]
+
+
 def _agent(d, w: str, *, command, binds_ro, rms, routes, publishes) -> dict:
     where = f"{w}.agent"
     if not isinstance(d, dict):
@@ -821,7 +857,7 @@ def _agent(d, w: str, *, command, binds_ro, rms, routes, publishes) -> dict:
     _check_keys(d, {"engine", "brief", "time_limit_sec", "model", "notify"}, where)
     engine = _req(d, "engine", str, where)
     if engine not in ("claude", "codex"):
-        raise ManifestError(f'{where}.engine: use "claude" or "codex"')
+        raise ManifestError(f'{where}.engine: use "claude", "codex" or "hermes"')
     brief = _req(d, "brief", str, where)
     if not ABS_PATH_RE.fullmatch(brief) or brief.startswith("//") or os.path.normpath(brief) != brief:
         raise ManifestError(f"{where}.brief: use an absolute, normalized file path")
@@ -846,7 +882,7 @@ def _agent(d, w: str, *, command, binds_ro, rms, routes, publishes) -> dict:
         raise ManifestError(f"{where}.notify: add [routes.telegram] or set notify = false")
     if not publishes:
         raise ManifestError(f"{where}: set io.publishes = true for the report")
-    runner = [_v('PY'), "-I", _v('READ_EVERYTHING_CODE_PREFIX') + "tools/agent_job.py"]
+    runner = _agent_runner()
     if command != runner:
         raise ManifestError(f"{w}.command: an agent job must use exactly {runner}")
     return {"engine": engine, "brief": brief, "time_limit_sec": limit, "model": model, "notify": notify}
@@ -916,7 +952,7 @@ def _check_release_paths(m: Manifest, w: str, custom_unit: bool) -> None:
         if m.code_roots and any(a.startswith("/") and _within(os.path.normpath("/" + a.lstrip("/")), home)
                                 for a in entry_point(argv)):
             raise ManifestError(f"{where}: a job with code_roots cannot run code from the operator's home")
-    if m.agent:
+    if m.agent and "brief" in m.agent:
         where = f"{w}.agent.brief"
         brief = m.agent["brief"]
         _release_path(brief, where, m.code_roots, store, run, private_store)
@@ -1112,16 +1148,32 @@ def parse(data: dict, source: str = "") -> Manifest:
             raise ManifestError(f"{w}.routes: unknown route {name!r} (known: {', '.join(registry.routes())})")
         routes[name] = _route(name, d, f"{w}.routes.{name}")
     agent = None
+    hermes = isinstance(data.get("agent"), dict) and data["agent"].get("engine") == "hermes"
+    service = _service(data.get("service"), w)
     if "agent" in data:
-        for key in ("service", "stop_post", "after_run"):
-            if key in data:
-                raise ManifestError(f"{w}.{key}: remove it for an [agent] one-shot job")
-        if "queue_trigger" in data.get("schedule", {}):
-            raise ManifestError(f"{w}.schedule.queue_trigger: remove it for an [agent] one-shot job")
         if not private_network or forward:
             raise ManifestError(f"{w}.sandbox: [agent] needs private_network = true and no forwarders (gateway only)")
-        agent = _agent(data["agent"], w, command=command, binds_ro=binds_ro, rms=rms, routes=routes,
-                       publishes=publishes)
+        if hermes:
+            if command != _agent_runner() or helpers != {"test": _agent_runner() + ["--test"]}:
+                raise ManifestError(f"{w}: Hermes needs exactly the agent job runner and its --test helper")
+            if not service or service["ingress"] or "schedule" in data:
+                raise ManifestError(f"{w}: Hermes needs [service] without TCP ingress or a schedule")
+            for key in ("stop_post", "after_run", "adapters", "credentials", "environment"):
+                if key in data:
+                    raise ManifestError(f"{w}.{key}: not allowed for a Hermes agent job")
+            if reads_pub or publishes or submits or io.get("consumes_queue") or journal_units or unit_results or binds_rw:
+                raise ManifestError(f"{w}: Hermes uses only its private state and optional read-only inputs")
+            if read_everything or hardening_opt_out:
+                raise ManifestError(f"{w}.sandbox: Hermes requires the standard job sandbox without opt-outs")
+            agent = _hermes_agent(data["agent"], f"{w}.agent", routes=routes)
+        else:
+            for key in ("service", "stop_post", "after_run"):
+                if key in data:
+                    raise ManifestError(f"{w}.{key}: remove it for an [agent] one-shot job")
+            if "queue_trigger" in data.get("schedule", {}):
+                raise ManifestError(f"{w}.schedule.queue_trigger: remove it for an [agent] one-shot job")
+            agent = _agent(data["agent"], w, command=command, binds_ro=binds_ro, rms=rms, routes=routes,
+                           publishes=publishes)
     adapters = _strlist(data, "adapters", w)
     for a in adapters:
         if a in registry.route_adapters():
@@ -1188,7 +1240,6 @@ def parse(data: dict, source: str = "") -> Manifest:
             raise ManifestError(f"{w}.after_run: one step after a run; drop stop_post")
         if after_run == queue_trigger:
             raise ManifestError(f"{w}.after_run: helper {after_run} is the queue trigger")
-    service = _service(data.get("service"), w)
     if rotating and service and service["ingress"]:
         raise ManifestError(f"{w}.service.ingress: not allowed with the private rotating directory")
     if path_changed and service is not None:
@@ -1208,7 +1259,7 @@ def parse(data: dict, source: str = "") -> Manifest:
             ext[e.name] = v
     exclusive = [e.name for e in exts if e.name in ext and getattr(e, "class_kind", False)]
     if agent and (exclusive or any(getattr(e, "own_unit", False) for e in exts if e.name in ext)):
-        raise ManifestError(f"{w}.agent: use the standard one-shot unit, not a site class kind")
+        raise ManifestError(f"{w}.agent: use the standard job unit, not a site class kind")
     if (forward or (service and service["ingress"])) and not private_network:
         raise ManifestError(f"{w}: forwarders and ingress are for PrivateNetwork classes")
     if service is not None:

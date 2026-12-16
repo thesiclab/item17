@@ -545,9 +545,28 @@ def webpush(req: Request, tctx: dict) -> Upstream:
                     response_headers=("content-type", "location", "retry-after"))
 
 
+def ollama(req: Request, tctx: dict) -> Upstream:
+    """Hermes OpenAI-compatible chat, with client-side tools only and no provider credential."""
+    path = "/ollama/v1/chat/completions"
+    if req.method != "POST" or req.target != path:
+        raise Reject(404, f"ollama: POST {path} only")
+    obj = _json_body(req, 8_000_000)
+    _only(obj, {"model", "messages", "tools", "tool_choice", "stream", "stream_options", "max_tokens",
+                "max_completion_tokens", "temperature", "top_p", "frequency_penalty", "presence_penalty",
+                "stop", "seed", "response_format", "reasoning_effort", "reasoning"})
+    model = obj.get("model")
+    if not isinstance(model, str) or model not in tctx["ollama"].get("models", ()):
+        raise Reject(403, "ollama: model not allowed for this class")
+    # Re-encode the checked object so duplicate input keys cannot be parsed differently upstream.
+    body = json.dumps(obj, separators=(",", ":")).encode()
+    return Upstream("ollama", "POST", path, [("content-type", "application/json")], body,
+                    response_cap=16 * 1024 * 1024)
+
+
 CORE_PREFIXES = {"/telegram/": "telegram", "/anthropic/": "anthropic", "/fetch": "fetch", "/mcp/": "mcp",
-                 "/webpush/": "webpush", "/wallet-subs/": "wallet-subs"}
-BUILDERS = {"telegram": telegram, "anthropic": anthropic, "mcp": mcp, "webpush": webpush, "wallet-subs": wallet_subs}
+                 "/webpush/": "webpush", "/wallet-subs/": "wallet-subs", "/ollama/": "ollama"}
+BUILDERS = {"telegram": telegram, "anthropic": anthropic, "mcp": mcp, "webpush": webpush, "wallet-subs": wallet_subs,
+            "ollama": ollama}
 
 
 def route_prefixes() -> dict[str, str]:

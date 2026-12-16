@@ -345,7 +345,7 @@ def check_entry_points(layout, classes, candidates):
                 raise Refusal("code_roots_missing")
         words = [*m.command, *m.stop_post, *(word for argv in m.helpers.values() for word in argv)]
         words.extend(m.environment.values())
-        if m.agent:
+        if m.agent and "brief" in m.agent:
             words.append(m.agent["brief"])
         for word in words:
             if word.startswith(layout.run + "/") and not resolve(word[len(layout.run) + 1:]).is_file():

@@ -88,6 +88,8 @@ SCHEMA: dict[str, dict[str, tuple[str, Any]]] = {
     "gateway": {
         "agentgateway": ("path", "/usr/local/lib/<prefix>-agw/current/agentgateway"),
         "bridge_port": ("port", 8088),
+        "ollama_port": ("port", None),         # opt-in: point at loopback Ollama with cloud disabled
+                                              # (OLLAMA_NO_CLOUD=1) and the granted models installed locally
     },
     "ports": {
         "agw": ("port", 15100),
@@ -502,6 +504,11 @@ def parse(doc: dict, source: str = "site.toml") -> "Site":
         raise SiteError(f"{source}: [mcp] holds only [mcp.servers.<name>]")
     servers = {}
     relay_ports = set(out["ports"].values()) | {out["gateway"]["bridge_port"]}
+    ollama_port = out["gateway"]["ollama_port"]
+    if ollama_port is not None:
+        if ollama_port in relay_ports:
+            raise SiteError(f"{source}: gateway.ollama_port: port already in use")
+        relay_ports.add(ollama_port)
     if identity_path:
         if github["git_port"] in relay_ports:
             raise SiteError(f"{source}: github.git_port: port already in use")

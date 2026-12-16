@@ -1,6 +1,6 @@
 # CI for the Item 17 Framework, from the SiC Lab python-ci template, with these named deviations:
 # - ubuntu-24.04 (the tested OS), not ubuntu-latest;
-# - python -m unittest with two hash-pinned dependencies (requirements-ci.txt), not pytest and an editable install;
+# - python -m unittest with hash-pinned dependencies (requirements-ci.txt), not pytest and an editable install;
 #   the simulated installer stages run their Python steps under the matrix interpreter (SIM_PY) and take the
 #   host's systemd, kernel and cgroup answers from the test (SIM_*), so each leg tests its own Python, not the runner's;
 # - a live-test job that fetches the pinned agentgateway binary (sha256 checked) and runs its tests (and the doors' end to end);
@@ -109,6 +109,6 @@ jobs:
         with:
           python-version: "3.15"
       - name: Install (unpinned)
-        run: python -m pip install cryptography PyJWT
+        run: python -m pip install cryptography PyJWT websockets
       - name: Test
         run: python -m unittest discover -s tests -t .

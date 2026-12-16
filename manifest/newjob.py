@@ -118,6 +118,31 @@ betas = ["@claude-code"]
 raw = ["claude-token"]
 """
 
+HERMES_SKELETON = """# Persistent agent job: install Hermes, stage the named profile, and opt in to the Ollama route.
+schema = 1
+class = "{cls}"
+uid = {uid}
+description = ""
+command = ["{py}", "-I", "{fw}/tools/agent_job.py"]
+
+[helpers]
+test = ["{py}", "-I", "{fw}/tools/agent_job.py", "--test"]
+
+[agent]
+engine = "hermes"
+python = "/usr/local/lib/{prefix}-hermes/current/bin/python"
+profile = "{cls}"
+model = "qwen3:8b"
+toolsets = []
+dispatch_users = ["{operator}"]
+
+[service]
+heartbeat_sec = 60
+
+[routes.ollama]
+models = ["qwen3:8b"]
+"""
+
 
 # ---------------------------------------------------------------- system views (injectable root)
 
@@ -1051,12 +1076,15 @@ def main(argv=None) -> int:
     ap.add_argument("--root", default="/", help="installed-system root (tests)")
     ap.add_argument("--skeleton", action="store_true")
     ap.add_argument("--kind", choices=("plain", "agent"), help="skeleton kind (default: plain)")
+    ap.add_argument("--engine", choices=("hermes",), help="persistent engine for an agent skeleton")
     ap.add_argument("--check", action="store_true")
     ap.add_argument("--manifests", default=paths.MANIFEST_DIR, help="for --check: installed manifests")
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
     if a.kind is not None and not a.skeleton:
         ap.error("--kind requires --skeleton")
+    if a.engine is not None and (not a.skeleton or a.kind != "agent"):
+        ap.error("--engine requires --skeleton --kind agent")
     sysv = System(a.root)
     if a.check:
         res = check(a.manifests if a.root == "/" else sysv.p(a.manifests), sysv)
@@ -1082,9 +1110,10 @@ def main(argv=None) -> int:
         os.makedirs(mdir, exist_ok=True)
         uid = next_free_uid(sysv, load_dir(a.jobs_dir) if os.path.isdir(a.jobs_dir) else {})
         site = config.site()
-        skeleton = AGENT_SKELETON if a.kind == "agent" else SKELETON
+        skeleton = HERMES_SKELETON if a.engine == "hermes" else AGENT_SKELETON if a.kind == "agent" else SKELETON
         with open(mpath, "x") as f:
-            f.write(skeleton.format(cls=a.cls, uid=uid, py=site.python, fw=site.fw_lib, prefix=site.prefix))
+            f.write(skeleton.format(cls=a.cls, uid=uid, py=site.python, fw=site.fw_lib, prefix=site.prefix,
+                                    operator=site.operator))
         print(f"wrote {mpath} (uid {uid}); fill it in and run `newjob {a.cls}` again")
         return 2
     try:
