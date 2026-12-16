@@ -120,8 +120,10 @@ class Examples(unittest.TestCase):
         self.assertIsNotNone(snippet, "configure the target before running install-class")
         with open(os.path.join(ROOT, "examples", "site.toml"), encoding="utf-8") as f:
             site = config.loads(f.read() + "\n" + snippet[1])
+        path = Path(CLASSES) / "key-sweep" / "job.toml"
         with config.using(site):
-            grant = load(os.path.join(CLASSES, "key-sweep", "job.toml")).tctx()["telegram"]
+            text = render.fill(path.read_text(), site, str(path))
+            grant = parse(tomllib.loads(text), source=str(path)).tctx()["telegram"]
             self.assertEqual(grant["chat_id"], "-1001234567890")
 
     def test_example_values_are_fake(self):
