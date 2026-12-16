@@ -56,8 +56,6 @@ def core_snippets(s: config.Site) -> dict[str, str]:
     op_queue = s.operator not in s.v("classes", "queue_names").values()
     vault = bool(s.v("sas", "vault_provider"))
     names = paths.table(s)
-    timer = f"{s.prefix}-sas-stop.timer"
-    lease = names["SAS_UNIT"]
     public = os.path.dirname(names["SAS_STATUS"])
     if vault:
         run = names["SAS_RUN_DIR"]
@@ -81,7 +79,7 @@ def core_snippets(s: config.Site) -> dict[str, str]:
         sas_service = (
             f"RuntimeDirectory={s.prefix}-sas-approval {s.prefix}-mode\n"
             f"ReadWritePaths={public}\n"
-            "TimeoutStartSec=10s\nTimeoutStopSec=5s\nRestrictAddressFamilies=AF_UNIX\n"
+            "TimeoutStartSec=30s\nTimeoutStopSec=5s\nRestrictAddressFamilies=AF_UNIX\n"
             "PrivateDevices=yes\nProtectControlGroups=yes\n"
         )
     return {
@@ -91,9 +89,6 @@ def core_snippets(s: config.Site) -> dict[str, str]:
         # the alert sender's own bot: only with [alert] sender = "telegram"; the journal sender loads no credential
         "alert_credential": (f"LoadCredentialEncrypted=bot:/etc/credstore.encrypted/{s.prefix}-alert-bot\n"
                              if telegram else ""),
-        "sas_vault_order": f"BindsTo={timer}\nAfter={timer}\n" if vault else "",
-        "sas_stop_order": "StopWhenUnneeded=yes\n" if vault else f"After={lease}\nBindsTo={lease}\n",
-        "sas_stop_wake": "WakeSystem=yes\n" if vault else "",
         "sas_service": sas_service,
         "heal_polkit": _heal_polkit(s),
     }

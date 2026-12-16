@@ -48,7 +48,7 @@ provider_sha256 = "''' + "a" * 64 + '"')
 
         def activate():
             try:
-                service.start("activation-1", envelope, factor, session=session, still_current=current.is_set)
+                service.start("activation-1", envelope, factor, session=session, still_current=current.is_set, minutes=90)
             except Exception as exc:
                 result.append(exc)
 
@@ -67,7 +67,8 @@ provider_sha256 = "''' + "a" * 64 + '"')
             connection, _ = listener.accept()
             with connection:
                 connection.settimeout(3)
-                self.assertEqual(vault_lease._receive_activation(connection), ("activation-1", envelope, factor, session))
+                self.assertEqual(vault_lease._receive_activation(connection),
+                                 ("activation-1", envelope, factor, session, 90))
                 self.assertEqual(commands, [("start", "--no-block", paths.SAS_UNIT)])
                 if cancel:
                     current.clear()

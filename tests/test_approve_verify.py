@@ -282,11 +282,16 @@ class TestCanon(unittest.TestCase):
                          hashlib.sha256(b"item17-approve-batch/v1\n" + b"\x01" * 32).digest())
 
     def test_dependency_free(self):
-        for name, allowed in (("approve_canon.py", {"__future__", "base64", "hashlib", "json", "re"}),
-                              ("approve_verify.py", {"__future__", "base64", "errno", "fcntl", "hashlib", "os", "re",
-                                                     "stat", "subprocess", "tempfile", "time", "dataclasses",
-                                                     "common", "approve_canon"})):
-            with open(os.path.join(ROOT, "common", name)) as f:
+        for path, allowed in (
+            ("common/approve_canon.py", {"__future__", "base64", "hashlib", "json", "re"}),
+            ("common/approve_verify.py", {"__future__", "base64", "errno", "fcntl", "hashlib", "os", "re",
+                                          "stat", "subprocess", "tempfile", "time", "dataclasses",
+                                          "common", "approve_canon", "sasmode.lease"}),
+            # The verifier only needs signed lease terms, not any of the Sas service code.
+            ("sasmode/__init__.py", set()),
+            ("sasmode/lease.py", {"dataclasses"}),
+        ):
+            with open(os.path.join(ROOT, path)) as f:
                 tree = ast.parse(f.read())
             mods = set()
             for n in ast.walk(tree):
@@ -294,7 +299,7 @@ class TestCanon(unittest.TestCase):
                     mods |= {a.name for a in n.names}
                 elif isinstance(n, ast.ImportFrom):
                     mods.add(n.module)
-            self.assertLessEqual(mods, allowed, name)
+            self.assertLessEqual(mods, allowed, path)
 
 
 # ------------------------------------------------------------------ what passes

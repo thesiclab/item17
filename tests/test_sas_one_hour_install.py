@@ -39,15 +39,14 @@ class SasOneHourInstallTests(unittest.TestCase):
         stop_name = f'{prefix}-sas-stop.service'
         sas = unit(sas_name)
         self.assertEqual(sas['Service']['Type'], 'notify')
-        self.assertEqual(sas['Service']['RuntimeMaxSec'], '1h5min')
+        self.assertEqual(sas['Service']['WatchdogSec'], '24h5min')
         self.assertEqual(sas['Service']['ExecStopPost'], f'+{site.python} -IB {site.fw_lib}/sasmode/service.py teardown')
-        self.assertEqual(set(sas['Unit']['Wants'].split()), {elevate_name, timer_name})
+        self.assertEqual(sas['Unit']['Wants'].split(), [elevate_name])
 
         elevate = unit(elevate_name)
-        timer = unit(timer_name)
-        for dependent in (elevate, timer):
-            for dependency in ('After', 'BindsTo', 'PartOf'):
-                self.assertIn(sas_name, dependent['Unit'][dependency].split())
+        self.assertNotIn(f'/etc/systemd/system/{timer_name}', payload)
+        for dependency in ('After', 'BindsTo', 'PartOf'):
+            self.assertIn(sas_name, elevate['Unit'][dependency].split())
         self.assertEqual(elevate['Unit']['OnFailure'], stop_name)
         self.assertEqual(elevate['Service']['Type'], 'notify')
         self.assertEqual(elevate['Service']['KillMode'], 'control-group')
@@ -55,13 +54,11 @@ class SasOneHourInstallTests(unittest.TestCase):
         self.assertFalse(site.v('sas', 'ssh_certificates'))
         for name in ('ssh_lease.py', 'ssh_signer.py'):
             self.assertIn(f'{site.fw_lib}/sasmode/{name}', payload)
-        self.assertEqual(timer['Timer']['OnActiveSec'], '1h')
-        self.assertEqual(timer['Timer']['Unit'], stop_name)
         stop = unit(stop_name)
         self.assertEqual(stop['Unit']['Conflicts'], sas_name)
         self.assertEqual(stop['Unit']['After'], sas_name)
 
-    def test_provider_assets_are_staged_with_a_prearmed_wake_timer(self):
+    def test_provider_assets_are_staged_with_deadline_watchdog(self):
         base = native.site_text(REPO, 'nobody').replace('trailcam', 'deskbox')
         root_only = config.loads(base)
         root_payload = native.build_install(root_only, REPO, 65534, b'test gateway payload').files
@@ -96,8 +93,8 @@ tpm_pcrs = "{pcrs}"
                     return out
 
                 sas = unit(lease)
-                self.assertIn(timer, sas['Unit']['After'].split())
-                self.assertIn(timer, sas['Unit']['BindsTo'].split())
+                self.assertNotIn(f'{unitdir}/{timer}', payload)
+                self.assertEqual(sas['Service']['WatchdogSignal'], 'SIGKILL')
                 self.assertEqual(sas['Service']['RuntimeDirectoryMode'], '0755')
                 self.assertIn(Path(names['SAS_READ_SOCKET']).parent.name, sas['Service']['RuntimeDirectory'].split())
                 mount, opts = sas['Service']['TemporaryFileSystem'].split(':')
@@ -108,11 +105,6 @@ tpm_pcrs = "{pcrs}"
                 self.assertEqual(sas['Service']['KillMode'], 'control-group')
                 self.assertEqual(sas['Service']['LimitCORE'], '0')
                 self.assertEqual(sas['Service']['PrivateDevices'], 'no' if pcrs else 'yes')
-                timer_conf = unit(timer)
-                self.assertNotIn('After', timer_conf['Unit'])
-                self.assertEqual(timer_conf['Unit']['PartOf'], lease)
-                self.assertEqual(timer_conf['Timer']['WakeSystem'], 'yes')
-                self.assertEqual(timer_conf['Timer']['OnActiveSec'], '1h')
                 sweep_conf = unit(sweep)
                 self.assertEqual(sweep_conf['Unit']['After'], lease)
                 self.assertEqual(sweep_conf['Service']['Type'], 'oneshot')

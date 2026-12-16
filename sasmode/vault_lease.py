@@ -32,12 +32,12 @@ _QUEUED_READS = 8
 _COMMITTED = "active-lease"
 
 
-def start_vault(activation_id, envelope, factor, *, session, still_current, commit_guard):
+def start_vault(activation_id, envelope, factor, *, session, still_current, commit_guard, minutes):
     if (not isinstance(activation_id, str) or not ACTIVATION_ID.fullmatch(activation_id)
             or not isinstance(envelope, Envelope) or type(factor) is not bytes or len(factor) != SHARE_SIZE
             or not session):
         raise ValueError("Sas Mode needs a verified activation and operator session")
-    packet = canon.canonical({"v": 1, "activation": activation_id, "session": list(session),
+    packet = canon.canonical({"v": 1, "activation": activation_id, "session": list(session), "minutes": minutes,
                               "envelope": canon.b64u_encode(envelope.encode()), "factor": canon.b64u_encode(factor)})
 
     def check_current():
@@ -100,7 +100,7 @@ def _receive_activation(control):
     if flags & (socket.MSG_TRUNC | socket.MSG_CTRUNC):
         raise ValueError("truncated Sas Mode activation")
     msg = canon.parse_canonical(packet)
-    if (not isinstance(msg, dict) or msg.keys() != {"v", "activation", "envelope", "factor", "session"}
+    if (not isinstance(msg, dict) or msg.keys() != {"v", "activation", "envelope", "factor", "session", "minutes"}
             or type(msg["v"]) is not int or msg["v"] != 1
             or not isinstance(msg["activation"], str) or not ACTIVATION_ID.fullmatch(msg["activation"])
             or not isinstance(msg["factor"], str) or len(msg["factor"]) != 43):
@@ -112,7 +112,7 @@ def _receive_activation(control):
     if (not isinstance(session, list) or len(session) != 3 or not isinstance(session[0], str)
             or type(session[1]) is not int or session[1] <= 0 or type(session[2]) is not int or not session[2]):
         raise ValueError("invalid Sas Mode operator session")
-    return msg["activation"], envelope, canon.b64u_decode(msg["factor"]), tuple(session)
+    return msg["activation"], envelope, canon.b64u_decode(msg["factor"]), tuple(session), service.policy().check(msg["minutes"])
 
 
 @contextmanager
@@ -140,16 +140,7 @@ def _announce(mode):
         print("Sas Mode transition could not be queued", file=sys.stderr)
 
 
-def _timer_armed():
-    result = subprocess.run(["/usr/bin/systemctl", "show", "--property=ActiveState,SubState",
-                             paths.SAS_STOP_TIMER], check=True, stdout=subprocess.PIPE, timeout=5)
-    return set(result.stdout.splitlines()) == {b"ActiveState=active", b"SubState=waiting"}
-
-
 def serve_vault():
-    lease = service.Lease()
-    if not _timer_armed():
-        raise OSError("Sas Mode stop timer is not armed")
     site = config.site()
     account = pwd.getpwnam(site.operator)
     if not account.pw_uid or not account.pw_gid:
@@ -158,12 +149,14 @@ def serve_vault():
     vaults = {name: refs[name].split(":", 1)[1] for name in site.v("sas", "vaults")}
     default = site.v("vault", "default")
     tpm = Registry().tpm()
-    status.publish(paths.SAS_BOOT_ID, (lease.boot_id + "\n").encode("ascii"))
+    status.publish(paths.SAS_BOOT_ID, (status.boot_id() + "\n").encode("ascii"))
     with _listener(paths.SAS_CONTROL_SOCKET) as activation:
         activation.settimeout(_READY_SECONDS)
         control, _ = activation.accept()
     with control:
-        activation_id, envelope, factor, session = _receive_activation(control)
+        activation_id, envelope, factor, session, minutes = _receive_activation(control)
+        lease = service.Lease(minutes=minutes)
+        lease.arm(lease.deadline)
         served = Served(paths.SAS_RUN_DIR)
         try:
             broker = Broker(configured(), DurableAudit(), served, activation_id=activation_id,
@@ -219,7 +212,7 @@ def _serve_reads(broker, lease, reader, admin, control):
         if admin in pending:
             conn, _ = admin.accept()
             with conn:
-                if service._control(conn, lease, broker.off):
+                if service._control(conn, lease, broker):
                     break
         if reader in pending:
             conn, _ = reader.accept()

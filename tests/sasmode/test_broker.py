@@ -256,6 +256,27 @@ class BrokerTests(unittest.TestCase):
         with self.assertRaises(LeaseRefused):
             self.broker.activate(lambda: b"different credential")
 
+    def test_renew_does_not_reopen_provider_or_interrupt_inflight_read(self):
+        self.provider.pause = True
+        self.addCleanup(self.provider.released.set)
+        with self.request(_packet()) as client:
+            self.assertTrue(self.provider.started.wait(3))
+            unit = self.inspector.group.splitlines()[0][3:]
+            with self.assertRaises(LeaseRefused):
+                self.broker.renew_deadline((unit, 22, 19), self.deadline + status.NS,
+                                           lambda: self.fail("a second session cannot move the timer"))
+            with patch.object(self.broker._audit, "record", side_effect=BlockingIOError):
+                with self.assertRaises(LeaseRefused):
+                    self.broker.renew_deadline((unit, 11, 19), self.deadline + status.NS,
+                                               lambda: self.fail("timer changed without audit"))
+            self.assertTrue(self.broker.active())
+            self.broker.renew_deadline((unit, 11, 19), self.deadline + 30 * status.NS, lambda: None)
+            self.time = self.deadline + status.NS
+            self.provider.released.set()
+            self.assertEqual(client.recv(read_wire.EXEC_REPLY_LIMIT), read_wire.EXIT_TAG + b"\0")
+            self.assertTrue(self.broker.active())
+            self.assertFalse(self.provider.closed.is_set())
+
     def _interrupted_read(self, stop):
         self.provider.pause = True
         self.addCleanup(self.provider.released.set)

@@ -166,6 +166,41 @@ class RunnerTests(LeaseFiles):
             self.assertTrue(service._control(peer, self.lease))
             reply.assert_called_once()
 
+    def test_running_root_command_observes_renewal_past_original_deadline(self):
+        lease = self.lease
+        original = lease.deadline = self.now + status.NS
+        lease.refresh()
+
+        def run(conn, command, data, *, deadline, clock, active):
+            self.assertGreater(deadline, original)
+            lease.deadline = original + 300 * status.NS
+            self.now = original
+            self.assertTrue(lease.refresh())
+            self.assertTrue(active())
+            return 0
+
+        self.request(runner=run)
+
+    def test_renew_replaces_deadline_without_replacing_generation(self):
+        lease = self.lease
+        orig = lease.deadline
+        req = {"v": 1, "op": "renew", "body": {"terms": {"purpose": "renew", "minutes": 5,
+               "generation": f"{lease.generation ^ 1:x}"}, "session": None, "factor_id": None, "factor": None}}
+        with patch.object(service, "_arm_deadline", return_value="short.timer") as arm:
+            self.assertEqual(service._renew(req, lease, None)["reason"], "sas_off")
+            arm.assert_not_called()
+            self.assertEqual(lease.deadline, orig)
+            req["body"]["terms"]["generation"] = f"{lease.generation:x}"
+            lease.timer = "original.timer"
+            self.assertTrue(service._renew(req, lease, None)["ok"])
+            deadline = self.now + 300 * status.NS
+            arm.assert_called_once_with(deadline, "original.timer")
+            published = status.read_status(self.path, now_ns=self.now)
+            self.assertEqual((published.generation, published.deadline), (lease.generation, deadline))
+            self.now = deadline
+            self.assertEqual(service._renew(req, lease, None)["reason"], "sas_off")
+            self.assertEqual(arm.call_count, 1)
+
     def test_failed_start_stops_units(self):
         stopped = [False]
 
@@ -175,7 +210,8 @@ class RunnerTests(LeaseFiles):
             stopped[0] = units == (service.paths.SAS_UNIT,)
             self.lease.clear()
 
-        with patch.object(service, "_systemctl", side_effect=ctl), self.assertRaises(subprocess.CalledProcessError):
+        with patch.object(service.paths, "SAS_STATUS", self.path), \
+                patch.object(service, "_systemctl", side_effect=ctl), self.assertRaises(subprocess.CalledProcessError):
             service.start()
         self.assertTrue(stopped[0])
         self.assertEqual(status.read_status(self.path, now_ns=self.now).mode, "off")

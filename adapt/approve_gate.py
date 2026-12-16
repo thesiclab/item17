@@ -65,6 +65,7 @@ from common.log import Log  # noqa: E402
 from gate.verbs import secret_shaped  # noqa: E402
 from sasmode import access as sas_access, status as sas_status  # noqa: E402
 from sasmode import ceremony as sas_ceremony  # noqa: E402
+from sasmode import lease as sas_lease, service as sas_service  # noqa: E402
 
 REQUEST_RE = re.compile(r"^q[0-9]{14}-[0-9a-f]{8}$")
 B64U_RE = re.compile(r"^[A-Za-z0-9_-]+$")
@@ -91,7 +92,7 @@ REQUEST_LINE_MAX = 64 * 1024       # an operator or signer line (a finish carrie
 SAS_FULL_AT = (1, 5, 20)
 
 OPERATOR_OPS = ("reviews", "pending", "state", "status", "approvers", "tiers", "window/begin", "tier/begin",
-                "sas/devices", "sas/begin", "sas/off", "sas/status", "lock_up", "cancel", "cancel/all")
+                "sas/devices", "sas/begin", "sas/renew", "sas/off", "sas/status", "lock_up", "cancel", "cancel/all")
 SIGNER_OPS = ("begin", "finish", "finish_batch", "desk_queue", "connector/sync")
 TEXT_MAX = 120                     # one circle entry's text
 WAITING_MAX = 50                   # request ids in the circle's file
@@ -183,10 +184,11 @@ def check_state(d) -> dict:
 
 
 class Bad(Exception):
-    def __init__(self, reason: str, text: str = ""):
+    def __init__(self, reason: str, text: str = "", **details):
         super().__init__(text or reason)
         self.reason = reason if reason in av.REASONS else "bad_shape"
         self.text = text
+        self.details = details
 
 
 class Gate:
@@ -485,20 +487,33 @@ class Gate:
                 "activation": ticket.activation, "challenge": canon.b64u_encode(ticket.challenge),
                 "device": self._sas_device(ticket.choice), "prf_input": canon.b64u_encode(prf_input())}
 
-    def op_sas_begin(self, body: dict, *, conn=None) -> dict:
+    def op_sas_begin(self, body: dict, *, conn=None, purpose="on") -> dict:
         vault = sas_ceremony.enabled()
-        self._keys(body, {"credential_id"} if vault else set())
+        self._keys({key: val for key, val in body.items() if key != "minutes"},
+                   {"credential_id"} if vault else set())
         with self.lock:
-            if sas_status.operator_status()["on"]:
-                raise Bad("sas_on", "Sas Mode is already on")
+            live = sas_status.read_status()
+            if live is not None and live.mode != "sas":
+                live = None
+            if purpose == "on" and live is not None:
+                raise Bad("sas_on", "Sas Mode is already on; use /sas renew",
+                          until=sas_status.operator_status()["until"])
+            if purpose == "renew" and live is None:
+                raise Bad("sas_off", "Sas Mode is off; use /sas on", until=None)
+            settings = sas_service.policy()
+            try:
+                minutes = settings.check(body.get("minutes", settings.default_minutes))
+            except sas_lease.DurationError as e:
+                raise Bad(e.reason, str(e)) from None
+            terms = sas_lease.Terms(purpose, minutes, live.generation if live is not None else None)
             if tiersmod.row(self._tiers(), "sas-on") is None:
                 raise Bad("not_eligible", "Sas On is missing from the tier list")
             old = self.data["sas_cards"]
             asked = old["asked"] + 1
             full = asked in SAS_FULL_AT
             card = "full" if full else "short"
-            text = av.SAS_CARD_TEXT[card]
-            subject = {"action": "sas-on", "card": card, "text": text}
+            text = av.sas_card_text(card, terms)
+            subject = {"action": "sas-on", "card": card, "text": text, "terms": terms.fields()}
             cards = {"asked": asked, "full": old["full"] + full}
             if not vault:
                 rid, _r = self._new("sas-on", subject, text, sas_cards=cards, tier="touch")
@@ -540,7 +555,9 @@ class Gate:
 
     def op_sas_status(self, body: dict) -> dict:
         self._keys(body, set())
-        return {"v": 1, "ok": True, **sas_status.operator_status()}
+        settings = sas_service.policy()
+        return {"v": 1, "ok": True, **sas_status.operator_status(), "min_minutes": sas_lease.MIN_MINUTES,
+                "default_minutes": settings.default_minutes, "max_minutes": settings.max_minutes}
 
     def _tiers(self) -> dict:
         try:
@@ -1287,8 +1304,8 @@ class Gate:
             if set(msg) != {"v", "op", "body"} or not isinstance(msg["body"], dict):
                 raise Bad("bad_shape", "line keys")
             op = msg["op"]
-            if op == "sas/begin" and uid != self.operator_uid:
-                raise Bad("not_eligible", "Sas On must be requested by the operator")
+            if op in ("sas/begin", "sas/renew") and uid != self.operator_uid:
+                raise Bad("not_eligible", "Sas transitions must be requested by the operator")
             if role == "web":
                 if op not in WEB_OPS:
                     raise Bad("not_eligible", "op")
@@ -1296,11 +1313,11 @@ class Gate:
                     raise Bad("desk_only", "the desk key approves through the touch service only")
             elif op not in OPERATOR_OPS + (SIGNER_OPS if role == "signer" else ()):
                 raise Bad("not_eligible", "op")
-            if op == "sas/begin":
-                return self.op_sas_begin(msg["body"], conn=conn)
+            if op in ("sas/begin", "sas/renew"):
+                return self.op_sas_begin(msg["body"], conn=conn, purpose="renew" if op == "sas/renew" else "on")
             return getattr(self, "op_" + op.replace("/", "_"))(msg["body"])
         except Bad as e:
-            return {"v": 1, "ok": False, "reason": e.reason, "text": printable(e.text, 200)}
+            return {"v": 1, "ok": False, "reason": e.reason, "text": printable(e.text, 200), **e.details}
         except av.Refused as e:
             return {"v": 1, "ok": False, "reason": e.reason}
         except canon.CanonError:

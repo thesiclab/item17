@@ -112,7 +112,6 @@ def _sas_paths(b, s):
     units = {
         "sas.service": names["SAS_UNIT"],
         "sas-elevate.service": names["SAS_ELEVATE_UNIT"],
-        "sas-stop.timer": f"{s.prefix}-sas-stop.timer",
         "sas-stop.service": f"{s.prefix}-sas-stop.service",
     }
     vault = bool(s.v("sas", "vault_provider"))
