@@ -10,7 +10,7 @@
     "directory": "./site",
     "html_handling": "auto-trailing-slash",
     "binding": "ASSETS",
-    "run_worker_first": ["/u/m.js", "/u/c"]
+    "run_worker_first": ["/u/c"]
   },
   "routes": [
     { "pattern": "item17.thesiclab.ai", "custom_domain": true }

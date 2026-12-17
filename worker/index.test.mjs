@@ -14,42 +14,15 @@ function intercept(t, handler) {
   t.mock.method(globalThis, 'fetch', handler);
 }
 
-test('script GET uses the fixed upstream and passes only script request and response headers', async (t) => {
-  let calls = 0;
-  intercept(t, (url, init) => {
-    calls++;
-    assert.equal(url, 'https://mabus.ai/u/m.js');
-    assert.equal(init.method, 'GET');
-    assert.equal(init.redirect, 'manual');
-    assert.equal(init.body, undefined);
-    assert.deepEqual(Object.fromEntries(init.headers), { 'user-agent': 'Test browser' });
-    return new Response('// tracker', {
-      headers: {
-        'Content-Type': 'text/javascript',
-        'Cache-Control': 'public, max-age=60',
-        ETag: '"tracker"',
-        'Set-Cookie': 'session=fixture',
-        'X-Extra': 'upstream metadata',
-      },
-    });
+test('collector discards requests declaring Do Not Track before sending visitor data', async (t) => {
+  intercept(t, () => assert.fail('Do Not Track request reached upstream'));
+  const request = new Request(`${site}/u/c`, {
+    method: 'POST',
+    body: '{"type":"event"}',
+    headers: { DNT: '1', 'CF-Connecting-IP': '192.0.2.42', 'User-Agent': 'Test browser' },
   });
-
-  const response = await worker.fetch(new Request(`${site}/u/m.js?ignored=yes`, {
-    headers: {
-      ...extraHeaders,
-      'User-Agent': 'Test browser',
-      'Content-Type': 'text/plain',
-      'x-umami-cache': 'collector-only',
-    },
-  }));
-  assert.equal(calls, 1);
-  assert.equal(response.status, 200);
-  assert.equal(await response.text(), '// tracker');
-  assert.deepEqual(Object.fromEntries(response.headers), {
-    'content-type': 'text/javascript',
-    'cache-control': 'public, max-age=60',
-    etag: '"tracker"',
-  });
+  const response = await worker.fetch(request);
+  assert.equal(response.status, 204);
 });
 
 test('collector POST streams the original body and forwards only trusted IP and protocol headers', async (t) => {
@@ -112,7 +85,7 @@ test('collector does not invent optional headers or expose upstream redirect and
 
 test('other paths go to ASSETS without changing the request or response', async (t) => {
   intercept(t, () => assert.fail('unexpected upstream fetch'));
-  for (const path of ['/', '/proof.html?view=full', '/u/m.js/', '/u/c/extra']) {
+  for (const path of ['/', '/proof.html?view=full', '/u/m.js?ignored=yes', '/u/m.js/', '/u/c/extra']) {
     const request = new Request(site + path, { headers: extraHeaders });
     const asset = new Response('static asset');
     const env = { ASSETS: { fetch(original) {
@@ -123,17 +96,11 @@ test('other paths go to ASSETS without changing the request or response', async 
   }
 });
 
-test('wrong methods return 405 with the route-specific Allow header without fetching', async (t) => {
+test('collector rejects other methods without fetching', async (t) => {
   intercept(t, () => assert.fail('unexpected upstream fetch'));
-  const env = { ASSETS: { fetch() { assert.fail('unexpected asset fetch'); } } };
-  for (const [path, allow, methods] of [
-    ['/u/m.js', 'GET', ['HEAD', 'POST', 'OPTIONS']],
-    ['/u/c', 'POST', ['GET', 'HEAD', 'OPTIONS']],
-  ]) {
-    for (const method of methods) {
-      const response = await worker.fetch(new Request(site + path, { method }), env);
-      assert.equal(response.status, 405, `${method} ${path}`);
-      assert.equal(response.headers.get('Allow'), allow);
-    }
+  for (const method of ['GET', 'HEAD', 'OPTIONS']) {
+    const response = await worker.fetch(new Request(`${site}/u/c`, { method }));
+    assert.equal(response.status, 405, method);
+    assert.equal(response.headers.get('Allow'), 'POST');
   }
 });
