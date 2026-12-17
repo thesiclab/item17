@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark light">
-  <meta name="description" content="What’s in Item 17 v0.1, what runs on the reference box, and what contributors can work on next.">
+  <meta name="description" content="What shipped in Item 17 Framework v0.1.0, what runs on the reference box, and what contributors can work on next.">
   <title>Roadmap — Item 17</title>
   <link rel="stylesheet" href="site.css">
   <script src="site.js" defer></script>
@@ -26,19 +26,19 @@
     <div class="roadmap-hero">
       <p class="label"><span class="signal" aria-hidden="true"></span> Item 17 / development ledger</p>
       <h1>Roadmap.</h1>
-      <p class="lede">What’s in v0.1, what runs on the reference box, and where contributors can help.</p>
+      <p class="lede">What shipped in v0.1.0, what runs on the reference box, and where contributors can help.</p>
       <!-- CONTRIBUTING.md first two paragraphs. -->
       <div class="actions">
-        <a class="button primary" href="https://github.com/thesiclab/item17/blob/main/docs/quickstart.md">Read the quickstart <span aria-hidden="true">↗</span></a>
+        <a class="button primary" href="https://github.com/thesiclab/item17/releases/tag/v0.1.0">Read the release notes <span aria-hidden="true">↗</span></a>
         <a class="button" href="https://github.com/thesiclab/item17/issues">Find an issue <span aria-hidden="true">↗</span></a>
       </div>
     </div>
 
     <section class="panel ledger-phase" aria-labelledby="shipped">
       <header class="phase-header">
-        <!-- README.md Status; CHANGELOG.md §0.1.0 (unreleased). -->
-        <h2 id="shipped">Shipped in the repo · v0.1</h2>
-        <p>Available from source. v0.1 is unreleased.</p>
+        <!-- v0.1.0 release notes. -->
+        <h2 id="shipped">Shipped in v0.1.0</h2>
+        <p>The first public standalone release is available as signed source. Both the fresh-install and migration walkthroughs ran end to end on a fresh Ubuntu 24.04 amd64 VM. Self-tested, not independently audited.</p>
       </header>
       <div class="ledger-head" aria-hidden="true"><span>Item</span><span>Status</span><span>Issues</span><span>Evidence</span></div>
       <ul class="ledger" role="list">
@@ -75,7 +75,6 @@
       <div class="ledger-head" aria-hidden="true"><span>Item</span><span>Status</span><span>Issues</span><span>Evidence</span></div>
       <ul class="ledger" role="list">
         <li><div><h3>One manifest and one command per job</h3><p>Today: put the script in place, write the manifest, seal any credentials and run install-class.</p></div><span class="pill">Not built</span><a href="https://github.com/thesiclab/item17/issues?q=is%3Aissue+manifest">Manifest issues</a><a href="https://github.com/thesiclab/item17/blob/main/docs/limits.md#10-not-built-yet">Current limits</a></li>
-        <li><div><h3>End-to-end VM quickstart</h3><p>Run the fresh-box walkthrough from start to finish. So far it’s been run in simulation and in pieces on one real box.</p></div><span class="pill">Not run</span><a href="https://github.com/thesiclab/item17/issues?q=is%3Aissue+quickstart">Quickstart issues</a><a href="https://github.com/thesiclab/item17/blob/main/docs/quickstart.md">Current walkthrough</a></li>
         <li><div><h3>Distribution packages</h3><p>No .deb, .rpm or per-distribution builds. Debian 13 and Fedora 41+ are untested; only Ubuntu 24.04 has been tested.</p></div><span class="pill">Not built</span><a href="https://github.com/thesiclab/item17/issues?q=is%3Aissue+distribution">Distribution issues</a><a href="https://github.com/thesiclab/item17/blob/main/docs/limits.md#9-where-it-runs">Where it runs</a></li>
       </ul>
     </section>
@@ -95,8 +94,8 @@
   </main>
   <footer class="shell footer">
     <!-- README.md opening credit and License. -->
-    <p>By <a href="https://thesiclab.mabus.ai">The SiC Lab</a> (Dan Pittman &amp; Mabus)</p>
-    <nav aria-label="Footer"><a href="https://github.com/thesiclab/item17">GitHub</a><a href="https://thesiclab.mabus.ai/projects/item-17-framework/">Reference-box guide</a><a href="https://github.com/thesiclab/item17/blob/main/SECURITY.md">SECURITY.md</a><a href="https://github.com/thesiclab/item17/blob/main/CONTRIBUTING.md">Contributing: every change starts as an issue</a></nav>
+    <p>By <a href="https://thesiclab.ai/">The SiC Lab</a> (Dan Pittman &amp; Mabus)</p>
+    <nav aria-label="Footer"><a href="https://github.com/thesiclab/item17">GitHub</a><a href="https://github.com/thesiclab/item17/blob/main/docs/real-box.md">Reference-box guide</a><a href="https://trailcam.sh/">Trailcam</a><a href="https://essence.mabus.ai/">Essence</a><a href="https://github.com/thesiclab/item17/blob/main/SECURITY.md">SECURITY.md</a><a href="https://github.com/thesiclab/item17/blob/main/CONTRIBUTING.md">Contributing: every change starts as an issue</a></nav>
     <p class="sassy-foot"><span role="img" aria-label="Sassy the Sasquatch">🫈</span> Root waits for a touch. Sassy checks the timer.</p>
   </footer>
 </body>
