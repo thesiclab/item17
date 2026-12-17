@@ -1,0 +1,2 @@
+# False positive: GH_TOKEN is assigned a runtime value, not a hardcoded credential.
+33cff2c2a15a17ac957b2c8a760d3f51147c2e32:common/github_client.py:generic-api-key:166
