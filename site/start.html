@@ -27,7 +27,8 @@
     <p class="label">Try it / fresh VM or migration</p>
     <!-- README.md Requirements and Two ways in; docs/quickstart.md introduction and steps 0–3; docs/existing-setup.md §§1–4. -->
     <h1 id="start-title">Get started</h1>
-    <p>Start with the standalone <a href="https://github.com/thesiclab/item17/releases/tag/v0.1.0">Item 17 Framework v0.1.0 release</a>, which works without Trailcam or Essence. GitHub has the signed source archive and verification instructions.</p>
+    <p>The standalone <a href="https://github.com/thesiclab/item17/releases/tag/v0.1.0">Item 17 Framework v0.1.0 release</a> works without Trailcam or Essence.</p>
+    <p>For both walkthroughs, verify <code>item17-0.1.0.tar.gz</code> using the release’s signing key and checksum instructions before unpacking it. In the quickstart’s “Get the code” step, skip the clone and <code>cd item17</code> lines. Instead, enter the verified <code>item17-0.1.0/</code> directory and continue with <code>tools/fetch-agentgateway.sh</code>.</p>
     <aside class="panel requirements" aria-labelledby="requirements-title">
       <h3 id="requirements-title">Will it run on my box?</h3>
       <ul class="host-checks">
@@ -41,7 +42,7 @@
         <li><code>cat /proc/sys/kernel/core_pattern</code> — check for a piped crash collector. The Ubuntu quickstart turns off apport because it would receive a crashing job’s memory.</li>
         <li><code>cat /etc/os-release</code> — Ubuntu 24.04 is the only tested distribution. Debian 13 and Fedora 41+ are likely to work, but are untested and preflight warns.</li>
       </ul>
-      <p>Tested on one box. Two people. No support promise.</p>
+      <p>We tested on our reference machine and in a fresh Ubuntu 24.04 amd64 VM. No outside audit or support promise.</p>
       <a href="https://github.com/thesiclab/item17/blob/main/README.md#requirements">Full requirements</a> · <a href="https://github.com/thesiclab/item17/blob/main/docs/limits.md">Limits: it boxes the jobs, not the person at the keyboard. Root is still root.</a>
     </aside>
     </section>
@@ -50,7 +51,7 @@
     <h2 id="preview-title">Take a 10-minute look without installing</h2>
     <p>This preview writes a checkout, build files and a scratch tree. It does not change your system configuration, users, firewall or running jobs.</p>
     <ol class="walkthrough">
-      <li><div class="cmd panel"><pre tabindex="0"><code id="cmd-clone">git clone https://github.com/thesiclab/item17.git &amp;&amp; cd item17</code></pre><button type="button" data-copy="cmd-clone" aria-label="Copy clone command" hidden>Copy</button></div><p>You’ll be in the source checkout.</p></li>
+      <li><div class="cmd panel"><pre tabindex="0"><code id="cmd-clone">git clone --branch v0.1.0 https://github.com/thesiclab/item17.git &amp;&amp; cd item17</code></pre><button type="button" data-copy="cmd-clone" aria-label="Copy clone command" hidden>Copy</button></div><p>This checkout is for the preview only. Skip this command if you’re already in the verified release directory.</p></li>
       <li><div class="cmd panel"><pre tabindex="0"><code id="cmd-fetch">tools/fetch-agentgateway.sh</code></pre><button type="button" data-copy="cmd-fetch" aria-label="Copy gateway fetch command" hidden>Copy</button></div><p>The script downloads agentgateway v1.7.0 to <code>vendor/</code> and checks its pinned SHA-256.</p></li>
       <li><div class="cmd panel"><pre tabindex="0"><code id="cmd-init">tools/item17 init-site ./site.toml</code></pre><button type="button" data-copy="cmd-init" aria-label="Copy site configuration command" hidden>Copy</button></div><p>You’ll get a commented local config. Set the site name, operator user and home, and <code>sender = "journal"</code>.</p></li>
       <li><div class="cmd panel"><pre tabindex="0"><code id="cmd-check">tools/item17 preflight --site ./site.toml --agw-bin ./vendor/agentgateway-v1.7.0/agentgateway-linux-amd64</code></pre><button type="button" data-copy="cmd-check" aria-label="Copy preview preflight command" hidden>Copy</button></div><p>Preflight is read-only. It reports PASS, WARN or FAIL for each check. Fix every FAIL before a real install, not as part of this look.</p>
@@ -85,7 +86,7 @@ FAIL  nft present: not found</code></pre>
 
     <section class="detail-section" aria-labelledby="migration-title">
     <h2 id="migration-title">Already running jobs? Inventory, then migrate</h2>
-    <p>The migration walkthrough also ran end to end on a fresh Ubuntu 24.04 amd64 VM for v0.1.0.</p>
+    <p>Use the same <a href="#start">verified v0.1.0 archive</a> for core setup. The migration walkthrough also ran end to end on a fresh Ubuntu 24.04 amd64 VM.</p>
     <p>After core setup, run <code>item17 inventory</code> to list candidates without changing your jobs. Then <code>item17 migrate</code> one job at a time: TEST before cutover, compare with the old job’s last run where configured, and keep the undo that puts the old job back.</p>
     <a href="https://github.com/thesiclab/item17/blob/v0.1.0/docs/existing-setup.md">Read the v0.1.0 migration guide</a>
     </section>
