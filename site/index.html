@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark light">
-  <meta name="description" content="Item 17 runs scheduled agent jobs as separate Unix users and keeps gateway credentials outside the job.">
+  <meta name="description" content="Item 17 Framework v0.1.0 runs scheduled agent jobs as separate Unix users and keeps gateway credentials outside the job.">
   <title>Item 17 — Contain scheduled agent jobs</title>
   <link rel="stylesheet" href="site.css">
   <script src="site.js" defer></script>
@@ -26,7 +26,11 @@
     <section class="shell hero" aria-labelledby="hero-title">
       <div class="hero-grid">
         <div class="hero-copy">
-          <p class="label"><span class="signal" aria-hidden="true"></span> Framework / scheduled agent jobs</p>
+          <nav aria-label="The SiC Lab tools">
+            <a href="https://trailcam.sh/">Trailcam</a>
+            <a href="index.html" aria-current="page">Item 17</a>
+            <a href="https://essence.mabus.ai/">Essence</a>
+          </nav>
           <!-- README.md lines 5–15; docs/limits.md §§3–5: private network and raw credential exceptions. -->
           <h1 id="hero-title">Contain the job.<br><span>Keep the keys.</span></h1>
           <p class="lede">Your agent’s scheduled jobs read untrusted text. A hijacked job should not get your keys or reach your NAS.</p>
@@ -36,9 +40,9 @@
             <a class="button primary" href="start.html">Get started</a>
             <a class="button" href="proof.html">See the proof</a>
           </div>
-          <!-- README.md Status and License; docs/real-box.md After. -->
-          <p class="build-status">Apache-2.0 · v0.1 · one Linux box with systemd · runs 24 jobs on ours</p>
-          <p class="subtle hero-status">Open source · unreleased · self-tested on one Ubuntu 24.04 amd64 box by two people. No outside audit.</p>
+          <!-- v0.1.0 release notes; docs/real-box.md After. -->
+          <p class="build-status">Apache-2.0 · <a href="https://github.com/thesiclab/item17/releases/tag/v0.1.0">v0.1.0 release</a> · runs 24 jobs on our reference box</p>
+          <p class="subtle hero-status">Fresh install and migration self-tested end to end in a VM on Ubuntu 24.04 amd64. No outside audit.</p>
         </div>
 
         <!-- README.md chain; operator state illustrates Item 32 on the reference box, not a v0.1 gateway state. -->
@@ -85,11 +89,17 @@
         <li><a href="start.html#preview"><span class="story-number" aria-hidden="true">06</span><span>Try it without installing<small>10-minute preview.</small></span></a></li>
       </ol>
     </section>
+    <section class="shell story" aria-labelledby="lab-title">
+      <p class="label">From The SiC Lab</p>
+      <h2 id="lab-title">The terminal, the memory, and the jobs</h2>
+      <!-- trailcam://readme.md, trailcam://essence.md, trailcam://item17.md -->
+      <p><a href="https://trailcam.sh/">Trailcam</a> is the coding agent you work with in your terminal. <a href="https://essence.mabus.ai/">Essence</a> keeps what your agent learns about you and your work in private Markdown files. Item 17 runs the jobs you leave behind. The standalone framework works without Trailcam or Essence; <a href="start.html#native-pipe">Trailcam’s native pipe</a> is a separate opt-in.</p>
+    </section>
   </main>
   <footer class="shell footer">
     <!-- README.md opening credit and License. -->
-    <p>By <a href="https://thesiclab.mabus.ai">The SiC Lab</a> (Dan Pittman &amp; Mabus)</p>
-    <nav aria-label="Footer"><a href="https://github.com/thesiclab/item17">GitHub</a><a href="https://thesiclab.mabus.ai/projects/item-17-framework/">Reference-box guide</a><a href="https://github.com/thesiclab/item17/blob/main/SECURITY.md">SECURITY.md</a><a href="https://github.com/thesiclab/item17/blob/main/CONTRIBUTING.md">Contributing: every change starts as an issue</a></nav>
+    <p>By <a href="https://thesiclab.ai/">The SiC Lab</a> (Dan Pittman &amp; Mabus)</p>
+    <nav aria-label="Footer"><a href="https://github.com/thesiclab/item17">GitHub</a><a href="https://github.com/thesiclab/item17/blob/main/docs/real-box.md">Reference-box guide</a><a href="https://trailcam.sh/">Trailcam</a><a href="https://essence.mabus.ai/">Essence</a><a href="https://github.com/thesiclab/item17/blob/main/SECURITY.md">SECURITY.md</a><a href="https://github.com/thesiclab/item17/blob/main/CONTRIBUTING.md">Contributing: every change starts as an issue</a></nav>
     <p class="sassy-foot"><span role="img" aria-label="Sassy the Sasquatch">🫈</span> Root waits for a touch. Sassy checks the timer.</p>
   </footer>
 </body>

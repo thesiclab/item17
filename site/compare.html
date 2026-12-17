@@ -72,14 +72,15 @@
       <details><summary>The agent at the keyboard still has root. What’s the point?</summary><p>Yes, the operator session in v0.1 is root-equivalent by design. Item 17 protects the box from jobs that read untrusted text, not from that session. Item 32 puts a hardware touch and a time limit on the operator’s root.</p></details>
       <details><summary>Why is the Claude token in the job?</summary><p>We pass the subscription token through because making a gateway swap in a consumer token leans against the provider’s terms. Each class uses its own separately revocable token. With an API key or workload identity federation, the gateway can hold the credential instead.</p></details>
       <details><summary>Can a job send data out through an allowed route?</summary><p>Yes. The gate matches secret shapes, not meaning. Keep grants narrow and watch the request volume per class.</p></details>
-      <details><summary>Who reviewed this, and does it run anywhere else?</summary><p>No outside audit. We self-tested on one Ubuntu 24.04 amd64 box, with kernel 6.8 and systemd 255. Some systemd directives silently do nothing on that build, so the generator never writes them. Try a throwaway VM and <a href="https://github.com/thesiclab/item17/issues/new/choose">report what breaks</a>.</p></details>
+      <details><summary>Who tested this, and where?</summary><p>No outside audit. For <a href="https://github.com/thesiclab/item17/releases/tag/v0.1.0">v0.1.0</a> we self-tested both a fresh install and a migration end to end on a fresh Ubuntu 24.04 amd64 VM, separately from the <a href="proof.html">Pilot B test on our reference box</a>. Ubuntu 24.04 amd64 is the only tested platform. Try a throwaway VM and <a href="https://github.com/thesiclab/item17/issues/new/choose">report what breaks</a>.</p></details>
+      <details><summary>Do I need Trailcam or Essence?</summary><p>No. Item 17 can run scheduled jobs on its own. <a href="https://trailcam.sh/">Trailcam</a> is an interactive coding agent and <a href="https://essence.mabus.ai/">Essence</a> keeps memory across sessions. <a href="start.html#native-pipe">Trailcam’s optional native pipe</a> isn’t the standalone framework install or migration.</p></details>
     </div>
     </section>
   </main>
   <footer class="shell footer">
     <!-- README.md opening credit and License. -->
-    <p>By <a href="https://thesiclab.mabus.ai">The SiC Lab</a> (Dan Pittman &amp; Mabus)</p>
-    <nav aria-label="Footer"><a href="https://github.com/thesiclab/item17">GitHub</a><a href="https://thesiclab.mabus.ai/projects/item-17-framework/">Reference-box guide</a><a href="https://github.com/thesiclab/item17/blob/main/SECURITY.md">SECURITY.md</a><a href="https://github.com/thesiclab/item17/blob/main/CONTRIBUTING.md">Contributing: every change starts as an issue</a></nav>
+    <p>By <a href="https://thesiclab.ai/">The SiC Lab</a> (Dan Pittman &amp; Mabus)</p>
+    <nav aria-label="Footer"><a href="https://github.com/thesiclab/item17">GitHub</a><a href="https://github.com/thesiclab/item17/blob/main/docs/real-box.md">Reference-box guide</a><a href="https://trailcam.sh/">Trailcam</a><a href="https://essence.mabus.ai/">Essence</a><a href="https://github.com/thesiclab/item17/blob/main/SECURITY.md">SECURITY.md</a><a href="https://github.com/thesiclab/item17/blob/main/CONTRIBUTING.md">Contributing: every change starts as an issue</a></nav>
     <p class="sassy-foot"><span role="img" aria-label="Sassy the Sasquatch">🫈</span> Root waits for a touch. Sassy checks the timer.</p>
   </footer>
 </body>
