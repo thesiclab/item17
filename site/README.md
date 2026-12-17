@@ -1,6 +1,6 @@
 # Item 17 public site
 
-The five plain static pages are `index.html` (Home), `proof.html`, `start.html`, `compare.html`, and `roadmap.html`. They share `site.css`, `site.js`, navigation, and footer links. Copy the contents of this directory to a web root and serve with any static server. There is no build, package install, third-party asset, or analytics configuration.
+The five plain static pages are `index.html` (Home), `proof.html`, `start.html`, `compare.html`, and `roadmap.html`. They share `site.css`, `site.js`, navigation, and footer links. Copy the contents of this directory to a web root and serve with any static server. There is no build or package install. Self-hosted Umami analytics uses same-origin endpoints handled by the production Worker; a plain static preview does not serve them.
 
 ## Deploy
 

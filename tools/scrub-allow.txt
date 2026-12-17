@@ -19,6 +19,11 @@ README.md	*	thesiclab.mabus.ai	the published write-up (the guide) this repositor
 site/*.html	*	thesiclab.ai	public lab credit in the site footer
 site/*.html	*	trailcam.sh	public Trailcam product site
 site/*.html	*	essence.mabus.ai	public Essence product site
+site/*.html	11	item17.thesiclab.ai	public analytics domain on the script tag
+site/*.html	11	3b03572a26cc	last segment of the public Umami website UUID, not a MAC address
+site/_headers	2	item17.thesiclab.ai	public same-origin analytics collector in CSP
+worker/index.mjs	1	mabus.ai	public upstream for the two proxied analytics endpoints
+worker/index.test.mjs	*	mabus.ai	public upstream verified by intercepted fetch tests
 NOTICE	1	thesiclab.mabus.ai	the credit line: the lab's site
 manifest/schema.py	*	github.io	the shared-hosting and public-suffix list the fetch route refuses
 manifest/schema.py	*	gitlab.io	the shared-hosting and public-suffix list the fetch route refuses
