@@ -9,7 +9,7 @@ name: Deploy site
 on:
   push:
     branches: [main]
-    paths: ["site/**", "wrangler.jsonc", ".github/workflows/deploy-site.yml"]
+    paths: ["site/**", "worker/index.mjs", "wrangler.jsonc", ".github/workflows/deploy-site.yml"]
   workflow_dispatch:
 
 permissions:
