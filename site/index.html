@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark light">
-  <meta name="description" content="Item 17 Framework v0.1.0 runs scheduled agent jobs as separate Unix users and keeps gateway credentials outside the job.">
+  <meta name="description" content="Item 17 runs agent jobs as separate Unix users and keeps gateway credentials outside the job.">
   <title>Item 17 — Contain scheduled agent jobs</title>
   <link rel="stylesheet" href="site.css">
   <script src="site.js" defer></script>
@@ -17,7 +17,8 @@
     <nav aria-label="Main">
       <a href="index.html" aria-current="page">Home</a>
       <a href="proof.html">Proof</a>
-      <a href="start.html">Get started</a>
+      <a href="start.html">Install</a>
+      <a href="doors.html">Doors</a>
       <a href="compare.html">Compare</a>
       <a href="roadmap.html">Roadmap</a>
       <a href="https://github.com/thesiclab/item17">GitHub</a>
@@ -32,26 +33,24 @@
             <a href="index.html" aria-current="page">Item 17</a>
             <a href="https://essence.mabus.ai/">Essence</a>
           </nav>
-          <!-- README.md lines 5–15; docs/limits.md §§3–5: private network and raw credential exceptions. -->
           <h1 id="hero-title">Contain the job.<br><span>Keep the keys.</span></h1>
           <p class="lede">Your agent’s scheduled jobs read untrusted text. A hijacked job should not get your keys or reach your NAS.</p>
           <p>Item 17 gives each job class (one kind of job and what it may do, defined in a TOML file) its own Linux user. By default, a class has a private network and one way out: a gateway that adds its own API key outside the job.</p>
           <p class="subtle">Some jobs still hold a key of their own or use the host network. <a href="proof.html#limits">Read the limits</a>.</p>
           <div class="actions">
-            <a class="button primary" href="start.html">Get started</a>
+            <a class="button primary" href="start.html">Install Item 17</a>
+            <a class="button" href="doors.html">Add a door</a>
             <a class="button" href="proof.html">See the proof</a>
           </div>
-          <!-- v0.1.0 release notes; docs/real-box.md After. -->
-          <p class="build-status">Apache-2.0 · <a href="https://github.com/thesiclab/item17/releases/tag/v0.1.0">v0.1.0 release</a> · runs 24 jobs on our reference box</p>
-          <p class="subtle hero-status">Fresh install and migration self-tested end to end in a VM on Ubuntu 24.04 amd64. No outside audit.</p>
+          <p class="build-status">Apache-2.0 · <a href="https://github.com/thesiclab/item17/releases/tag/v0.2.0">v0.2.0 release</a></p>
+          <p class="subtle hero-status">No doors ship built in. Choose a template or write your own.</p>
         </div>
 
-        <!-- README.md chain; operator state illustrates Item 32 on the reference box, not a v0.1 gateway state. -->
         <figure class="panel request-flow" id="request-flow" data-state="allowed">
           <div class="panel-bar"><span>Request path</span><span>Private-network class</span></div>
           <svg class="request-svg" viewBox="0 0 414 146" role="img" aria-labelledby="request-title request-desc">
             <title id="request-title">Request path from the job to an upstream service</title>
-            <desc id="request-desc">The job reaches the bridge, then the gate. A permitted request continues via agentgateway to the service. A refused request ends at the gate. Waiting illustrates operator approval on the reference box, not a v0.1 gateway state.</desc>
+            <desc id="request-desc">The job reaches the bridge, then the gate. A permitted request continues via agentgateway to the service. A refused request ends at the gate. Some requests need operator approval before they continue.</desc>
             <defs><marker id="request-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto"><path d="M0 0l8 4-8 4z"/></marker></defs>
             <path class="wire request-in" d="M94 30H134" marker-end="url(#request-arrow)"/>
             <path class="wire request-in" d="M234 30H274" marker-end="url(#request-arrow)"/>
@@ -73,7 +72,7 @@
             <ul class="state-key">
               <li><strong class="good">Allowed:</strong> the request continues to the service.</li>
               <li><strong class="wall">Refused:</strong> the request stops at the gate.</li>
-              <li><strong>Waiting for the operator:</strong> Item 32 on the reference box, not a v0.1 gateway state.</li>
+              <li><strong>Waiting for the operator:</strong> the door’s approval tier requires approval.</li>
             </ul>
           </figcaption>
         </figure>
@@ -85,22 +84,22 @@
         <li><a href="proof.html#injection-title"><span class="story-number" aria-hidden="true">01</span><span>An agent job reads a prompt injection<small>~50 user units shared one passwordless-sudo account before Item 17.</small></span></a></li>
         <li><a href="proof.html#chain"><span class="story-number" aria-hidden="true">02</span><span>The gateway key stays outside the job<small>15 minutes by default for a job token.</small></span></a></li>
         <li><a href="proof.html#proof"><span class="story-number" aria-hidden="true">03</span><span>Probe the boundary inside a real job<small>89 refusals in one probe.</small></span></a></li>
-        <li><a href="start.html#grant-title"><span class="story-number" aria-hidden="true">04</span><span>Give a weekday digest just what it needs<small>1 Telegram topic in the grant.</small></span></a></li>
+        <li><a href="doors.html"><span class="story-number" aria-hidden="true">04</span><span>Give a job just the service access it needs<small>Start with one read-only operation.</small></span></a></li>
         <li><a href="proof.html#limits"><span class="story-number" aria-hidden="true">05</span><span>See where job isolation stops<small>24 hours max for Sas Mode root on the reference box.</small></span></a></li>
-        <li><a href="start.html#preview"><span class="story-number" aria-hidden="true">06</span><span>Try it without installing<small>10-minute preview.</small></span></a></li>
+        <li><a href="start.html"><span class="story-number" aria-hidden="true">06</span><span>Install Item 17<small>With Trailcam or standalone.</small></span></a></li>
       </ol>
     </section>
     <section class="shell story" aria-labelledby="lab-title">
       <p class="label">From The SiC Lab</p>
       <h2 id="lab-title">The terminal, the memory, and the jobs</h2>
       <!-- trailcam://readme.md, trailcam://essence.md, trailcam://item17.md -->
-      <p><a href="https://trailcam.sh/">Trailcam</a> is the coding agent you work with in your terminal. <a href="https://essence.mabus.ai/">Essence</a> keeps what your agent learns about you and your work in private Markdown files. Item 17 runs the jobs you leave behind. The standalone framework works without Trailcam or Essence; <a href="start.html#native-pipe">Trailcam’s native pipe</a> is a separate opt-in.</p>
+      <p><a href="https://trailcam.sh/">Trailcam</a> is the coding agent you work with in your terminal. <a href="https://essence.mabus.ai/">Essence</a> keeps what your agent learns about you and your work in private Markdown files. Item 17 runs the jobs you leave behind. <a href="start.html#native-pipe">Install with Trailcam</a> as an opt-in, or <a href="start.html#standalone">install standalone</a> without Trailcam or Essence.</p>
     </section>
   </main>
   <footer class="shell footer">
     <!-- README.md opening credit and License. -->
     <p>By <a href="https://thesiclab.ai/">The SiC Lab</a> (Dan Pittman &amp; Mabus)</p>
-    <nav aria-label="Footer"><a href="https://github.com/thesiclab/item17">GitHub</a><a href="https://github.com/thesiclab/item17/blob/main/docs/real-box.md">Reference-box guide</a><a href="https://trailcam.sh/">Trailcam</a><a href="https://essence.mabus.ai/">Essence</a><a href="https://github.com/thesiclab/item17/blob/main/SECURITY.md">SECURITY.md</a><a href="https://github.com/thesiclab/item17/blob/main/CONTRIBUTING.md">Contributing: every change starts as an issue</a></nav>
+    <nav aria-label="Footer"><a href="https://github.com/thesiclab/item17">GitHub</a><a href="https://github.com/thesiclab/item17/blob/v0.1.0/docs/real-box.md">Reference-box guide</a><a href="https://trailcam.sh/">Trailcam</a><a href="https://essence.mabus.ai/">Essence</a><a href="https://github.com/thesiclab/item17/blob/main/SECURITY.md">SECURITY.md</a><a href="https://github.com/thesiclab/item17/blob/main/CONTRIBUTING.md">Contributing: every change starts as an issue</a></nav>
     <p>We use self-hosted Umami to count visits. It sets no cookies and honors your browser’s Do Not Track setting.</p>
     <p class="sassy-foot"><span role="img" aria-label="Sassy the Sasquatch">🫈</span> Root waits for a touch. Sassy checks the timer.</p>
   </footer>

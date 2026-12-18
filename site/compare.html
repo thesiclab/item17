@@ -17,7 +17,8 @@
     <nav aria-label="Main">
       <a href="index.html">Home</a>
       <a href="proof.html">Proof</a>
-      <a href="start.html">Get started</a>
+      <a href="start.html">Install</a>
+      <a href="doors.html">Doors</a>
       <a href="compare.html" aria-current="page">Compare</a>
       <a href="roadmap.html">Roadmap</a>
       <a href="https://github.com/thesiclab/item17">GitHub</a>
@@ -32,11 +33,11 @@
       <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Capability</th><th scope="col" role="columnheader">Item 17</th><th scope="col" role="columnheader">Broker / SDK libraries</th><th scope="col" role="columnheader">Secret managers</th></tr></thead>
       <tbody role="rowgroup">
         <tr role="row"><th scope="row" role="rowheader">OS-level isolation per job (own uid, own network namespace)</th><td role="cell"><span aria-hidden="true">Item 17</span>Yes; documented host-network exceptions.</td><td role="cell"><span aria-hidden="true">Broker / SDK libraries</span>No: run in the agent’s process.</td><td role="cell"><span aria-hidden="true">Secret managers</span>No.</td></tr>
-        <tr role="row"><th scope="row" role="rowheader">Agent never holds the upstream credential</th><td role="cell"><span aria-hidden="true">Item 17</span>Partly: gateway routes yes, raw-credential classes no.</td><td role="cell"><span aria-hidden="true">Broker / SDK libraries</span>Partly: brokered mode yes, local mode no.</td><td role="cell"><span aria-hidden="true">Secret managers</span>No: the app reads the secret.</td></tr>
+        <tr role="row"><th scope="row" role="rowheader">Agent never holds the upstream credential</th><td role="cell"><span aria-hidden="true">Item 17</span>Partly: door credentials stay in the gateway; raw credentials do not.</td><td role="cell"><span aria-hidden="true">Broker / SDK libraries</span>Partly: brokered mode yes, local mode no.</td><td role="cell"><span aria-hidden="true">Secret managers</span>No: the app reads the secret.</td></tr>
         <tr role="row"><th scope="row" role="rowheader">Egress limited to approved verbs</th><td role="cell"><span aria-hidden="true">Item 17</span>Yes: through the gate.</td><td role="cell"><span aria-hidden="true">Broker / SDK libraries</span>Partly: per-API scopes.</td><td role="cell"><span aria-hidden="true">Secret managers</span>No.</td></tr>
         <tr role="row"><th scope="row" role="rowheader">Works for any program, not only SDK callers</th><td role="cell"><span aria-hidden="true">Item 17</span>Yes: any process in the unit.</td><td role="cell"><span aria-hidden="true">Broker / SDK libraries</span>No: needs the SDK.</td><td role="cell"><span aria-hidden="true">Secret managers</span>Yes, for storage only.</td></tr>
         <tr role="row"><th scope="row" role="rowheader">User-delegated OAuth to SaaS</th><td role="cell"><span aria-hidden="true">Item 17</span>No.</td><td role="cell"><span aria-hidden="true">Broker / SDK libraries</span>Yes: their core feature.</td><td role="cell"><span aria-hidden="true">Secret managers</span>No.</td></tr>
-        <tr role="row"><th scope="row" role="rowheader">Per-action human approval</th><td role="cell"><span aria-hidden="true">Item 17</span>Partly: live on our box; v0.2 for the framework.</td><td role="cell"><span aria-hidden="true">Broker / SDK libraries</span>Partly or on the roadmap; varies.</td><td role="cell"><span aria-hidden="true">Secret managers</span>No.</td></tr>
+        <tr role="row"><th scope="row" role="rowheader">Per-action human approval</th><td role="cell"><span aria-hidden="true">Item 17</span>Yes: window or touch, as set on the door row.</td><td role="cell"><span aria-hidden="true">Broker / SDK libraries</span>Partly or on the roadmap; varies.</td><td role="cell"><span aria-hidden="true">Secret managers</span>No.</td></tr>
         <tr role="row"><th scope="row" role="rowheader">Multi-host / hosted</th><td role="cell"><span aria-hidden="true">Item 17</span>No.</td><td role="cell"><span aria-hidden="true">Broker / SDK libraries</span>Often.</td><td role="cell"><span aria-hidden="true">Secret managers</span>Yes.</td></tr>
         <tr role="row"><th scope="row" role="rowheader">Outside audit</th><td role="cell"><span aria-hidden="true">Item 17</span>No.</td><td role="cell"><span aria-hidden="true">Broker / SDK libraries</span>Varies.</td><td role="cell"><span aria-hidden="true">Secret managers</span>Often.</td></tr>
       </tbody>
@@ -61,27 +62,24 @@
         <li>Agent-to-agent delegation and an audit log matter more than OS isolation. Check that your broker supports them.</li>
       </ul></article>
     </div>
-    <p>From a configured checkout, preflight is a read-only first step; it doesn’t install anything.</p>
-    <div class="cmd panel"><pre tabindex="0"><code id="cmd-fit">tools/item17 preflight --site ./site.toml</code></pre><button type="button" data-copy="cmd-fit" aria-label="Copy preflight command" hidden>Copy</button></div>
-    <p class="sr-only" id="copy-status" role="status"></p>
+    <p><a href="start.html#start">Check the host requirements</a> before installing.</p>
     </section>
 
     <section class="detail-section" id="faq" aria-labelledby="faq-title">
     <h2 id="faq-title">Frequently asked questions</h2>
     <div class="panel groups">
       <details><summary>Why not just Docker or bubblewrap?</summary><p>A systemd unit already combines namespaces, cgroups, seccomp and dropped capabilities for one user, with no image or extra daemon. Item 17 adds the token chain and fixed verbs; it isn’t a new sandbox.</p></details>
-      <details><summary>The agent at the keyboard still has root. What’s the point?</summary><p>Yes, the operator session in v0.1 is root-equivalent by design. Item 17 protects the box from jobs that read untrusted text, not from that session. Item 32 puts a hardware touch and a time limit on the operator’s root.</p></details>
-      <details><summary>Why is the Claude token in the job?</summary><p>We pass the subscription token through because making a gateway swap in a consumer token leans against the provider’s terms. Each class uses its own separately revocable token. With an API key or workload identity federation, the gateway can hold the credential instead.</p></details>
-      <details><summary>Can a job send data out through an allowed route?</summary><p>Yes. The gate matches secret shapes, not meaning. Keep grants narrow and watch the request volume per class.</p></details>
+      <details><summary>Does Item 17 restrict root on my machine?</summary><p>It isolates enrolled jobs, not root or any account that can already become root. <a href="https://github.com/thesiclab/item17/blob/main/docs/sas-mode.md">Sas Mode</a> is a separate, temporary operator lease.</p></details>
+      <details><summary>Can a job send data out through an allowed door?</summary><p>Yes. Door rows match methods and paths, not the meaning of the request. Keep grants and provider permissions narrow.</p></details>
       <details><summary>Who tested this, and where?</summary><p>No outside audit. For <a href="https://github.com/thesiclab/item17/releases/tag/v0.1.0">v0.1.0</a> we self-tested both a fresh install and a migration end to end on a fresh Ubuntu 24.04 amd64 VM, separately from the <a href="proof.html">Pilot B test on our reference box</a>. Ubuntu 24.04 amd64 is the only tested platform. Try a throwaway VM and <a href="https://github.com/thesiclab/item17/issues/new/choose">report what breaks</a>.</p></details>
-      <details><summary>Do I need Trailcam or Essence?</summary><p>No. Item 17 can run scheduled jobs on its own. <a href="https://trailcam.sh/">Trailcam</a> is an interactive coding agent and <a href="https://essence.mabus.ai/">Essence</a> keeps memory across sessions. <a href="start.html#native-pipe">Trailcam’s optional native pipe</a> isn’t the standalone framework install or migration.</p></details>
+      <details><summary>Do I need Trailcam or Essence?</summary><p>No. Item 17 can run scheduled jobs on its own. <a href="https://trailcam.sh/">Trailcam</a> is an interactive coding agent and <a href="https://essence.mabus.ai/">Essence</a> keeps memory across sessions. Choose <a href="start.html#native-pipe">Trailcam</a> or <a href="start.html#standalone">standalone</a> installation.</p></details>
     </div>
     </section>
   </main>
   <footer class="shell footer">
     <!-- README.md opening credit and License. -->
     <p>By <a href="https://thesiclab.ai/">The SiC Lab</a> (Dan Pittman &amp; Mabus)</p>
-    <nav aria-label="Footer"><a href="https://github.com/thesiclab/item17">GitHub</a><a href="https://github.com/thesiclab/item17/blob/main/docs/real-box.md">Reference-box guide</a><a href="https://trailcam.sh/">Trailcam</a><a href="https://essence.mabus.ai/">Essence</a><a href="https://github.com/thesiclab/item17/blob/main/SECURITY.md">SECURITY.md</a><a href="https://github.com/thesiclab/item17/blob/main/CONTRIBUTING.md">Contributing: every change starts as an issue</a></nav>
+    <nav aria-label="Footer"><a href="https://github.com/thesiclab/item17">GitHub</a><a href="https://github.com/thesiclab/item17/blob/v0.1.0/docs/real-box.md">Reference-box guide</a><a href="https://trailcam.sh/">Trailcam</a><a href="https://essence.mabus.ai/">Essence</a><a href="https://github.com/thesiclab/item17/blob/main/SECURITY.md">SECURITY.md</a><a href="https://github.com/thesiclab/item17/blob/main/CONTRIBUTING.md">Contributing: every change starts as an issue</a></nav>
     <p>We use self-hosted Umami to count visits. It sets no cookies and honors your browser’s Do Not Track setting.</p>
     <p class="sassy-foot"><span role="img" aria-label="Sassy the Sasquatch">🫈</span> Root waits for a touch. Sassy checks the timer.</p>
   </footer>
