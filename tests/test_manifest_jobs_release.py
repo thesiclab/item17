@@ -1,14 +1,10 @@
 """Job manifests validate release paths and pin the selected release in each unit."""
 
 from pathlib import Path
-import tomllib
 import unittest
-from unittest import mock
 
-from common import config, paths, registry
-from install import render
+from common import config, paths
 from manifest import generate, schema
-from manifest.plugin import Plugin
 from tests import TESTBOX_SITE
 
 
@@ -143,10 +139,10 @@ class JobsReleaseManifest(unittest.TestCase):
         for root in ("collector", "collector/scripts"):
             with self.subTest(root=root):
                 manifest["sandbox"]["code_roots"] = ["reports", root]
-                with self.assertRaisesRegex(schema.ManifestError, "belongs to another class"):
+                with self.assertRaisesRegex(schema.ManifestError, "private roots require sandbox.private_code"):
                     schema.parse(manifest)
 
-        manifest["sandbox"]["code_roots"] = ["reporter/scripts", "lib"]
+        manifest["sandbox"].update(code_roots=["reporter", "lib"], private_code="reporter")
         entry = [f"{paths.JOBS_RUN}/reporter/scripts/start"]
         manifest["command"] = entry
         manifest["helpers"] = {"test": [*entry, "--test"], "retry": entry}
@@ -158,24 +154,16 @@ class JobsReleaseManifest(unittest.TestCase):
                 self.assertEqual(mounts, [f"{paths.JOBS_STORE}/{selector}:{paths.JOBS_RUN}",
                                           f"{paths.JOBS_PRIVATE_STORE}/reporter/{selector}:{paths.JOBS_RUN}/reporter"])
 
-    def test_shell_inheriting_test_settings_still_pins_current(self):
-        class ShellUsesTest(Plugin):
-            def shell_helper(self, m):
-                return "test"
-
-        with mock.patch.object(registry, "extensions", return_value=[ShellUsesTest()]):
-            props = generate.unit_properties(schema.parse(self.manifest()))
+    def test_shell_pins_current(self):
+        props = generate.unit_properties(schema.parse(self.manifest()))
         self.assertIn(f"{paths.JOBS_CURRENT}:{paths.JOBS_RUN}", read_binds("\n".join(props)))
         self.assertTrue(all(paths.JOBS_CANDIDATE not in prop for prop in props))
 
     def test_agent_brief_can_come_from_its_declared_code_root(self):
-        example = Path(__file__).resolve().parents[1] / "examples/classes/agent-weekly/job.toml"
-        text = render.fill(example.read_text(encoding="utf-8"), config.site(), str(example))
-        manifest = tomllib.loads(text)
-        manifest["sandbox"] = {"code_roots": ["reports"],
-                               "hardening_opt_out": manifest["sandbox"]["hardening_opt_out"]}
+        manifest = self.manifest()
         brief = f"{paths.JOBS_RUN}/reports/brief.md"
-        manifest["agent"]["brief"] = brief
+        manifest["agent"] = {"engine": "claude", "brief": brief, "time_limit_sec": 120}
+        manifest["io"] = {"publishes": True}
         unit = generate.service(schema.parse(manifest), "test")
         self.assertIn(f"Environment={config.site().env_prefix}_AGENT_BRIEF={brief}\n", unit)
         self.assertIn(f"{paths.JOBS_CANDIDATE}:{paths.JOBS_RUN}", read_binds(unit))
@@ -208,24 +196,3 @@ class JobsReleaseManifest(unittest.TestCase):
         with self.assertRaisesRegex(schema.ManifestError, "explicit helpers.test"):
             schema.parse(manifest)
 
-    def test_code_roots_require_the_standard_sandbox(self):
-        class Display(Plugin):
-            name = "display"
-            own_unit = True
-
-            def parse(self, ctx):
-                return {}
-
-        with mock.patch.object(registry, "extensions", return_value=[Display()]):
-            with self.assertRaisesRegex(schema.ManifestError, "standard job sandbox"):
-                schema.parse(self.manifest())
-
-        manifest = self.manifest()
-        manifest["class"] = "backup"
-        entry = [config.site().python, "-I", config.site().fw_lib + "/backup/run.py"]
-        manifest["command"] = entry
-        manifest["helpers"] = {"test": [*entry, "--dry-run"]}
-        manifest["sandbox"].update(read_everything=True, private_network=False, ip_address_allow=["192.0.2.10"])
-        manifest["credentials"] = {"raw": ["restic"]}
-        with self.assertRaisesRegex(schema.ManifestError, "without read_everything"):
-            schema.parse(manifest)

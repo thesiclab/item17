@@ -1,10 +1,8 @@
 # Loads the @PREFIX@_agw nft table (its own table; no other table is touched).
-# Host reloads are guarded by nftables.service.d/50-@PREFIX@.conf: listeners stop
-# before the host flush and restart only after both framework tables are restored.
-# PartOf/After also order host stops and restarts before dependent listeners.
+# PartOf/After order host stops and restarts before dependent listeners.
 [Unit]
 Description=@PREFIX_TITLE@ nft rules for the agentgateway ports
-Before=@PREFIX@-agw.service @PREFIX@-adapt.service
+Before=@PREFIX@-agw.service
 After=nftables.service
 PartOf=nftables.service
 

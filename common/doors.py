@@ -75,8 +75,9 @@ class Door:
         if selected is None:
             return allowed
         wanted = set(selected)
-        if not wanted <= {r.id for r in allowed}:
-            raise DoorError(f"door {self.name}: unknown or disallowed row(s): {', '.join(sorted(wanted - {r.id for r in allowed}))}")
+        missing = wanted.difference(r.id for r in allowed)
+        if missing:
+            raise DoorError(f"door {self.name}: unknown or disallowed row(s): {', '.join(sorted(missing))}")
         return tuple(r for r in allowed if r.id in wanted)
 
     def tier_rows(self) -> list[dict]:
@@ -286,19 +287,35 @@ def _load_named(f, path: str) -> Door:
 def load_dir(directory: str | os.PathLike, *, trusted: bool = True) -> dict[str, Door]:
     """Load installed definitions; only an explicit test root may bypass root ownership checks."""
     path = Path(directory)
-    try:
-        names = sorted(path.iterdir())
-    except FileNotFoundError:
-        return {}
     out = {}
-    for entry in names:
-        if entry.suffix == ".json" and not entry.name.endswith(".probe.json"):
-            if trusted:
-                door = load(entry, installed=True)
-            else:
-                with entry.open("rb") as f:
-                    door = _load_named(f, str(entry))
+
+    def definitions(names):
+        return sorted(n for n in names if n.endswith(".json") and not n.endswith(".probe.json"))
+
+    if not trusted:
+        try:
+            names = os.listdir(path)
+        except FileNotFoundError:
+            return out
+        for name in definitions(names):
+            door = load(path / name)
             out[door.name] = door
+        return out
+
+    try:
+        with root_files.parent(str(path / "catalog")) as (directory_fd, _):
+            scan_fd = os.open(".", os.O_RDONLY | os.O_DIRECTORY, dir_fd=directory_fd)
+            try:
+                names = os.listdir(scan_fd)
+            finally:
+                os.close(scan_fd)
+            for name in definitions(names):
+                with root_files.open_file(directory_fd, name) as f:
+                    door = _load_named(f, str(path / name))
+                out[door.name] = door
+    except FileNotFoundError:
+        if out or os.path.lexists(path):
+            raise
     return out
 
 

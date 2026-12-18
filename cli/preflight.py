@@ -232,16 +232,21 @@ APPORT_HINT = ("apport: sudo systemctl disable --now apport.service (its stop se
 def core_pattern_check(host: Host) -> tuple:
     """(ok, what, found[, warn]) for res(): the rule `check` and the nightly check apply (newjob.judge_core_pattern).
     A FAIL, because every job's crash would hand its memory, tokens included, to the collector."""
-    from manifest.newjob import CORE_PATTERN, judge_core_pattern
+    CORE_PATTERN = "/proc/sys/kernel/core_pattern"
     what = "core_pattern keeps LimitCORE=0 (no collector that ignores the limit receives a job's memory)"
     pat = host.read(CORE_PATTERN)
     if pat is None:
         # this host: the file is world-readable, so not reading it is a failure; a copied tree may not have /proc
         return False, what, f"{CORE_PATTERN} not readable", os.path.realpath(host.root or "/") != "/"
-    verdict, text = judge_core_pattern(pat)
-    if verdict == "ok":
-        return True, what, pat.strip()
-    return False, what, text + ("; " + APPORT_HINT if "apport" in pat else "")
+    pattern = pat.strip()
+    if not pattern.startswith("|"):
+        return True, what, pattern
+    argv = pattern[1:].split()
+    if argv and (argv[0] == "/bin/false" or
+                 (argv[0] in ("/usr/lib/systemd/systemd-coredump", "/lib/systemd/systemd-coredump") and
+                  len(argv) > 6 and argv[6] == "%c")):
+        return True, what, pattern
+    return False, what, "a collector may bypass LimitCORE=0" + ("; " + APPORT_HINT if "apport" in pat else "")
 
 
 def report(results: list[tuple]) -> str:

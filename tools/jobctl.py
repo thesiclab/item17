@@ -28,11 +28,6 @@ def shell_command(m, shell: str = "/bin/bash") -> list[str]:
            f"--description=jobctl shell for {m.job_class}"]
     for prop in generate.unit_properties(m):
         cmd += ["-p", prop]
-    from common import registry
-    for e in registry.extensions():
-        own = e.shell_command(m, cmd, shell)
-        if own is not None:
-            return own
     if m.private_network:
         cmd += ["--", "/usr/bin/python3", "-I", f"{paths.FW_LIB}/bridge/bridge.py", "--", shell]
     else:
