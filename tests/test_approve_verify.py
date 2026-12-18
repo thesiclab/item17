@@ -22,7 +22,7 @@ from tests.helpers import ROOT
 
 OPENSSL = "/usr/bin/openssl"
 NOW = 1893600000
-RP_ID = "approve.example.com"
+RP_ID = "approve.example.invalid"
 ORIGIN = "https://" + RP_ID
 HOST = "laptop"
 

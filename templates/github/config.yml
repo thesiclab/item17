@@ -1,1 +1,0 @@
-http_unix_socket: /run/@PREFIX@-gate/github.sock

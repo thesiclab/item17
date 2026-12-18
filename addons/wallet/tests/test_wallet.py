@@ -319,7 +319,7 @@ class SignerDoorCheck(unittest.TestCase):
 class SubsJob(unittest.TestCase):
     def setUp(self):
         self.listing = {"subscriptions": {}, "due": ["hosting"], "chain_id": 84532, "token": conf.USDC[84532]}
-        self.wallet = self.enterContext(patch.object(pay.gw, "request", create=True))
+        self.wallet = self.enterContext(patch.object(pay.gw, "request"))
         self.out = self.enterContext(patch("sys.stdout"))
         self.err = self.enterContext(patch("sys.stderr"))
 

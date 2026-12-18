@@ -1,6 +1,0 @@
-# @ETC@/heal/units.toml (root 0644), rendered from site.toml [heal] restart (empty there: the framework's own services).
-# The always-on units the healer may restart when systemd gave up on them; the polkit rule 50-@PREFIX@-heal.rules is
-# rendered from the same list. Never agentgateway (the negative test stops it on purpose), never a one-shot job (a
-# restart needs Restart=always on the unit itself), never a Sas Mode unit, never a unit matching [heal] never:
-# heal/policy.py refuses them. Daily line: @HEAL_DAILY@.
-restart = @HEAL_RESTART@

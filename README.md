@@ -10,3 +10,5 @@ Item 17 gives an operator and unattended jobs controlled access to external serv
 ## Door templates
 
 Door templates are distributed separately. Review a template's destination, credential reference, caller grants, and rows before installing it.
+
+Before publishing changes, run `tools/scrub-check --allow tools/scrub-allow.txt .` to check for private data.

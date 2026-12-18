@@ -48,7 +48,7 @@ reports = ["reports-read"]
         app = ["-c", "import runpy, sys; from cli import preflight; sys.argv.pop(0); preflight.AGW_SHA256 = sys.argv.pop(0); "
                "runpy.run_path(sys.argv[0], run_name='__main__')", hashlib.sha256(self.gateway.read_bytes()).hexdigest()] \
             if args[0] == "install" else []
-        p = subprocess.run([sys.executable, *app, str(tool), *map(str, args), "--operator", OPERATOR,
+        p = subprocess.run([sys.executable, "-B", *app, str(tool), *map(str, args), "--operator", OPERATOR,
                             "--simulate", "--root", str(self.root)], cwd=REPO, input=answer + "\n", text=True,
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=8)
         self.assertEqual(p.returncode, expected, p.stdout)

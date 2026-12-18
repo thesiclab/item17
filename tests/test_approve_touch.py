@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """The desk touch service through the approval socket, with a software FIDO credential: the circle file, one touch
-for a batch, a touch of its own for the rest, and the away reminder."""
+for a batch, and a touch of its own for the rest."""
 
 import base64
 import hashlib
@@ -12,7 +12,6 @@ import threading
 from unittest import mock
 
 from adapt import approve_gate as gate, approve_touch as touch
-from alert import sender
 from common import approve_canon as canon, approve_desk as desk, approve_verify as av
 from tests.helpers import quiet_log
 from tests.test_approve_gate import Base, decide_msg

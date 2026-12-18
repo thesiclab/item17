@@ -1,4 +1,0 @@
-[Unit]
-Description=Egress-restricted rootless Docker slice for @OPERATOR@ (@DOCKER_SLICE@)
-
-[Slice]
