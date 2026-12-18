@@ -4,6 +4,7 @@ the Roles condition tree, the Safe typed data, x402 signing, the door file and t
 import base64
 import json
 import os
+import socket
 import subprocess
 import tempfile
 import threading
@@ -15,38 +16,29 @@ from unittest.mock import call, patch
 from pathlib import Path
 from types import SimpleNamespace
 
-from agentgateway import gen
-from common import config, doors, paths, tokens
-from common.httpmini import Request
-from gate import verbs
-from gate.server import Gate
-from install import render
 from jobs.wallet_subs import pay
-from manifest.schema import ManifestError, parse
-from tests.helpers import root_owned_fixture
 from tools import wallet as wallet_cli
 from wallet import conf, evm, safe as S, server, x402
 from wallet.core import Wallet
 
 A1 = "0x1111111111111111111111111111111111111111"
 A2 = "0x2222222222222222222222222222222222222222"
-FW = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
-class CliPaths(unittest.TestCase):
-    def test_site_paths_and_explicit_overrides(self):
-        s = config.loads('schema = 1\n[site]\nname = "box"\nprefix = "lab"\n[paths]\n'
-                         'wallet_config = "/etc/lab/custom.toml"\nwallet_credstore = "/etc/credstore.encrypted/lab-keys"')
-        with config.using(s), patch.object(wallet_cli, "cmd_simple", return_value=0) as command:
-            self.assertEqual(wallet_cli.main(["status"]), 0)
-            a = command.call_args.args[0]
-            self.assertEqual((a.conf, a.state), ("/etc/lab/custom.toml", "/var/lib/lab-wallet"))
-            self.assertEqual(wallet_cli.main(["--conf", "/tmp/wallet.toml", "--state", "/tmp/wallet", "status"]), 0)
-            a = command.call_args.args[0]
-            self.assertEqual((a.conf, a.state), ("/tmp/wallet.toml", "/tmp/wallet"))
-        with config.using(s), patch.object(wallet_cli, "cmd_init", return_value=0) as init:
-            self.assertEqual(wallet_cli.main(["init"]), 0)
-            self.assertEqual(init.call_args.args[0].credstore, "/etc/credstore.encrypted/lab-keys")
+def root_owned_fixture(directory):
+    fstat = os.fstat
+    directory = os.path.realpath(directory)
+
+    def checked(fd):
+        st = fstat(fd)
+        path = os.readlink(f"/proc/self/fd/{fd}")
+        if path == directory or path.startswith(directory + "/"):
+            return os.stat_result((*st[:4], 0, *st[5:]))
+        if directory.startswith(path.rstrip("/") + "/"):
+            return os.stat_result((st.st_mode & ~0o022, *st[1:4], 0, *st[5:]))
+        return st
+
+    return patch("common.root_files.os.fstat", side_effect=checked)
 
 
 class ConfigBoundary(unittest.TestCase):
@@ -56,6 +48,7 @@ class ConfigBoundary(unittest.TestCase):
         self.directory = Path(temp.name)
         self.path = self.directory / "wallet.toml"
         self.path.write_text('chain_id = 84532\n')
+        self.path.chmod(0o644)
         self.enterContext(root_owned_fixture(self.directory))
 
     def test_signer_and_setup_refuse_config_below_writable_directory(self):
@@ -281,23 +274,28 @@ class X402(unittest.TestCase):
             x402.payment(self.doc(), self.OFFER, evm.Key.new(), 84532, 1, 600, dom)
 
 
-class DoorFile(unittest.TestCase):
-    def test_example_door(self):
-        with open(os.path.join(FW, "examples", "wallet", "wallet.json")) as f:
-            doc = json.load(f)
-        d = doors.parse(doc)
-        self.assertEqual(d.rows_for("POST", "/x402"), ["wallet-pay"])
-        self.assertEqual(d.rows_for("GET", "/status"), ["wallet-read"])
-
-    def test_money_only_for_loopback(self):
-        with open(os.path.join(FW, "examples", "wallet", "wallet.json")) as f:
-            doc = json.load(f)
-        for over in ({"money": False}, {"upstream": "https://api.example.com"}, {"money": "yes"}):
-            with self.assertRaises(doors.DoorError, msg=over):
-                doors.parse(dict(doc, **over))
-
-
 class SignerDoorCheck(unittest.TestCase):
+    def test_unix_signer_requires_the_gateway_bearer(self):
+        with tempfile.TemporaryDirectory() as d, socket.socket(socket.AF_UNIX) as listener:
+            path = f"{d}/signer.sock"
+            listener.bind(path)
+            listener.listen()
+            w = Wallet(conf.parse({}), evm.Key.new(), d, rpc=evm.Rpc("http://127.0.0.1:9"))
+            with server.make_server(w, 0, "fixture", socket_fd=listener.detach()) as srv:
+                worker = threading.Thread(target=srv.serve_forever)
+                worker.start()
+                try:
+                    for auth, expected in (("wrong", 401), ("fixture", 200)):
+                        with socket.socket(socket.AF_UNIX) as conn:
+                            conn.settimeout(5)
+                            conn.connect(path)
+                            conn.sendall(f"GET /subs HTTP/1.0\r\nAuthorization: Bearer {auth}\r\n\r\n".encode())
+                            with conn.makefile("rb") as answer:
+                                self.assertEqual(int(answer.readline().split()[1]), expected)
+                finally:
+                    srv.shutdown()
+                    worker.join()
+
     def test_refuses_without_the_door_secret(self):
         with tempfile.TemporaryDirectory() as d:
             w = Wallet(conf.parse({}), evm.Key.new(), d, rpc=evm.Rpc("http://127.0.0.1:9"))
@@ -318,136 +316,44 @@ class SignerDoorCheck(unittest.TestCase):
                 srv.server_close()
 
 
-class SubsRoute(unittest.TestCase):
-    """Route wallet-subs (the wallet-subs job class): two fixed calls, nothing the job sends reaches the signer."""
-
-    def site(self, port: bool = True):
-        with open(os.path.join(FW, "examples", "site.toml"), encoding="utf-8") as f:
-            text = f.read()
-        if port:
-            text = text.replace("fetch_shim = 15130\n", "fetch_shim = 15130\nwallet = 15140\n", 1)
-        text += '\n[telegram.targets]\nwallet-subs = { chat_id = "-1001234567890", topic = 107 }\n'
-        return config.loads(text, "wallet-site.toml")
-
-    def test_the_gate_builds_only_the_two_calls(self):
-        def req(path, method="POST", body=b"{}"):
-            return Request(method, path, "HTTP/1.1", [("content-type", "application/json")], body)
-
-        up = verbs.wallet_subs(req("/wallet-subs/pay-due", body=b'{"to": "0xabc"}'), {})
-        self.assertEqual((up.method, up.path, up.body, up.headers), ("POST", "/wallet-subs/pay-due", b"", []))
-        self.assertEqual(verbs.wallet_subs(req("/wallet-subs/list"), {}).method, "GET")
-        for r, status in ((req("/wallet-subs/send"), 404), (req("/wallet-subs/pay-due", "GET"), 404),
-                          (req("/wallet-subs/pay-due?x=1"), 404), (req("/wallet-subs/list", body=b"x" * 65), 413)):
-            with self.assertRaises(verbs.Reject) as cm:
-                verbs.wallet_subs(r, {})
-            self.assertEqual(cm.exception.status, status)
-        self.assertEqual(verbs.route_for("/wallet-subs/pay-due"), "wallet-subs")
-
-    def test_only_the_wallet_subs_identity_can_authorize_either_call(self):
-        signer = tokens.Signer(tokens.generate_key())
-        gate = Gate(signer.keyset)
-        for cls in ("wallet-subs", "another-job", doors.session_class()):
-            token = signer.sign(tokens.build_claims(tokens.MintRequest(
-                cls, "test.service", 20080, ["wallet-subs"], {"wallet-subs": {}})))
-            for verb, method in (("list", "GET"), ("pay-due", "POST")):
-                with self.subTest(cls=cls, verb=verb):
-                    path = f"/wallet-subs/{verb}"
-                    req = Request("POST", path, "HTTP/1.1", [(paths.TOKEN_HEADER, token)], b"{}")
-                    if cls == "wallet-subs":
-                        self.assertEqual(gate.authorize(req, 20080)[1].method, method)
-                    else:
-                        with self.assertRaises(verbs.Reject) as cm:
-                            gate.authorize(req, 20080)
-                        self.assertEqual(cm.exception.status, 403)
-
-    def test_another_class_cannot_declare_the_signer_route(self):
-        with config.using(self.site()):
-            src = Path(FW) / "examples/classes/wallet-subs/job.toml"
-            doc = tomllib.loads(render.fill(src.read_text(), config.site(), str(src)))
-            with self.assertRaisesRegex(ManifestError, "only the wallet-subs job"):
-                parse(dict(doc, **{"class": "another-job"}))
-
-    def test_gateway_routes_carry_the_door_secret_to_the_signer(self):
-        with config.using(self.site()):
-            src = Path(FW) / "examples/classes/wallet-subs/job.toml"
-            m = parse(tomllib.loads(render.fill(src.read_text(), config.site(), str(src))), source=str(src))
-            routes = {r["name"]: r for r in gen.generate({m.job_class: m}, creds_dir="/run/c")["routes"]}
-            expected_sub = m.sub
-            self.assertEqual(gen.required_credentials({m.job_class: m})["wallet"]["routes"], ["wallet-subs"])
-        for name, method, path in (("wallet-subs-list", "GET", "/subs"),
-                                   ("wallet-subs-pay-due", "POST", "/subs/pay-due")):
-            r = routes[name]
-            self.assertEqual(r["matches"], [{"path": {"exact": "/" + name.replace("wallet-subs-", "wallet-subs/")},
-                                             "method": method}])
-            self.assertEqual(r["policies"]["urlRewrite"], {"path": {"full": path}})
-            self.assertIn(f'(jwt.sub in ["{expected_sub}"])', r["policies"]["authorization"]["rules"][0]["require"])
-            b = r["backends"][0]
-            self.assertEqual(b["host"], "127.0.0.1:15140")
-            self.assertEqual(b["policies"]["backendAuth"]["key"]["value"]["file"], "/run/c/wallet")
-        with config.using(self.site(port=False)), self.assertRaises(ValueError):
-            gen.generate({m.job_class: m}, creds_dir="/run/c")
-
-
 class SubsJob(unittest.TestCase):
     def setUp(self):
-        self.listing = {"subscriptions": {}, "due": [], "chain_id": 84532, "token": conf.USDC[84532]}
-        self.send = self.enterContext(patch.object(pay.gw, "telegram_send"))
-        self.wallet = self.enterContext(patch.object(pay.gw, "wallet_subs"))
-        self.enterContext(patch("sys.stderr"))
+        self.listing = {"subscriptions": {}, "due": ["hosting"], "chain_id": 84532, "token": conf.USDC[84532]}
+        self.wallet = self.enterContext(patch.object(pay.gw, "request", create=True))
+        self.out = self.enterContext(patch("sys.stdout"))
+        self.err = self.enterContext(patch("sys.stderr"))
 
-    def run_batch(self, results):
-        self.wallet.side_effect = [self.listing, {"results": results}]
-        status = pay.main([])
-        self.assertEqual([c.args for c in self.wallet.call_args_list], [("list",), ("pay-due",)])
-        return status
+    @staticmethod
+    def answer(body):
+        return 200, {}, json.dumps(body).encode()
 
-    def test_each_payment_gets_its_own_receipt(self):
-        tx1, tx2 = "0x" + "12" * 32, "0x" + "34" * 32
-        self.assertEqual(self.run_batch([{"ok": True, "paid": "hosting", "amount": "4.25", "tx": tx1},
-                                         {"ok": True, "paid": "backup", "amount": "3", "tx": tx2}]), 0)
-        self.assertEqual(self.send.call_args_list, [
-            call(f"Paid subscription hosting: 4.25 USDC\nhttps://sepolia.basescan.org/tx/{tx1}"),
-            call(f"Paid subscription backup: 3 USDC\nhttps://sepolia.basescan.org/tx/{tx2}"),
+    def test_payment_uses_wallet_door_and_logs_receipt(self):
+        tx = "0x" + "12" * 32
+        self.wallet.side_effect = [self.answer(self.listing), self.answer({"results": [
+            {"ok": True, "paid": "hosting", "amount": "4.25", "tx": tx},
+        ]})]
+        self.assertEqual(pay.main([]), 0)
+        self.assertEqual(self.wallet.call_args_list, [
+            call("wallet", "GET", "/subs"), call("wallet", "POST", "/subs/pay-due", timeout=540),
         ])
-
-    def test_empty_batch_is_silent(self):
-        self.assertEqual(self.run_batch([]), 0)
-        self.send.assert_not_called()
-
-    def test_failed_batch_sends_one_alert_alongside_successful_receipts(self):
-        self.assertEqual(self.run_batch([
-            {"ok": False, "name": "hosting", "error": "allowance not available"},
-            {"ok": True, "paid": "backup", "amount": "3", "tx": "0x" + "34" * 32},
-            {"ok": False, "name": "domain", "error": "insufficient gas"},
-        ]), 1)
-        self.assertEqual(self.send.call_count, 2)
-        self.assertIn("Paid subscription backup:", self.send.call_args_list[0].args[0])
-        msg = self.send.call_args_list[1].args[0]
-        self.assertIn("hosting: allowance not available", msg)
-        self.assertIn("domain: insufficient gas", msg)
+        self.out.write.assert_any_call(f"Paid subscription hosting: 4.25 USDC\nhttps://sepolia.basescan.org/tx/{tx}")
 
     def test_uncertain_payment_response_is_not_retried(self):
-        self.wallet.side_effect = [self.listing, TimeoutError("response lost")]
+        self.wallet.side_effect = [self.answer(self.listing), TimeoutError("response lost")]
         self.assertEqual(pay.main([]), 1)
-        self.assertEqual([c.args for c in self.wallet.call_args_list], [("list",), ("pay-due",)])
-        self.send.assert_called_once()
-        msg = self.send.call_args.args[0]
-        self.assertIn("response lost", msg)
-        self.assertIn("check the signer", msg)
+        self.assertEqual(self.wallet.call_count, 2)
+        self.assertIn("check the signer", self.err.write.call_args_list[0].args[0])
 
     def test_list_failure_does_not_pay(self):
-        self.wallet.side_effect = pay.gw.AdapterError(502, "signer unavailable")
+        self.wallet.return_value = 502, {}, b"signer unavailable"
         self.assertEqual(pay.main([]), 1)
-        self.wallet.assert_called_once_with("list")
-        self.send.assert_called_once()
-        self.assertIn("signer unavailable", self.send.call_args.args[0])
+        self.wallet.assert_called_once_with("wallet", "GET", "/subs")
 
-    def test_install_helper_does_not_pay(self):
-        self.wallet.return_value = self.listing
-        with patch("sys.stdout"):
-            self.assertEqual(pay.main(["--test"]), 0)
-        self.wallet.assert_called_once_with("list")
-        self.send.assert_not_called()
+    def test_install_helper_does_not_pay_even_if_due(self):
+        self.wallet.return_value = self.answer(self.listing)
+        self.assertEqual(pay.main(["--test"]), 0)
+        self.wallet.assert_called_once_with("wallet", "GET", "/subs")
+        self.out.write.assert_any_call("TEST: 0 subscriptions, 1 due; nothing paid")
 
 
 if __name__ == "__main__":

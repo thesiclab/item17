@@ -1,4 +1,4 @@
-"""The wallet signer: the loopback service behind the `wallet` door (docs/wallet.md).
+"""The wallet signer behind the `wallet` door (docs/wallet.md).
 
 agentgateway adds the door's sealed bearer secret to every request; this service refuses any request without it, so
 the agent, which can reach the loopback port but never sees the secret, has to come through mint -> gate ->
@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import hmac
 import json
+import socket
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -80,7 +81,7 @@ def handle(w: Wallet, method: str, path: str, args: dict) -> tuple[int, dict]:
 
 
 def pay_due(w: Wallet) -> dict:
-    """Pay every due subscription once; one result per subscription (the job posts each as a receipt)."""
+    """Pay every due subscription once and return one result per subscription."""
     out = []
     for name in w.subs_due():
         try:
@@ -90,7 +91,8 @@ def pay_due(w: Wallet) -> dict:
     return {"results": out}
 
 
-def make_server(w: Wallet, port: int, secret: str, host: str = "127.0.0.1") -> ThreadingHTTPServer:
+def make_server(w: Wallet, port: int, secret: str, host: str = "127.0.0.1",
+                *, socket_fd: int | None = None) -> ThreadingHTTPServer:
     want = ("Bearer " + secret).encode()
 
     class H(BaseHTTPRequestHandler):
@@ -128,7 +130,14 @@ def make_server(w: Wallet, port: int, secret: str, host: str = "127.0.0.1") -> T
 
         do_GET = do_POST = _go
 
-    return ThreadingHTTPServer((host, port), H)
+    if socket_fd is None:
+        return ThreadingHTTPServer((host, port), H)
+    srv = ThreadingHTTPServer((host, port), H, bind_and_activate=False)
+    srv.socket.close()
+    srv.socket = socket.socket(fileno=socket_fd)
+    srv.server_name = "localhost"
+    srv.server_port = 0
+    return srv
 
 
 def lockup_watch(w: Wallet, lockup_path: str, stop: threading.Event, every: float = 15.0) -> None:

@@ -4,7 +4,7 @@ The wallet door lets the agent pay: x402 payments and sends to addresses you all
 itself enforces. Anything bigger waits for your hardware wallet (Ledger, Trezor and the like). The money sits in a
 [Safe](https://safe.global) that only the hardware wallet owns; the agent's key can never sign as the owner.
 
-It is optional. A site without `[ports] wallet` renders no wallet unit and nothing here runs.
+The wallet is an opt-in add-on. Installing Item 17 alone does not install or run a signer.
 
 ## Two levels
 
@@ -13,7 +13,7 @@ It is optional. A site without `[ports] wallet` renders no wallet unit and nothi
 | **Free** | sends to the allowlist up to `per_payment_cap`; x402 payments up to the cap and the pocket money; sweep; reads | the door key, by itself | the chain: allowlist, per-payment cap, `day_cap` a day for sends, `x402_daily` a day of pocket money |
 | **Ledger** | everything else: over a cap, off the allowlist, a rule change, lockdown, a new door key | the hardware wallet | the Safe balance |
 
-There is no window level for money. A Ledger request is written as a Safe transaction (EIP-712 typed data) under
+These are signing levels, separate from Item 17's door tiers. A Ledger request is written as a Safe transaction (EIP-712 typed data) under
 the signer's state folder and answered with `202` and its id; you sign it on the device and submit the signature.
 The chain checks that signature, so nothing on the box can stand in for the device.
 
@@ -31,16 +31,10 @@ gas ETH. Then it waits for tomorrow's refill. Signed x402 payments expire after 
   payee (its own allowance, `amount` per `period_days`). No `approve`, no delegatecall, no message signing.
 - **The door key**: one secp256k1 key, sealed with `systemd-creds` (TPM when there is one) and opened only for the
   signer unit. It pays gas, is the Roles member and is the x402 payer. The agent never reads it.
-- **The signer** (`<prefix>-wallet.service`, `wallet/server.py`): a loopback HTTP service on `[ports] wallet`. It
-  refuses every request without the door's bearer secret, which agentgateway adds; so the agent reaches it only
-  through mint → gate → agentgateway, like every door.
-- **The door file** `examples/wallet/wallet.json`, with `"money": true` (below).
-
-### `"money": true` in a door file
-
-Normally a door row that allows a write is never Free ([doors.md](doors.md)). A door file marked `"money": true`
-may have Free POST rows: there the chain, not the window, is the limit. The generator accepts the key only with a
-plain-http loopback upstream (a local signer whose limits are on-chain). Only the wallet door uses it.
+- **The signer** (`trailcam-wallet.service`): listens on a Unix socket accessible to agentgateway. It refuses
+  requests without the separate bearer seal that agentgateway attaches.
+- **The door file** (`wallet.json`): lists each allowed operation explicitly. Bounded sends and x402 payments are
+  Free; signer management requires an Item 17 Window. A Window does not replace a hardware signature.
 
 ### Fallback: the Allowance Module
 
@@ -52,42 +46,29 @@ subscriptions are off (the module cannot tie an allowance to a payee).
 
 ## Setup
 
-As root on the box, from the installed framework (`/usr/local/lib/<prefix>-fw`):
+Install Item 17 first. Use the `addons/wallet` directory from its verified release archive.
+On the signer host, install Python's `cryptography` package for `/usr/bin/python3` if it is not already available.
+Run these steps as root from `addons/wallet`:
 
-1. Add `wallet = 15140` (any free port) to `[ports]` in `site.toml` and run the core install: it renders and installs
-   `<prefix>-wallet.service` and its user.
-2. Write `/etc/<prefix>/wallet.toml` (keys below; for a first run `chain_id = 84532`, Base Sepolia). The
-   `[paths] wallet_config` and `wallet_credstore` settings override the config and sealed-credential paths.
-3. `tools/item17-wallet init` mints the door key, seals it and
-   the door's bearer secret, and prints the door key's address.
-4. Send the door key a little ETH on the wallet's chain (it pays for the setup and for every Free payment).
-5. Plug in the hardware wallet, open its Ethereum app, read its address (`cast wallet address --ledger`), then run
-   setup with the sealed key opened for this one command:
-   Set `wallet_credstore` to the configured path or its default. Run the commands from the installed framework.
+1. Write `/etc/trailcam/wallet.toml` (keys below; for a first run use `chain_id = 84532`, Base Sepolia).
+2. Run `tools/item17-wallet init`. It seals a new signer key and a separate bearer, and prints the signer's
+   public address. Send that address a little ETH on the configured chain for gas.
+3. Plug in your hardware wallet, open its Ethereum app and read its address. Deploy the Safe and prepare
+   its initial policy with the signer key opened for just this command:
 
    ```sh
-   systemd-run --pipe --wait -p "LoadCredentialEncrypted=wallet-key:$wallet_credstore/wallet-key" \
-     "$PWD/tools/item17-wallet" \
-     setup --owner 0xYOUR_LEDGER_ADDRESS
+   signer=/etc/credstore.encrypted/trailcam-wallet/wallet-key
+   systemd-run --pipe --wait -p "LoadCredentialEncrypted=wallet-key:$signer" \
+     "$PWD/tools/item17-wallet" setup --owner 0xYOUR_LEDGER_ADDRESS
    ```
 
-   It deploys the Safe (and its Roles module), writes `safe`, `module`, `module_address` and `owners` into
-   `wallet.toml`, and prepares the one transaction that writes the rules. It prints the pending id and the typed data
-   file.
-6. Sign it on the device: `cast wallet sign --ledger --data --from-file <typed data file>`. On the device check
-   `to` (MultiSendCallOnly), operation `1` for setup (`0` for everything else) and the nonce. Not what you asked
-   for? Cancel, don't sign.
-7. Submit: the same `systemd-run` line with `submit <id> <signature>`. The rules are on-chain now.
-8. Move funds (USDC) into the Safe address from setup's output.
-9. Add the door, piping the sealed bearer secret, never printing it:
-
-   ```sh
-   systemd-creds decrypt --name=wallet-door-secret "$wallet_credstore/wallet-door-secret" - \
-     | tools/item17-native door add examples/wallet/wallet.json
-   systemctl enable --now <prefix>-wallet.service
-   ```
-
-   `door add` TESTs `GET /status` through the door.
+4. Sign the printed typed data file (`cast wallet sign --ledger --data --from-file <file>`). Check the
+   destination (MultiSendCallOnly), operation `1` for setup (`0` for everything else) and the nonce.
+   Use the same `systemd-run` command with `submit <id> <signature>` instead of `setup`. Fund the Safe with USDC.
+5. Run `./install.sh install --operator LOGIN` to start the signer, enroll its door and test `GET /status`.
+   Add `--subscriptions` only to opt into daily payments. To remove in reverse order, run
+   `./install.sh uninstall --operator LOGIN`. This retains the wallet configuration, signer seals and state;
+   it does not revoke the signer on-chain.
 
 ## Using it
 
@@ -101,7 +82,7 @@ The agent's session uses the door (`item17-door wallet METHOD /PATH`):
 | `POST /sweep` | pocket money back to the Safe |
 | `POST /ledger/policy`, `/ledger/lockdown`, `/ledger/assign` | prepare a rule change for the hardware wallet |
 | `POST /submit {id, signature}`, `POST /cancel {id}` | run or drop a pending Ledger transaction |
-| `GET /subs`, `POST /subs/pay-due`, `/subs/skip`, `/subs/pause`, `/subs/resume {name}` | subscriptions |
+| `GET /subs`, `POST /subs/skip`, `/subs/pause`, `/subs/resume {name}` | subscriptions |
 
 An x402 payment over the cap or over today's pocket money follows `x402_over_cap`: `"ledger-topup"` (default)
 prepares a one-off top-up of exactly that amount for the device; once it is submitted, ask again and that one payment
@@ -114,7 +95,7 @@ allowances.
 
 ## `wallet.toml`
 
-`/etc/<prefix>/wallet.toml` (root, 0644). Unknown keys are errors.
+`/etc/trailcam/wallet.toml` (root, 0644). Unknown keys are errors.
 
 | Key | Default | |
 | --- | --- | --- |
@@ -136,7 +117,7 @@ The on-chain values change only through a Ledger-signed policy.
 ## Lock up and lockdown
 
 - **Lock up** (the approval page's button) sweeps the pocket money back to the Safe: the signer watches
-  `/var/lib/<prefix>-approve/gate/lockup.json` and sweeps once per lock up. The role stays; Free sends inside the
+  `/var/lib/trailcam-approve/gate/lockup.json` and sweeps once per lock up. The role stays; Free sends inside the
   caps keep working.
 - **Lockdown** takes the role away on-chain: `POST /ledger/lockdown` (or `item17-wallet lockdown`), sign, submit.
   From another machine, without the box: `assignRoles(doorKey, roleKey, false)` on the Roles module, signed with the
@@ -159,20 +140,16 @@ door's `/subs/...` calls.
 
 ### Paying subscriptions automatically
 
-With the wallet door installed, `[ports] wallet` set, and subscriptions configured in Roles, add a `wallet-subs`
-destination under `[telegram.targets]`. [Render the example class](site-settings.md#render-an-example) from
-`examples/classes/wallet-subs/job.toml` with your site file, then install it with `tools/item17 install-class`.
-Its install TEST lists subscriptions without paying.
-
-The agent-free job runs daily at 09:05 host time by default. Only the `wallet-subs` job identity can use its
-route to the signer: `GET /subs`, followed by one `POST /subs/pay-due`. The signer still enforces the existing
-payment rules. Each payment gets a Telegram receipt with the subscription name, amount, token and transaction
-link. An empty batch sends nothing. A failed run reports the error in one job alert and never retries a payment.
+With subscriptions configured in Roles, use `./install.sh install --operator LOGIN --subscriptions`.
+The schedule runs daily at 09:05 host time. The `wallet-subs` job can list subscriptions and ask the signer
+to pay what is due. Its TEST grant permits only the list request, even if payments are due.
+Receipts and errors go to the job journal. An empty batch sends nothing, and a failed payment request is never retried.
 
 ## Tests
 
-- `tests/test_wallet.py`: offline (EVM primitives against `cast` vectors, config, the Roles condition tree, typed
-  data, x402 signing, the door file, the signer's door check, route `wallet-subs`).
+From `addons/wallet`, run tests with `PYTHONPATH=../..`.
+- `python3 -m unittest tests.test_wallet`: offline (EVM primitives against `cast` vectors, config, Roles,
+  typed data, x402, signer authentication and subscription job behavior).
 - `tests/test_wallet_fork.py`: on an anvil fork of Base (skipped without `anvil`; CI's `fork` job installs Foundry):
   every rule, the hacked-box bound over several days, Ledger-signed changes, x402, lock up, lockdown and a new key,
   subscriptions, and the automatic fallback.

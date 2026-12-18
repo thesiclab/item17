@@ -79,11 +79,14 @@ jobs:
       - name: Install
         run: python -m pip install --require-hashes -r requirements-ci.txt
       - name: Fetch anvil (Foundry, pinned sha256)
+        working-directory: addons/wallet
         run: tools/fetch-anvil.sh && echo "$PWD/vendor/foundry-v1.9.0" >> "$GITHUB_PATH"
       - name: Test
+        working-directory: addons/wallet
         env:
           ITEM17_FORK_REQUIRED: "1"
-        run: python -m unittest -v tests.test_wallet_fork
+          PYTHONPATH: "../.."
+        run: python -m unittest -v tests.test_wallet tests.test_wallet_fork
 
   scrub:
     name: Scrub check
