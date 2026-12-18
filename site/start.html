@@ -32,12 +32,26 @@
       <aside class="panel requirements">
         <h2>Requirements</h2>
         <p>Use Linux x64 with kernel 6.5+, systemd 255+ running as PID 1, cgroup v2, nftables, systemd-creds, and system Python 3.11+ with cryptography and PyJWT. Ubuntu 24.04 is the reference distribution. You need sudo to install system services.</p>
+        <h3>Install the prerequisite packages</h3>
+        <p>Ubuntu 24.04:</p>
+        <div class="cmd panel"><pre tabindex="0"><code id="cmd-ubuntu-packages">sudo apt update
+sudo apt install curl unzip git acl nftables python3 python3-cryptography python3-jwt \
+  libtss2-esys-3.0.2-0t64 libtss2-rc0t64 libtss2-mu-4.0.1-0t64 libtss2-tcti-device0t64</code></pre><button type="button" data-copy="cmd-ubuntu-packages" hidden>Copy</button></div>
+        <p>Debian 13:</p>
+        <div class="cmd panel"><pre tabindex="0"><code id="cmd-debian-packages">sudo apt update
+sudo apt install curl unzip git acl nftables python3 python3-cryptography python3-jwt \
+  systemd-resolved libtss2-esys-3.0.2-0t64 libtss2-rc0t64 libtss2-mu-4.0.1-0t64 libtss2-tcti-device0t64</code></pre><button type="button" data-copy="cmd-debian-packages" hidden>Copy</button></div>
+        <p>Fedora 45:</p>
+        <div class="cmd panel"><pre tabindex="0"><code id="cmd-fedora-packages">sudo dnf install curl unzip git acl nftables python3 python3-cryptography python3-jwt \
+  tpm2-tss systemd-resolved</code></pre><button type="button" data-copy="cmd-fedora-packages" hidden>Copy</button></div>
+        <p>Check nftables with <code>/usr/sbin/nft --version</code>. This works without sudo even when <code>/usr/sbin</code> is missing from your login’s <code>PATH</code>.</p>
+        <p>Use a local stub resolver such as <code>systemd-resolved</code>. If Ubuntu is running <code>apport.service</code>, run <code>sudo systemctl disable --now apport.service</code> before installing.</p>
       </aside>
     </section>
 
     <section class="detail-section" id="native-pipe" aria-labelledby="trailcam-title">
       <h2 id="trailcam-title">Install with Trailcam</h2>
-      <p>This path requires Trailcam 2.0 or later. If the <a href="https://github.com/thesiclab/trailcam/releases/latest">current Trailcam release</a> is older, use <a href="#standalone">standalone installation</a> instead. When installing a supported Trailcam version, add <code>--with-item17</code> to download and verify the Item 17 assets without sudo:</p>
+      <p>Use <a href="https://github.com/thesiclab/trailcam/releases/latest">Trailcam 2.0 or later</a>. With an older Trailcam version, use <a href="#standalone">standalone installation</a> instead. Add <code>--with-item17</code> to download and verify the Item 17 assets without sudo:</p>
       <div class="cmd panel"><pre tabindex="0"><code id="cmd-trailcam">curl -fsSL https://trailcam.sh/install | bash -s -- --with-item17</code></pre><button type="button" data-copy="cmd-trailcam" hidden>Copy</button></div>
       <p>If you already have a supported Trailcam version, you can run <code>trailcam item17 prepare</code> instead. Preparation is optional: the install command fetches and verifies missing assets.</p>
       <p>From your normal login shell, run the separate system install. Review its plan before confirming.</p>
@@ -54,12 +68,15 @@ cd framework
 tools/fetch-agentgateway.sh</code></pre><button type="button" data-copy="cmd-unpack" hidden>Copy</button></div>
       <p>The fetch script verifies the pinned gateway binary. From the login you want to use as the Item 17 operator, stage the verified archive and gateway in a private root-owned directory before running the installer. Run each command in order and stop if one fails.</p>
       <div class="cmd panel"><pre tabindex="0"><code id="cmd-native">stage=$(sudo mktemp -d /root/item17.XXXXXX)
-sudo tar --no-same-owner -xf ../item17-native.tar -C "$stage"
+sudo bash -c 'umask 022; exec tar --no-same-owner --no-same-permissions -xf "$1" -C "$2"' \
+  bash ../item17-native.tar "$stage"
 sudo install -m 0755 vendor/agentgateway-v1.7.0/agentgateway-linux-amd64 "$stage/agentgateway"
-sudo "$stage/framework/tools/item17-native" install \
-  --operator "$(id -un)" --gateway "$stage/agentgateway"</code></pre><button type="button" data-copy="cmd-native" hidden>Copy</button></div>
+sudo bash -c 'cd "$1/framework" &amp;&amp; exec tools/item17-native install \
+  --operator "$2" --gateway "$1/agentgateway"' bash "$stage" "$(id -un)"</code></pre><button type="button" data-copy="cmd-native" hidden>Copy</button></div>
       <p>Review the plan before confirming. The installer shows its verification and undo steps. <a href="doors.html">Add a door</a> when ready.</p>
-      <p>To uninstall, undo any installed classes, doors, and seals first. Then run <code>sudo /usr/local/lib/trailcam-fw/tools/item17-native uninstall --operator "$(id -un)"</code> from the operator’s login.</p>
+      <p>To uninstall, undo any installed classes, doors, and seals first. Then run this from the operator’s login:</p>
+      <div class="cmd panel"><pre tabindex="0"><code id="cmd-native-uninstall">sudo bash -c 'cd /usr/local/lib/trailcam-fw &amp;&amp; exec tools/item17-native uninstall \
+  --operator "$1"' bash "$(id -un)"</code></pre><button type="button" data-copy="cmd-native-uninstall" hidden>Copy</button></div>
     </section>
     <p class="sr-only" id="copy-status" role="status"></p>
   </main>
