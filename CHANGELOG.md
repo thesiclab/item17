@@ -4,6 +4,11 @@
 
 - Item 17 core now includes only the installer, door access, job classes, approvals, and Sas mode. Built-in service routes were removed; install doors separately.
 - Doors use one version 2 format for sessions and jobs. Review and replace version 1 definitions before enrolling them.
+- The native release workflow signs a build provenance attestation for `item17-native.tar`; check it with
+  `gh attestation verify`. `docs/trailcam-native.md`, Release.
+- CI publishes the native framework archive Trailcam pins: a tag `native-<full commit ID>` makes the GitHub release of
+  that name with `item17-native.tar` (`git archive`) and checks the download from the public URL.
+  `docs/trailcam-native.md`, Release.
 
 ## 0.1.0 (2026-12-01)
 

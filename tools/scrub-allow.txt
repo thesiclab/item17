@@ -16,7 +16,15 @@ tools/scrub_check.py	*	*	the checker's own rule tables
 tools/scrub-allow.txt	*	*	this file
 install/agw-negtest.sh	82	-9	a regular expression, not a uid
 README.md	*	thesiclab.mabus.ai	the published write-up (the guide) this repository links
-site/*.html	*	thesiclab.mabus.ai	public lab credit and reference-box guide in the site footer
+site/*.html	*	thesiclab.ai	public lab credit in the site footer
+site/*.html	*	trailcam.sh	public Trailcam product site
+site/*.html	*	essence.mabus.ai	public Essence product site
+site/*.html	11	item17.thesiclab.ai	public analytics domain on the script tag
+site/*.html	11	3b03572a26cc	last segment of the public Umami website UUID, not a MAC address
+site/_headers	2	item17.thesiclab.ai	public same-origin analytics collector in CSP
+site/u/m.js	6	hello@umami.is	copyright notice from the published Umami MIT license
+worker/index.mjs	1	mabus.ai	public upstream for the analytics collector
+worker/index.test.mjs	*	mabus.ai	public upstream verified by intercepted fetch tests
 NOTICE	1	thesiclab.mabus.ai	the credit line: the lab's site
 manifest/schema.py	*	github.io	the shared-hosting and public-suffix list the fetch route refuses
 manifest/schema.py	*	gitlab.io	the shared-hosting and public-suffix list the fetch route refuses
