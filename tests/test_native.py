@@ -1,6 +1,7 @@
 """Native install and reverse enrollment on a scratch root, never the host."""
 import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -60,6 +61,25 @@ reports = ["reports-read"]
 
     def route_rows(self):
         return json.loads((self.etc / "agentgateway/config.yaml").read_text().split("\n", 1)[1])["routes"]
+
+    def test_cli_starts_with_no_site_config(self):
+        program = """
+import sys
+from pathlib import Path
+from common import config
+config.SITE_POINTER = Path(sys.argv[1])
+from cli import native
+from manifest import schema
+# Exercise the missing-attribute probe Python 3.15 dataclasses makes, even on older Python.
+assert getattr(schema, "Path", None) is None
+native.main(["install", "--help"], repo=Path.cwd())
+"""
+        env = os.environ.copy()
+        env.pop("ITEM17_SITE", None)
+        result = subprocess.run([sys.executable, "-B", "-c", program, str(self.root / "SITE")],
+                                cwd=REPO, env=env, capture_output=True, text=True, timeout=5)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("--gateway", result.stdout)
 
     def test_reenrollment_rejects_previous_door_revision(self):
         self.run_native("install", "--gateway", self.gateway)
