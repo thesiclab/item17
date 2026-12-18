@@ -1,21 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
-"""wallet-subs: pay the wallet door's due subscriptions, one Telegram line each (docs/wallet.md, Subscriptions).
-
-The job class wallet-subs (examples/classes/wallet-subs/job.toml), agent-free, once a day on its timer. It makes one
-call through route wallet-subs, POST /wallet-subs/pay-due: the wallet signer pays every subscription that is due (not
-paused, not skipped) through the Roles module, and the chain's per-payee allowance is the limit. Then one Telegram
-line per result: a receipt (name, amount, payee, transaction) or the reason it was not paid. Nothing due: nothing is
-sent.
-
-  pay.py          pay what is due, post the receipts; exit 1 when a payment failed or the signer could not be reached
-  pay.py --test   list the subscriptions (pays nothing) and post one line with the counts
-"""
+"""List and pay due subscriptions once, then send Telegram receipts and at most one failure alert."""
 
 from __future__ import annotations
 
 import argparse
+import http.client
 import os
-import socket
 import sys
 
 FW_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -24,37 +14,55 @@ for _p in (FW_ROOT, os.path.join(FW_ROOT, "client")):
         sys.path.insert(0, _p)
 
 from item17_client import gw  # noqa: E402
+from wallet.conf import USDC  # noqa: E402
+
+EXPLORERS = {8453: "https://basescan.org", 84532: "https://sepolia.basescan.org"}
+WALLET_ERRORS = (gw.AdapterError, gw.Refused, OSError, http.client.HTTPException, KeyError)
+TELEGRAM_ERRORS = (gw.Refused, RuntimeError, OSError, http.client.HTTPException)
 
 
-def lines(results: list) -> list[str]:
-    """One line per payment result (the signer's /subs/pay-due answer)."""
-    out = []
-    for r in results:
-        if r.get("ok"):
-            out.append(f"Paid subscription {r.get('paid')}: {r.get('amount')} to {r.get('payee')}, tx {r.get('tx')}")
-        else:
-            out.append(f"Subscription {r.get('name')} NOT paid: {r.get('error')}")
-    return out
+def _alert(error: str) -> int:
+    # The class's Telegram route accepts 1000 bytes. Keep batch errors to one message.
+    text = f"wallet-subs failed: {error}"
+    print(text, file=sys.stderr)
+    try:
+        gw.telegram_send(text.encode()[:1000].decode(errors="ignore"))
+    except TELEGRAM_ERRORS as exc:
+        print(f"wallet-subs: could not send Telegram alert: {exc}", file=sys.stderr)
+    return 1
 
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="Pay the wallet door's due subscriptions (job class wallet-subs)")
     ap.add_argument("--test", action="store_true", help="list only, pay nothing")
     a = ap.parse_args(argv)
-    host = socket.gethostname().split(".")[0]
-    if a.test:
-        d = gw.wallet_subs("list")
-        gw.telegram_send(f"wallet-subs test {host}: {len(d.get('subscriptions') or {})} subscriptions, "
-                         f"{len(d.get('due') or [])} due; nothing paid")
-        return 0
     try:
-        results = gw.wallet_subs("pay-due").get("results") or []
-    except (gw.AdapterError, gw.Refused, OSError) as e:
-        gw.telegram_send(f"wallet-subs {host}: could not reach the wallet signer, nothing paid ({e})")
-        return 1
-    for line in lines(results):
-        gw.telegram_send(line)
-    return 0 if all(r.get("ok") for r in results) else 1
+        listing = gw.wallet_subs("list")
+        chain, token = listing["chain_id"], listing["token"]
+    except WALLET_ERRORS as exc:
+        return _alert(f"could not list subscriptions: {exc}")
+    if a.test:
+        print(f"TEST: {len(listing['subscriptions'])} subscriptions, {len(listing['due'])} due; nothing paid")
+        return 0
+
+    try:
+        results = gw.wallet_subs("pay-due", timeout=540)["results"]
+    except WALLET_ERRORS as exc:
+        return _alert(f"pay-due did not return results; check the signer before paying again: {exc}")
+
+    asset = "USDC" if token == USDC.get(chain) else token
+    explorer = EXPLORERS.get(chain, "https://blockscan.com")
+    failures = []
+    for result in results:
+        if not result["ok"]:
+            failures.append(f"{result['name']}: {result['error']}")
+            continue
+        try:
+            gw.telegram_send(f"Paid subscription {result['paid']}: {result['amount']} {asset}\n"
+                             f"{explorer}/tx/{result['tx']}")
+        except TELEGRAM_ERRORS as exc:
+            failures.append(f"{result['paid']}: payment sent, receipt failed: {exc}")
+    return _alert("; ".join(failures)) if failures else 0
 
 
 if __name__ == "__main__":

@@ -1110,6 +1110,8 @@ def parse(data: dict, source: str = "") -> Manifest:
     for name, d in routes_in.items():
         if name not in registry.routes():
             raise ManifestError(f"{w}.routes: unknown route {name!r} (known: {', '.join(registry.routes())})")
+        if name == "wallet-subs" and cls != "wallet-subs":
+            raise ManifestError(f"{w}.routes.wallet-subs: only the wallet-subs job may use this route")
         routes[name] = _route(name, d, f"{w}.routes.{name}")
     agent = None
     if "agent" in data:

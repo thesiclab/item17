@@ -293,7 +293,8 @@ def generate(
         for name, prefix in (("webpush-fcm", "/fcm/send/"), ("webpush-wp", "/wp/")):
             add(name, "webpush", by_route["webpush"], [{"path": {"pathPrefix": "/webpush" + prefix}, "method": "POST"}],
                 _backend(ups["webpush"]), rewrite={"path": {"prefix": prefix}})
-    if "wallet-subs" in by_route:
+    wallet_jobs = [m for m in by_route.get("wallet-subs", ()) if m.job_class == "wallet-subs"]
+    if wallet_jobs:
         # the wallet-subs class's two fixed calls (gate/verbs.py wallet_subs) to the wallet signer, with the wallet
         # door's sealed bearer; the signer's other calls stay behind the door (the operator's session only)
         if "wallet" not in ups:
@@ -301,7 +302,7 @@ def generate(
         from gate.verbs import WALLET_SUBS_VERBS
         auth = _key_auth(creds_dir, "wallet-subs", "Authorization", "Bearer ")
         for gpath, (method, path) in WALLET_SUBS_VERBS.items():
-            add(gpath.strip("/").replace("/", "-"), "wallet-subs", by_route["wallet-subs"],
+            add(gpath.strip("/").replace("/", "-"), "wallet-subs", wallet_jobs,
                 [{"path": {"exact": gpath}, "method": method}], _backend(ups["wallet"], auth),
                 rewrite={"path": {"full": path}})
     if "fetch" in by_route:

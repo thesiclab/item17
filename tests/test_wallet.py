@@ -11,16 +11,18 @@ import tomllib
 import unittest
 import urllib.error
 import urllib.request
-from unittest.mock import patch
+from unittest.mock import call, patch
 from pathlib import Path
 from types import SimpleNamespace
 
 from agentgateway import gen
-from common import config, doors
+from common import config, doors, paths, tokens
 from common.httpmini import Request
 from gate import verbs
+from gate.server import Gate
 from install import render
-from manifest.schema import parse
+from jobs.wallet_subs import pay
+from manifest.schema import ManifestError, parse
 from tests.helpers import root_owned_fixture
 from tools import wallet as wallet_cli
 from wallet import conf, evm, safe as S, server, x402
@@ -309,7 +311,8 @@ class SignerDoorCheck(unittest.TestCase):
                 self.assertEqual(e.exception.code, 401)
                 req = urllib.request.Request(url, headers={"Authorization": "Bearer s3cret"})
                 with urllib.request.urlopen(req, timeout=5) as r:
-                    self.assertEqual(json.loads(r.read()), {"subscriptions": {}, "due": []})
+                    self.assertEqual(json.loads(r.read()), {"subscriptions": {}, "due": [],
+                                                            "chain_id": 8453, "token": conf.USDC[8453]})
             finally:
                 srv.shutdown()
                 srv.server_close()
@@ -340,11 +343,36 @@ class SubsRoute(unittest.TestCase):
             self.assertEqual(cm.exception.status, status)
         self.assertEqual(verbs.route_for("/wallet-subs/pay-due"), "wallet-subs")
 
+    def test_only_the_wallet_subs_identity_can_authorize_either_call(self):
+        signer = tokens.Signer(tokens.generate_key())
+        gate = Gate(signer.keyset)
+        for cls in ("wallet-subs", "another-job", doors.session_class()):
+            token = signer.sign(tokens.build_claims(tokens.MintRequest(
+                cls, "test.service", 20080, ["wallet-subs"], {"wallet-subs": {}})))
+            for verb, method in (("list", "GET"), ("pay-due", "POST")):
+                with self.subTest(cls=cls, verb=verb):
+                    path = f"/wallet-subs/{verb}"
+                    req = Request("POST", path, "HTTP/1.1", [(paths.TOKEN_HEADER, token)], b"{}")
+                    if cls == "wallet-subs":
+                        self.assertEqual(gate.authorize(req, 20080)[1].method, method)
+                    else:
+                        with self.assertRaises(verbs.Reject) as cm:
+                            gate.authorize(req, 20080)
+                        self.assertEqual(cm.exception.status, 403)
+
+    def test_another_class_cannot_declare_the_signer_route(self):
+        with config.using(self.site()):
+            src = Path(FW) / "examples/classes/wallet-subs/job.toml"
+            doc = tomllib.loads(render.fill(src.read_text(), config.site(), str(src)))
+            with self.assertRaisesRegex(ManifestError, "only the wallet-subs job"):
+                parse(dict(doc, **{"class": "another-job"}))
+
     def test_gateway_routes_carry_the_door_secret_to_the_signer(self):
         with config.using(self.site()):
             src = Path(FW) / "examples/classes/wallet-subs/job.toml"
             m = parse(tomllib.loads(render.fill(src.read_text(), config.site(), str(src))), source=str(src))
             routes = {r["name"]: r for r in gen.generate({m.job_class: m}, creds_dir="/run/c")["routes"]}
+            expected_sub = m.sub
             self.assertEqual(gen.required_credentials({m.job_class: m})["wallet"]["routes"], ["wallet-subs"])
         for name, method, path in (("wallet-subs-list", "GET", "/subs"),
                                    ("wallet-subs-pay-due", "POST", "/subs/pay-due")):
@@ -352,12 +380,74 @@ class SubsRoute(unittest.TestCase):
             self.assertEqual(r["matches"], [{"path": {"exact": "/" + name.replace("wallet-subs-", "wallet-subs/")},
                                              "method": method}])
             self.assertEqual(r["policies"]["urlRewrite"], {"path": {"full": path}})
-            self.assertIn("job/wallet-subs", r["policies"]["authorization"]["rules"][0]["require"])
+            self.assertIn(f'(jwt.sub in ["{expected_sub}"])', r["policies"]["authorization"]["rules"][0]["require"])
             b = r["backends"][0]
             self.assertEqual(b["host"], "127.0.0.1:15140")
             self.assertEqual(b["policies"]["backendAuth"]["key"]["value"]["file"], "/run/c/wallet")
         with config.using(self.site(port=False)), self.assertRaises(ValueError):
             gen.generate({m.job_class: m}, creds_dir="/run/c")
+
+
+class SubsJob(unittest.TestCase):
+    def setUp(self):
+        self.listing = {"subscriptions": {}, "due": [], "chain_id": 84532, "token": conf.USDC[84532]}
+        self.send = self.enterContext(patch.object(pay.gw, "telegram_send"))
+        self.wallet = self.enterContext(patch.object(pay.gw, "wallet_subs"))
+        self.enterContext(patch("sys.stderr"))
+
+    def run_batch(self, results):
+        self.wallet.side_effect = [self.listing, {"results": results}]
+        status = pay.main([])
+        self.assertEqual([c.args for c in self.wallet.call_args_list], [("list",), ("pay-due",)])
+        return status
+
+    def test_each_payment_gets_its_own_receipt(self):
+        tx1, tx2 = "0x" + "12" * 32, "0x" + "34" * 32
+        self.assertEqual(self.run_batch([{"ok": True, "paid": "hosting", "amount": "4.25", "tx": tx1},
+                                         {"ok": True, "paid": "backup", "amount": "3", "tx": tx2}]), 0)
+        self.assertEqual(self.send.call_args_list, [
+            call(f"Paid subscription hosting: 4.25 USDC\nhttps://sepolia.basescan.org/tx/{tx1}"),
+            call(f"Paid subscription backup: 3 USDC\nhttps://sepolia.basescan.org/tx/{tx2}"),
+        ])
+
+    def test_empty_batch_is_silent(self):
+        self.assertEqual(self.run_batch([]), 0)
+        self.send.assert_not_called()
+
+    def test_failed_batch_sends_one_alert_alongside_successful_receipts(self):
+        self.assertEqual(self.run_batch([
+            {"ok": False, "name": "hosting", "error": "allowance not available"},
+            {"ok": True, "paid": "backup", "amount": "3", "tx": "0x" + "34" * 32},
+            {"ok": False, "name": "domain", "error": "insufficient gas"},
+        ]), 1)
+        self.assertEqual(self.send.call_count, 2)
+        self.assertIn("Paid subscription backup:", self.send.call_args_list[0].args[0])
+        msg = self.send.call_args_list[1].args[0]
+        self.assertIn("hosting: allowance not available", msg)
+        self.assertIn("domain: insufficient gas", msg)
+
+    def test_uncertain_payment_response_is_not_retried(self):
+        self.wallet.side_effect = [self.listing, TimeoutError("response lost")]
+        self.assertEqual(pay.main([]), 1)
+        self.assertEqual([c.args for c in self.wallet.call_args_list], [("list",), ("pay-due",)])
+        self.send.assert_called_once()
+        msg = self.send.call_args.args[0]
+        self.assertIn("response lost", msg)
+        self.assertIn("check the signer", msg)
+
+    def test_list_failure_does_not_pay(self):
+        self.wallet.side_effect = pay.gw.AdapterError(502, "signer unavailable")
+        self.assertEqual(pay.main([]), 1)
+        self.wallet.assert_called_once_with("list")
+        self.send.assert_called_once()
+        self.assertIn("signer unavailable", self.send.call_args.args[0])
+
+    def test_install_helper_does_not_pay(self):
+        self.wallet.return_value = self.listing
+        with patch("sys.stdout"):
+            self.assertEqual(pay.main(["--test"]), 0)
+        self.wallet.assert_called_once_with("list")
+        self.send.assert_not_called()
 
 
 if __name__ == "__main__":
