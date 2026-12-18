@@ -1,5 +1,0 @@
-{
-  "readers": {
-    "@OPERATOR@": ["@PREFIX@-job-*.service", "@PREFIX@-job-*.timer"]
-  }
-}

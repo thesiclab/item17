@@ -1,91 +1,39 @@
 # Doors
 
-A door lets your agent's session use one HTTP service without holding its key. The session asks the mint for a short
-pass, the gate checks the door's tier rows, and agentgateway adds the sealed key as one request header:
-
-```
-item17-door NAME METHOD /PATH  ->  mint (pass)  ->  gate (tier rows)  ->  agentgateway /NAME/  ->  the service
-```
-
-Every door is built the same way, by code, never by hand.
-
-## The door file
-
-One JSON file per door, installed root-owned as `/etc/<prefix>/doors/<door>.json`. No doors are installed by default.
-Supply the site-specific service, upstream, headers, rows and test in that file. Example:
+A door connects allowed callers to one fixed service. Its root-owned policy file is named `<door>.json` in the installed doors directory. Item 17 accepts only version 2.
 
 ```json
 {
-  "v": 1,
-  "door": "open-webui",
-  "service": "Open WebUI admin API, as its admin account",
-  "upstream": "https://api.example.com",
-  "auth": {"header": "Authorization", "prefix": "Bearer "},
+  "v": 2,
+  "door": "reports",
+  "service": "Reports API",
+  "account": "report-reader",
+  "upstream": "https://reports.example.invalid",
+  "auth": {"type": "bearer", "credential": "report-reader"},
+  "users": ["session", "jobs"],
   "rows": [
-    {"id": "open-webui-read", "methods": ["GET", "HEAD"], "tier": "free", "action": "...", "what": "..."},
-    {"id": "open-webui-secret-read", "methods": ["GET", "HEAD"], "paths": ["*api_key*", "*config*"],
-     "tier": "window", "action": "...", "what": "..."},
-    {"id": "open-webui-write", "methods": ["POST", "PUT", "PATCH", "DELETE"], "tier": "window",
-     "action": "...", "what": "..."}
+    {"id": "reports-read", "methods": ["GET"], "path": {"prefix": "/reports"}, "tier": "free"},
+    {"id": "reports-delete", "methods": ["DELETE"], "path": {"exact": "/report"}, "tier": "touch", "users": ["session"]}
   ],
-  "test": {"method": "GET", "path": "/api/models", "expect": 200},
-  "limits": ["reads that can return a key or secret config need the window too"],
-  "probe": {"path": "/api/v1/users/all", "access": "admin"}
+  "test": {"method": "GET", "path": "/reports", "expect": 200}
 }
 ```
 
-- `upstream`: `https://host[:port]`. Plain `http` only to a private or loopback address.
-- `rows`: up to 8. Every method needs a row without `paths`. A request takes every row it matches; the strictest
-  tier wins. `paths` are lower-case patterns, `*` matches anything. A row that allows a write is never `free`, except
-  in a door marked `"money": true`: a loopback signer whose spending limits the chain enforces (the
-  [wallet door](wallet.md)). Row ids start with `<door>-`.
-- `test`: a read that must answer `expect` (a 2xx) through the door.
-- `limits` (optional): what does not work through the door, one line each, for the access map.
-- `probe` (optional): a read run at install. `<door>.probe.json` records `at`, `path`, `status`, and, when it answers
-  2xx, `access` (the kind the file declares, such as `admin`) and `account` (the value at the dotted key the file
-  names in `account`, such as `login`). Trailcam's access map reads it.
+This example uses a reserved domain. Replace the destination and review the rows for your own service before installation.
 
-The tests carry the Open WebUI and GitHub doors: `tests/fixtures/doors/`.
+- `upstream` is a fixed `https://host[:port]` origin or `unix:/run/<directory>/<name>.sock`. A caller cannot set it.
+- `auth.type` is `none`, `bearer` (the Authorization header), `header` (set `header` and optionally `prefix`), or `query` (set `param`). For authenticated doors, `credential` names a seal; it is never the credential value. OAuth, refresh, and request-content checks belong in a local adapter behind a Unix socket, not in the door file.
+- `users` can name `session` (the configured operator), `jobs` (installed classes whose manifests grant this door), or `job:<class>` (a named class with a grant). A row can narrow that audience.
+- Every row needs a stable `<door>-…` ID, an explicit list of HTTP methods, one `path.exact` or `path.prefix`, and a `free`, `window`, or `touch` [tier](approve.md). Prefixes match whole path segments: `/reports` matches `/reports/monthly`, not `/reports-old`. A request with no permitted row is denied.
+- `test` is an optional safe read for enrollment and class TEST. It describes the expected HTTP status, not an extra grant.
 
-## Add, remove, check
-
-As root, from the installed framework (`/usr/local/lib/<prefix>-fw`):
+Review the policy and provision any referenced seal. From the configured operator's login, install or revoke the door with:
 
 ```sh
-tools/item17-native door add open-webui.json
-tools/item17-native door remove open-webui
-tools/item17-native door doctor
-tools/item17-native seal NAME --for api.example.com --test /v1/me [--header X-Api-Key]
+sudo /usr/local/lib/trailcam-fw/tools/item17-native door add reports.json --operator "$(id -un)"
+sudo /usr/local/lib/trailcam-fw/tools/item17-native door remove reports --operator "$(id -un)"
 ```
 
-> **Experimental:** `trailcam door add|remove|doctor` and `trailcam seal` are planned Trailcam shortcuts for these
-> commands. They are experimental and probably do not work yet; use `tools/item17-native` as shown above.
+An allowed operator can call the installed door with `item17-door reports GET /reports`.
 
-`door add` shows its plan, asks `y/N`, reads the key at a hidden prompt (or from stdin, for a vault reader piping it),
-writes its undo, then runs three steps in this order and stops at the first failure:
-
-1. **mint**: the key is sealed with `systemd-creds` (TPM when there is one; otherwise the host key, the weaker trial
-   mode) for agentgateway only.
-2. **gate**: the door's rows are added to the tier list.
-3. **agentgateway**: the door file is installed, the config is generated and loaded. TEST calls the door as the
-   operator and checks that `nobody` is refused. The probe's answer is recorded.
-
-If a step fails, it takes back what it did, in reverse, and says where it stopped. `door remove` runs the same in
-reverse: route, tier rows, sealed key. `seal NAME --for HOST` is a generic door: `https://HOST`, the key in
-`Authorization: Bearer` (or `--header`), reads free, writes need the window.
-
-## What the generator refuses
-
-`agentgateway/gen.py --doors` (and every `door add` and `door remove`) writes the gateway config only when:
-
-- every door file is valid and has its sealed key and all its tier rows;
-- every sealed gateway key belongs to a door or a class route (no key without a route);
-- the live config is the one the generator last wrote (`config.yaml.sha256`): a hand-added route is refused.
-
-Otherwise it writes nothing and agentgateway keeps the last good config. `door doctor` lists every door, says which
-step each one is missing, and reports the same problems plus any `door-*` route that has no door file.
-
-## The gate
-
-The gate decides each door request from the tier list and the window. A Free row runs. A Window row runs while the
-window is open. Anything else is refused with the row and what it needs; the gate does not park door requests.
+A version 1 declaration does not become a version 2 door by changing its version number: review the fixed destination, credential placement, callers, and each method/path/tier before adding a new definition.
