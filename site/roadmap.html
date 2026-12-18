@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark light">
-  <meta name="description" content="What shipped in Item 17 v0.2.0 and where contributors can help.">
+  <meta name="description" content="What shipped, what’s in progress, and what’s planned for Item 17 and Trailcam.">
   <title>Roadmap — Item 17</title>
   <link rel="stylesheet" href="site.css">
   <script src="site.js" defer></script>
@@ -26,30 +26,47 @@
   </header>
   <main id="main" class="shell roadmap" tabindex="-1">
     <div class="roadmap-hero">
-      <p class="label"><span class="signal" aria-hidden="true"></span> Item 17 / development ledger</p>
+      <p class="label"><span class="signal" aria-hidden="true"></span> Item 17 / development</p>
       <h1>Roadmap.</h1>
-      <p class="lede">What shipped in v0.2.0 and where contributors can help.</p>
-      <!-- CONTRIBUTING.md first two paragraphs. -->
-      <div class="actions">
-        <a class="button primary" href="https://github.com/thesiclab/item17/releases/tag/v0.2.0">Read the release notes <span aria-hidden="true">↗</span></a>
-        <a class="button" href="https://github.com/thesiclab/item17/issues">Find an issue <span aria-hidden="true">↗</span></a>
-      </div>
+      <p class="lede">What shipped, what’s in progress, and what’s planned for Item 17 and Trailcam.</p>
     </div>
 
-    <section class="panel ledger-phase" aria-labelledby="shipped">
-      <header class="phase-header">
-        <h2 id="shipped">Shipped in v0.2.0</h2>
-        <p>Item 17 ships the access mechanism. Service access is opt-in: no doors, jobs, or service credentials are installed by default.</p>
-      </header>
-      <div class="ledger-head" aria-hidden="true"><span>Item</span><span>Status</span><span>Issues</span><span>Guide</span></div>
-      <ul class="ledger" role="list">
-        <li><div><h3>Job isolation</h3><p>Each class has its own Unix user and gets only its manifest’s door grants.</p></div><span class="pill good">In repo</span><a href="https://github.com/thesiclab/item17/issues?q=is%3Aissue+gateway">Gateway issues</a><a href="https://github.com/thesiclab/item17/blob/main/docs/agent-jobs.md">Job manifests</a></li>
-        <li><div><h3>Door files</h3><p>Install a v2 policy for one service, with explicit callers, methods, paths, and approval tiers.</p></div><span class="pill good">In repo</span><a href="https://github.com/thesiclab/item17-doors/issues">Door issues</a><a href="doors.html">Door guide</a></li>
-        <li id="operator"><div><h3>Approvals and Sas Mode</h3><p>Free, Window, and Touch tiers govern door requests. Lock up closes access; Sas Mode separately leases operator root.</p></div><span class="pill good">In repo</span><a href="https://github.com/thesiclab/item17/issues?q=is%3Aissue+approval">Approval issues</a><a href="https://github.com/thesiclab/item17/blob/main/docs/approve.md">Approval guide</a></li>
+    <section class="panel ledger-phase phase-header" aria-labelledby="shipped">
+      <h2 id="shipped">Shipped</h2>
+      <ul>
+        <li id="operator"><a href="https://github.com/thesiclab/item17/releases/tag/v0.2.0">Item 17 v0.2.0</a> ships the access mechanism only, including <a href="https://github.com/thesiclab/item17/blob/main/docs/approve.md">operator approvals</a>. No service doors, jobs, or credentials are installed by default. The <a href="https://github.com/thesiclab/item17/issues/170">wallet</a> is an optional add-on.</li>
+        <li><a href="https://github.com/thesiclab/trailcam/releases/tag/v2.0.0">Trailcam 2.0.0</a> adds Item 17 <a href="https://github.com/thesiclab/trailcam/issues/197">door</a>, job, and wallet commands.</li>
       </ul>
     </section>
-    <section class="panel ledger-phase" aria-labelledby="next">
-      <header class="phase-header"><h2 id="next">Contribute</h2><p><a href="doors.html#submit-title">Submit a door template</a>, or find a <a href="https://github.com/thesiclab/item17/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22">good first issue</a> in Item 17.</p></header>
+    <section class="panel ledger-phase phase-header" aria-labelledby="next">
+      <h2 id="next">Next: Item 17 v0.2.1</h2>
+      <p>In progress.</p>
+      <ul>
+        <li>Fix <a href="https://github.com/thesiclab/item17/issues/212">door add</a> and <a href="https://github.com/thesiclab/item17/issues/213">uninstall</a> failures found while testing Linux distributions in virtual machines.</li>
+        <li><a href="https://github.com/thesiclab/item17/issues/215">Fix Fedora support and clarify the install requirements.</a></li>
+        <li><a href="https://github.com/thesiclab/item17/issues/216">Label the native install as x86_64 only.</a></li>
+      </ul>
+    </section>
+    <section class="panel ledger-phase phase-header" aria-labelledby="planned">
+      <h2 id="planned">Planned for Trailcam 2.1.0</h2>
+      <ul>
+        <li>Add a door-writing skill in Trailcam.</li>
+        <li>Add a share-a-door command.</li>
+        <li>Make pre-built doors easy to install, including adapter doors. Adapter doors get their own review.</li>
+        <li>Allow fixed and pass-through headers in door v2 so Anthropic, GitHub, and MCP templates work.</li>
+        <li><a href="https://github.com/thesiclab/trailcam/issues/399">Add a copy button to code blocks.</a></li>
+        <li><a href="https://github.com/thesiclab/item17/issues/168">Sweep for exposed keys at install.</a></li>
+        <li>Check for passwordless sudo at install and offer to remove it from the agent user.</li>
+      </ul>
+    </section>
+    <section class="panel ledger-phase phase-header" aria-labelledby="later">
+      <h2 id="later">2027</h2>
+      <ul>
+        <li>ARM64 support for Item 17.</li>
+        <li>Item 17 on macOS through a small Linux virtual machine.</li>
+        <li>Fleet, a hosted dashboard for many machines.</li>
+      </ul>
+      <p>A separate pricing page is planned.</p>
     </section>
     <div class="actions roadmap-end"><a class="button" href="start.html">Install Item 17</a></div>
   </main>
