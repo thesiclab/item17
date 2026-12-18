@@ -21,7 +21,12 @@ site/*.html	*	trailcam.sh	public Trailcam product site
 site/*.html	*	essence.mabus.ai	public Essence product site
 site/*.html	11	item17.thesiclab.ai	public analytics domain on the script tag
 site/*.html	11	3b03572a26cc	last segment of the public Umami website UUID, not a MAC address
+site/pricing.html	*	sales@thesiclab.ai	public lab mailbox for pricing inquiries
 site/_headers	2	item17.thesiclab.ai	public same-origin analytics collector in CSP
+site/fonts/archivo-OFL.txt	5	scripts.sil.org	unmodified Archivo license
+site/fonts/martian-mono-OFL.txt	5	scripts.sil.org	unmodified Martian Mono license
+site/fonts/archivo.woff2	0	sha256:e3a28eade21a900c7155a247757f4b2834c07bb7ef07ad7efa55cebaac1e8f5e	Archivo from the approved SiC Lab identity
+site/fonts/martian-mono.woff2	0	sha256:f9c1655c2c9d1ed5bb8b301a57d1169a1123ffef1a588dc50a7a487810f7d732	Martian Mono from the approved SiC Lab identity
 site/u/m.js	6	hello@umami.is	copyright notice from the published Umami MIT license
 worker/index.mjs	1	mabus.ai	public upstream for the analytics collector
 worker/index.test.mjs	*	mabus.ai	public upstream verified by intercepted fetch tests

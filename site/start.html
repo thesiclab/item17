@@ -9,11 +9,15 @@
   <link rel="stylesheet" href="site.css">
   <script src="site.js" defer></script>
   <script defer src="/u/m.js" data-website-id="82bb5e9a-6482-43db-908b-3b03572a26cc" data-domains="item17.thesiclab.ai" data-do-not-track="true" data-exclude-search="true" data-exclude-hash="true"></script>
+  <link rel="icon" type="image/svg+xml" href="favicon.svg">
 </head>
 <body>
   <a class="skip" href="#main">Skip to content</a>
   <header class="shell topbar">
-    <a class="brand" href="index.html"><span class="mark" aria-hidden="true"></span> Item 17</a>
+    <div class="masthead">
+      <a class="lab-lockup" href="https://thesiclab.ai/" aria-label="The SiC Lab"></a>
+      <a class="brand" href="index.html">Item 17</a>
+    </div>
     <nav aria-label="Main">
       <a href="index.html">Home</a>
       <a href="proof.html">Proof</a>
@@ -21,6 +25,7 @@
       <a href="doors.html">Doors</a>
       <a href="compare.html">Compare</a>
       <a href="roadmap.html">Roadmap</a>
+      <a href="pricing.html">Pricing</a>
       <a href="https://github.com/thesiclab/item17">GitHub</a>
     </nav>
   </header>
@@ -51,7 +56,7 @@ sudo apt install curl unzip git acl nftables python3 python3-cryptography python
     </section>
 
     <section class="detail-section" id="native-pipe" aria-labelledby="trailcam-title">
-      <h2 id="trailcam-title">Install with Trailcam</h2>
+      <h2 class="step-title" id="trailcam-title"><span class="story-number" aria-hidden="true">01</span>Install with Trailcam</h2>
       <p>Use <a href="https://github.com/thesiclab/trailcam/releases/latest">Trailcam 2.0 or later</a>. With an older Trailcam version, use <a href="#standalone">standalone installation</a> instead. Add <code>--with-item17</code> to download and verify the Item 17 assets without sudo:</p>
       <div class="cmd panel"><pre tabindex="0"><code id="cmd-trailcam">curl -fsSL https://trailcam.sh/install | bash -s -- --with-item17</code></pre><button type="button" data-copy="cmd-trailcam" hidden>Copy</button></div>
       <p>If you already have a supported Trailcam version, you can run <code>trailcam item17 prepare</code> instead. Preparation is optional: the install command fetches and verifies missing assets.</p>
@@ -62,7 +67,7 @@ sudo apt install curl unzip git acl nftables python3 python3-cryptography python
     </section>
 
     <section class="detail-section" id="standalone" aria-labelledby="standalone-title">
-      <h2 id="standalone-title">Install standalone</h2>
+      <h2 class="step-title" id="standalone-title"><span class="story-number" aria-hidden="true">02</span>Install standalone</h2>
       <p>No Trailcam or Essence required. Download <code>item17-native.tar</code> from the <a href="https://github.com/thesiclab/item17/releases/tag/native-e8c9fbe2f306369479e556daeec94a13bf460342">v0.2.0 native release</a>. Verify it using the <a href="https://github.com/thesiclab/item17/blob/main/docs/trailcam-native.md#release">release verification instructions</a> before unpacking it.</p>
       <div class="cmd panel"><pre tabindex="0"><code id="cmd-unpack">tar -xf item17-native.tar
 cd framework
@@ -82,10 +87,13 @@ sudo bash -c 'cd "$1/framework" &amp;&amp; exec tools/item17-native install \
     <p class="sr-only" id="copy-status" role="status"></p>
   </main>
   <footer class="shell footer">
-    <p>By <a href="https://thesiclab.ai/">The SiC Lab</a> (Dan Pittman &amp; Mabus)</p>
-    <nav aria-label="Footer"><a href="https://github.com/thesiclab/item17">GitHub</a><a href="https://trailcam.sh/">Trailcam</a><a href="https://essence.mabus.ai/">Essence</a><a href="https://github.com/thesiclab/item17/blob/main/SECURITY.md">SECURITY.md</a><a href="https://github.com/thesiclab/item17/blob/main/CONTRIBUTING.md">Contributing: every change starts as an issue</a></nav>
-    <p>We use self-hosted Umami to count visits. It sets no cookies and honors your browser’s Do Not Track setting.</p>
-    <p class="sassy-foot"><span role="img" aria-label="Sassy the Sasquatch">🫈</span> Root waits for a touch. Sassy checks the timer.</p>
+    <span class="key-title">Key</span>
+    <div class="key-content">
+      <p>By <a href="https://thesiclab.ai/">The SiC Lab</a> (Dan Pittman &amp; Mabus)</p>
+      <nav aria-label="Footer"><a href="index.html">Item 17</a><a href="https://thesiclab.ai/">The SiC Lab</a><a href="https://github.com/thesiclab/item17">GitHub</a><a href="https://trailcam.sh/">Trailcam</a><a href="https://essence.mabus.ai/">Essence</a><a href="https://github.com/thesiclab/item17/blob/main/SECURITY.md">SECURITY.md</a><a href="https://github.com/thesiclab/item17/blob/main/CONTRIBUTING.md">Contributing: every change starts as an issue</a></nav>
+      <p>We use self-hosted Umami to count visits. It sets no cookies and honors your browser’s Do Not Track setting.</p>
+      <p class="sassy-foot"><span role="img" aria-label="Sassy the Sasquatch">🫈</span> Root waits for a touch. Sassy checks the timer.</p>
+    </div>
   </footer>
 </body>
 </html>

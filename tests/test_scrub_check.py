@@ -3,6 +3,11 @@ hides a deny-list hit. Probe values are built at run time, so this file itself s
 
 from __future__ import annotations
 
+from contextlib import redirect_stderr, redirect_stdout
+from hashlib import sha256
+from io import StringIO
+from pathlib import Path
+
 import os
 import re
 import shlex
@@ -83,6 +88,27 @@ class TestAllow(unittest.TestCase):
         self.assertTrue(sc.allowed(allow, "t.txt", 2, "denyprobe", "deny:people"))
         self.assertFalse(sc.allowed([("t.txt", "*", "*")], "t.txt", 2, "denyprobe", "deny:people"))
 
+
+
+class TestBinaryAllow(unittest.TestCase):
+    def test_only_exact_asset_and_digest_are_accepted(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "tree"
+            root.mkdir()
+            asset = root / "font.woff2"
+            data = b"font\0bytes"
+            asset.write_bytes(data)
+            digest = sha256(data).hexdigest()
+            allow = Path(tmp) / "allow.txt"
+            allow.write_text(f"font.woff2\t0\tsha256:{digest}\tfixture\n", encoding="utf-8")
+            args = [str(root), "--allow", str(allow)]
+            with redirect_stdout(StringIO()), redirect_stderr(StringIO()):
+                self.assertEqual(sc.main(args), 0)
+                asset.write_bytes(data + b" changed")
+                self.assertEqual(sc.main(args), 1)
+                asset.write_bytes(data)
+                allow.write_text(f"*.woff2\t0\tsha256:{digest}\tfixture\n", encoding="utf-8")
+                self.assertEqual(sc.main(args), 1)
 
 
 class TestDocumentedCommands(unittest.TestCase):
