@@ -914,10 +914,10 @@ def parser():
 def confirm(simulate=False):
     if simulate:
         return input("Go ahead? [y/N] ").strip().lower() == "y"
-    with open("/dev/tty", "r+") as tty:
-        tty.write("Go ahead? [y/N] ")
-        tty.flush()
-        return tty.readline().strip().lower() == "y"
+    # A terminal is not seekable, so use distinct input and output streams.
+    with open("/dev/tty", "r") as reader, open("/dev/tty", "w") as writer:
+        print("Go ahead? [y/N] ", end="", file=writer, flush=True)
+        return reader.readline().strip().lower() == "y"
 
 
 def door_main(args, site, root, simulate):

@@ -1,10 +1,15 @@
 """Native install and reverse enrollment on a scratch root, never the host."""
+import errno
 import hashlib
 import json
+import os
 from pathlib import Path
+import pty
+import select
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from argparse import Namespace
 from unittest.mock import patch
@@ -73,6 +78,57 @@ reports = ["reports-read"]
         rule = self.route_rows()[0]["policies"]["authorization"]["rules"][0]["require"]
         self.assertNotIn(before, rule)
         self.assertIn(after, rule)
+
+    def test_door_add_confirms_and_hides_credential_on_controlling_terminal(self):
+        self.run_native("install", "--gateway", self.gateway)
+        # Use the real door pipeline and tty prompts. Only redirect host writes to the installed scratch root.
+        program = """
+import sys
+from argparse import Namespace
+from pathlib import Path
+from unittest.mock import patch
+from cli import door, native
+from common import config
+
+root, definition = map(Path, sys.argv[1:])
+site = config.load(root / "etc/trailcam/site.toml")
+args = Namespace(operation="add", file=definition, secret_fd=None)
+host = door.Host(site, str(root))
+with config.using(site), patch("cli.door.Host", return_value=host):
+    sys.exit(native.door_main(args, site, root, False))
+"""
+        pid, tty = pty.fork()
+        if pid == 0:
+            os.chdir(REPO)
+            os.execv(sys.executable, [sys.executable, "-B", "-c", program, str(self.root), str(self.definition)])
+        output = bytearray()
+        deadline = time.monotonic() + 5
+
+        def read_until(prompt):
+            while prompt not in output:
+                readable, _, _ = select.select([tty], [], [], max(0, deadline - time.monotonic()))
+                try:
+                    data = os.read(tty, 4096) if readable else b""
+                except OSError as exc:
+                    if exc.errno != errno.EIO:
+                        raise
+                    data = b""
+                self.assertTrue(data, output.decode(errors="replace"))
+                output.extend(data)
+
+        try:
+            read_until(b"Go ahead? [y/N] ")
+            self.assertIn(b"Add door reports:", output)
+            os.write(tty, b"y\n")
+            read_until(b"Credential for reports-reader (hidden): ")
+            os.write(tty, b"test-not-a-real-credential\n")
+            read_until(b"Installed door reports.")
+            self.assertNotIn(b"test-not-a-real-credential", output)
+            self.assertTrue((self.etc / "doors/reports.json").is_file())
+            self.assertTrue((self.seals / "reports-reader").is_file())
+        finally:
+            os.close(tty)
+            os.waitpid(pid, 0)
 
     def test_secret_fd_preserves_bytes_except_one_final_line_ending(self):
         for source, expected in (

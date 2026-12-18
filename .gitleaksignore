@@ -4,3 +4,4 @@
 
 # false positive (Mabus, 2026-12-17): paths.TOKEN_HEADER is a header name, no secret value
 1e9adb3222267bcd3aa46589ddfc3b0c3ce52fc2:agentgateway/gen.py:generic-api-key:81
+dffbb875d23ae052448e0431773db3f219f81683:agentgateway/gen.py:generic-api-key:81
