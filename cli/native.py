@@ -579,6 +579,18 @@ def owned_profile(root, s):
         raise ValueError("native install does not belong to this operator")
 
 
+APPROVAL_SNAPSHOT_CHECK = r'''
+if [[ "$SIMULATE" != 1 ]]; then
+    for u in "${APPROVAL_UNITS[@]}"; do
+        # An inactive static unit is not enabled, even though is-enabled exits successfully.
+        if systemctl is-active --quiet "$u" || [[ $(systemctl is-enabled "$u" 2>/dev/null) == enabled* ]]; then
+            die "disable and stop $u before taking the approval-state snapshot"
+        fi
+    done
+fi
+'''
+
+
 def build_uninstall(s, root):
     owned_profile(root, s)
     state = root / native_state(s).lstrip("/")
@@ -610,14 +622,8 @@ for p in "${COPY[@]}" "$STATUS_DIR"; do
     check "trusted parent of $p" safe_parent "$(dirname "$ROOT$p")"
     [[ ! -L "$ROOT$p" ]] || die "replaced path: $p"
 done
-if [[ "$SIMULATE" != 1 ]]; then
-    for u in "${APPROVAL_UNITS[@]}"; do
-        if systemctl is-active --quiet "$u" || systemctl is-enabled --quiet "$u"; then
-            die "disable and stop $u before taking the approval-state snapshot"
-        fi
-    done
-fi
 '''
+    b.checks += APPROVAL_SNAPSHOT_CHECK
     b.plan = ["Remove only this profile using its install undo; no job classes or seals may remain.",
               "Remove local approval assets: ${APPROVAL_FILES[*]}.",
               "Stop Sas Mode and remove its units, command and lease state; do not save the lease.",
@@ -841,6 +847,17 @@ def secure(path, owner, directory=False):
         raise ValueError(f"untrusted {'directory' if directory else 'file'}: {path}")
 
 
+def _open_lock_directory(path, owner, group):
+    """Open the directory used for the operation lock without letting untrusted users take the lock."""
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    st = os.fstat(fd)
+    # Some distros grant the root group read/search access to /root.
+    if st.st_uid != owner or st.st_mode & 0o027 or (st.st_gid != group and st.st_mode & 0o050):
+        os.close(fd)
+        raise ValueError(f"expected private {path} for the native operation lock")
+    return fd
+
+
 def prerequisites(action):
     if action == "uninstall":
         if not Path("/run/systemd/system").is_dir():
@@ -914,10 +931,10 @@ def parser():
 def confirm(simulate=False):
     if simulate:
         return input("Go ahead? [y/N] ").strip().lower() == "y"
-    with open("/dev/tty", "r+") as tty:
-        tty.write("Go ahead? [y/N] ")
-        tty.flush()
-        return tty.readline().strip().lower() == "y"
+    # A terminal is not seekable, so use distinct input and output streams.
+    with open("/dev/tty", "r") as reader, open("/dev/tty", "w") as writer:
+        print("Go ahead? [y/N] ", end="", file=writer, flush=True)
+        return reader.readline().strip().lower() == "y"
 
 
 def door_main(args, site, root, simulate):
@@ -986,10 +1003,11 @@ def main(argv=None, *, repo):
         if not operator.pw_uid or not operator.pw_gid:
             raise ValueError("operator must have a non-root uid and primary gid")
         grp.getgrgid(operator.pw_gid)
-        if not simulate and (Path("/root").is_symlink() or Path("/root").stat().st_mode & 0o077):
-            raise ValueError("expected private /root for the native operation lock")
         # Lock an existing directory: the plan and checks create no lock file or other host state.
-        fd = os.open(root if simulate else "/root", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        if simulate:
+            fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        else:
+            fd = _open_lock_directory("/root", 0, 0)
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             if a.action == "install":

@@ -1,10 +1,15 @@
 """Native install and reverse enrollment on a scratch root, never the host."""
+import errno
 import hashlib
 import json
+import os
 from pathlib import Path
+import pty
+import select
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from argparse import Namespace
 from unittest.mock import patch
@@ -61,6 +66,37 @@ reports = ["reports-read"]
     def route_rows(self):
         return json.loads((self.etc / "agentgateway/config.yaml").read_text().split("\n", 1)[1])["routes"]
 
+    def test_cli_starts_with_no_site_config(self):
+        program = """
+import sys
+from pathlib import Path
+from common import config
+config.SITE_POINTER = Path(sys.argv[1])
+from cli import native
+from manifest import schema
+# Exercise the missing-attribute probe Python 3.15 dataclasses makes, even on older Python.
+assert getattr(schema, "Path", None) is None
+native.main(["install", "--help"], repo=Path.cwd())
+"""
+        env = os.environ.copy()
+        env.pop("ITEM17_SITE", None)
+        result = subprocess.run([sys.executable, "-B", "-c", program, str(self.root / "SITE")],
+                                cwd=REPO, env=env, capture_output=True, text=True, timeout=5)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("--gateway", result.stdout)
+
+    def test_native_lock_allows_read_search_for_the_trusted_group_only(self):
+        owner, group = self.root.stat().st_uid, self.root.stat().st_gid
+        self.root.chmod(0o550)
+        os.close(native._open_lock_directory(self.root, owner, group))
+        with self.assertRaisesRegex(ValueError, "expected private"):
+            native._open_lock_directory(self.root, owner, group + 1)
+        for mode in (0o770, 0o755):
+            with self.subTest(mode=oct(mode)):
+                self.root.chmod(mode)
+                with self.assertRaisesRegex(ValueError, "expected private"):
+                    native._open_lock_directory(self.root, owner, group)
+
     def test_reenrollment_rejects_previous_door_revision(self):
         self.run_native("install", "--gateway", self.gateway)
         installed = self.etc / "doors/reports.json"
@@ -73,6 +109,57 @@ reports = ["reports-read"]
         rule = self.route_rows()[0]["policies"]["authorization"]["rules"][0]["require"]
         self.assertNotIn(before, rule)
         self.assertIn(after, rule)
+
+    def test_door_add_confirms_and_hides_credential_on_controlling_terminal(self):
+        self.run_native("install", "--gateway", self.gateway)
+        # Use the real door pipeline and tty prompts. Only redirect host writes to the installed scratch root.
+        program = """
+import sys
+from argparse import Namespace
+from pathlib import Path
+from unittest.mock import patch
+from cli import door, native
+from common import config
+
+root, definition = map(Path, sys.argv[1:])
+site = config.load(root / "etc/trailcam/site.toml")
+args = Namespace(operation="add", file=definition, secret_fd=None)
+host = door.Host(site, str(root))
+with config.using(site), patch("cli.door.Host", return_value=host):
+    sys.exit(native.door_main(args, site, root, False))
+"""
+        pid, tty = pty.fork()
+        if pid == 0:
+            os.chdir(REPO)
+            os.execv(sys.executable, [sys.executable, "-B", "-c", program, str(self.root), str(self.definition)])
+        output = bytearray()
+        deadline = time.monotonic() + 5
+
+        def read_until(prompt):
+            while prompt not in output:
+                readable, _, _ = select.select([tty], [], [], max(0, deadline - time.monotonic()))
+                try:
+                    data = os.read(tty, 4096) if readable else b""
+                except OSError as exc:
+                    if exc.errno != errno.EIO:
+                        raise
+                    data = b""
+                self.assertTrue(data, output.decode(errors="replace"))
+                output.extend(data)
+
+        try:
+            read_until(b"Go ahead? [y/N] ")
+            self.assertIn(b"Add door reports:", output)
+            os.write(tty, b"y\n")
+            read_until(b"Credential for reports-reader (hidden): ")
+            os.write(tty, b"test-not-a-real-credential\n")
+            read_until(b"Installed door reports.")
+            self.assertNotIn(b"test-not-a-real-credential", output)
+            self.assertTrue((self.etc / "doors/reports.json").is_file())
+            self.assertTrue((self.seals / "reports-reader").is_file())
+        finally:
+            os.close(tty)
+            os.waitpid(pid, 0)
 
     def test_secret_fd_preserves_bytes_except_one_final_line_ending(self):
         for source, expected in (
@@ -91,6 +178,39 @@ reports = ["reports-read"]
                     pipeline.return_value.check_add.return_value = True
                     native.door_main(args, None, self.root, False)
                 self.assertEqual(pipeline.return_value.add.call_args.args[1], expected)
+
+    def test_uninstall_snapshot_allows_inactive_static_service(self):
+        units = self.root / "etc/systemd/system"
+        units.mkdir(parents=True)
+        unit = "trailcam-approve-cert.service"
+        (units / unit).write_text("[Service]\nType=oneshot\nExecStart=/bin/true\n")
+        # Read actual systemd unit-file states from scratch. Only runtime activation is simulated.
+        program = r'''
+set -eu
+SIMULATE=0
+APPROVAL_UNITS=("$1")
+die() { echo "$*" >&2; exit 1; }
+systemctl() {
+    if [[ "$1" == is-active ]]; then [[ "$ACTIVE" == 1 ]]; else command systemctl --root="$ROOT" "$@"; fi
+}
+'''
+        for mode in ("static", "active", "enabled", "enabled-runtime"):
+            with self.subTest(mode=mode):
+                if mode.startswith("enabled"):
+                    where = units if mode == "enabled" else self.root / "run/systemd/system"
+                    link = where / "multi-user.target.wants" / unit
+                    link.parent.mkdir(parents=True, exist_ok=True)
+                    link.symlink_to(f"/etc/systemd/system/{unit}")
+                try:
+                    result = subprocess.run(["bash", "-c", program + native.APPROVAL_SNAPSHOT_CHECK, "bash", unit],
+                                            env={**native.ENV, "ROOT": str(self.root), "ACTIVE": str(int(mode == "active"))},
+                                            capture_output=True, text=True, timeout=5)
+                    self.assertEqual(result.returncode, int(mode != "static"), result.stderr)
+                    if mode != "static":
+                        self.assertIn(f"disable and stop {unit}", result.stderr)
+                finally:
+                    if mode.startswith("enabled"):
+                        link.unlink()
 
     def test_empty_install_door_and_class_then_undo(self):
         self.run_native("install", "--gateway", self.gateway)
