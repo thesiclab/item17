@@ -21,7 +21,7 @@ site/*.html	*	trailcam.sh	public Trailcam product site
 site/*.html	*	essence.mabus.ai	public Essence product site
 site/*.html	11	item17.thesiclab.ai	public analytics domain on the script tag
 site/*.html	11	3b03572a26cc	last segment of the public Umami website UUID, not a MAC address
-site/pricing.html	*	thesiclab@mabus.ai	public lab mailbox for pricing inquiries
+site/pricing.html	*	sales@thesiclab.ai	public lab mailbox for pricing inquiries
 site/_headers	2	item17.thesiclab.ai	public same-origin analytics collector in CSP
 site/u/m.js	6	hello@umami.is	copyright notice from the published Umami MIT license
 worker/index.mjs	1	mabus.ai	public upstream for the analytics collector
