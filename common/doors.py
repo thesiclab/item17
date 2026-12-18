@@ -298,7 +298,9 @@ def load_dir(directory: str | os.PathLike, *, trusted: bool = True) -> dict[str,
         except FileNotFoundError:
             return out
         for name in definitions(names):
-            door = load(path / name)
+            entry = path / name
+            with entry.open("rb") as f:
+                door = _load_named(f, str(entry))
             out[door.name] = door
         return out
 

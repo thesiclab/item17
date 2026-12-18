@@ -220,7 +220,7 @@ case "$1" in
 remove) printf 'table inet TABLE_NAME\ndelete table inet TABLE_NAME\n' | /usr/sbin/nft -f -; exit ;;
 pre)
     /usr/sbin/nft -j list table inet TABLE_NAME | /usr/bin/python3 -IB RULE_CHECK \
-        --gate "GATE_USER:$(id -u GATE_USER)" --agw "AGW_USER:$(id -u AGW_USER)" --gate-port AGW_PORT
+        --gate "GATE_USER:$(id -u GATE_USER)" --gate-port AGW_PORT
     exit ;;
 post) ;;
 *) exit 2 ;;
@@ -337,7 +337,7 @@ def build_install(s, repo, gid, gateway, ids=(), *, site_config=None):
     iso = (ISOLATION_TEST.replace("TABLE_NAME", f"{p}_agw")
            .replace("RULE_CHECK", f"{s.fw_lib}/install/negtest_rules.py")
            .replace("AGW_PORT", str(s.port("agw")))
-           .replace("GATE_USER", f"{p}-gate").replace("AGW_USER", f"{p}-agw"))
+           .replace("GATE_USER", f"{p}-gate"))
     b.add(f"{s.fw_lib}/install/native-isolation", iso, 0o755)
     nft = (f'table inet {p}_agw\ndelete table inet {p}_agw\ntable inet {p}_agw {{\n'
            ' chain output {\n  type filter hook output priority filter; policy accept;\n'
