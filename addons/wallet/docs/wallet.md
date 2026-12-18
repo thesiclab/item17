@@ -46,8 +46,9 @@ subscriptions are off (the module cannot tie an allowance to a payee).
 
 ## Setup
 
-Install Item 17 first. As root, extract its verified release archive under `/root` without preserving
-archive ownership (`tar --no-same-owner`) and use the `addons/wallet` directory from that copy.
+Install Item 17 first. As root, extract its verified release archive under `/root` with
+`umask 022` and `tar --no-same-owner --no-same-permissions -xf item17-native.tar`.
+Use the `framework/addons/wallet` directory from that copy.
 On the signer host, install Python's `cryptography` package for `/usr/bin/python3` if it is not already available.
 Run these steps as root from `addons/wallet`:
 
