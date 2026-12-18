@@ -71,13 +71,20 @@ on_calendar = ["daily"]
 
 
 def check(sysv):
-    from cli.klass import check_grants, class_files
+    from cli.klass import SYSTEM_UNIT_DIR, check_grants, class_files
     site = config.site()
     catalog = doors.load_dir(sysv.p(paths.DOORS_DIR), trusted=sysv.root == "/")
     errors = []
     for manifest in schema.load_dir(sysv.p(paths.MANIFEST_DIR)).values():
         try:
             check_grants(manifest, catalog)
+            if manifest.site_managed:
+                # The site owns the unit definitions. Check the known unit names without comparing
+                # them to an unrelated native rendering.
+                for unit in (*manifest.units, *manifest.timers, manifest.path_unit, manifest.queue_path_unit):
+                    if unit and not Path(sysv.p(SYSTEM_UNIT_DIR + unit)).is_file():
+                        errors.append(f"{SYSTEM_UNIT_DIR}{unit}: missing site-managed unit")
+                continue
             for path, text in class_files(manifest, site).items():
                 file = Path(sysv.p(path))
                 if not file.is_file() or file.read_text() != text:
@@ -103,7 +110,7 @@ def main(argv=None) -> int:
             if errors:
                 print("\n".join(errors), file=sys.stderr)
                 return 1
-            print("Installed job manifests, grants and units match.")
+            print("Installed job manifests and grants pass; native units match (site-managed units: presence only).")
             return 0
         if not args.name or not schema.CLASS_RE.fullmatch(args.name):
             parser.error("a valid job class name is required")
@@ -125,6 +132,7 @@ def main(argv=None) -> int:
         manifest = schema.load(str(file))
         if manifest.job_class != args.name:
             raise ValueError("manifest class does not match the requested class")
+        manifest.require_core_generation()
         from cli.klass import check_grants
         check_grants(manifest, doors.load_dir(system.p(paths.DOORS_DIR), trusted=system.root == "/"), install=True)
         invocation = ["sudo", f"{site.fw_lib}/tools/item17-native", "klass", "add", str(file.resolve()),
