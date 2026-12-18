@@ -41,8 +41,8 @@
     </section>
 
     <section class="detail-section" id="native-pipe" aria-labelledby="trailcam-title">
-      <h2 class="step-title" id="trailcam-title"><span class="story-number" aria-hidden="true">01</span>Install with Trailcam</h2>
-      <p>This path requires Trailcam 2.0 or later. If the <a href="https://github.com/thesiclab/trailcam/releases/latest">current Trailcam release</a> is older, use <a href="#standalone">standalone installation</a> instead. When installing a supported Trailcam version, add <code>--with-item17</code> to download and verify the Item 17 assets without sudo:</p>
+      <h2 id="trailcam-title">Install with Trailcam</h2>
+      <p>Use <a href="https://github.com/thesiclab/trailcam/releases/latest">Trailcam 2.0 or later</a>. With an older Trailcam version, use <a href="#standalone">standalone installation</a> instead. Add <code>--with-item17</code> to download and verify the Item 17 assets without sudo:</p>
       <div class="cmd panel"><pre tabindex="0"><code id="cmd-trailcam">curl -fsSL https://trailcam.sh/install | bash -s -- --with-item17</code></pre><button type="button" data-copy="cmd-trailcam" hidden>Copy</button></div>
       <p>If you already have a supported Trailcam version, you can run <code>trailcam item17 prepare</code> instead. Preparation is optional: the install command fetches and verifies missing assets.</p>
       <p>From your normal login shell, run the separate system install. Review its plan before confirming.</p>
