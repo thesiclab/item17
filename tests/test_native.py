@@ -81,6 +81,18 @@ native.main(["install", "--help"], repo=Path.cwd())
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("--gateway", result.stdout)
 
+    def test_native_lock_allows_read_search_for_the_trusted_group_only(self):
+        owner, group = self.root.stat().st_uid, self.root.stat().st_gid
+        self.root.chmod(0o550)
+        os.close(native._open_lock_directory(self.root, owner, group))
+        with self.assertRaisesRegex(ValueError, "expected private"):
+            native._open_lock_directory(self.root, owner, group + 1)
+        for mode in (0o770, 0o755):
+            with self.subTest(mode=oct(mode)):
+                self.root.chmod(mode)
+                with self.assertRaisesRegex(ValueError, "expected private"):
+                    native._open_lock_directory(self.root, owner, group)
+
     def test_reenrollment_rejects_previous_door_revision(self):
         self.run_native("install", "--gateway", self.gateway)
         installed = self.etc / "doors/reports.json"
