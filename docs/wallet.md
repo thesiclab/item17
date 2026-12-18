@@ -154,15 +154,20 @@ Push payments only. Each `[subscriptions.<name>]` adds one branch to the Roles r
 refilled every `period_days`, never holding more than one period. Add, change or remove one by editing
 `wallet.toml` and signing the policy.
 
-The job class **wallet-subs** (`examples/classes/wallet-subs/job.toml`, agent-free, its own timer) pays them: once a
-day it calls route `wallet-subs` (`POST /wallet-subs/pay-due`), the signer pays every subscription that is due, and
-the job posts one Telegram line per payment (name, amount, payee, transaction) or failure. Route `wallet-subs` has
-two fixed calls (`list`, `pay-due`) and no parameters; agentgateway adds the wallet door's sealed bearer, so the class
-needs the door installed and `[ports] wallet`. The class can reach nothing else on the signer.
-[Render the example manifest](site-settings.md#render-an-example) with the site file before installing the class.
-
 Skip and pause need no signature (they only take power away): `item17-wallet sub skip|pause|resume <name>`, or the
 door's `/subs/...` calls.
+
+### Paying subscriptions automatically
+
+With the wallet door installed, `[ports] wallet` set, and subscriptions configured in Roles, add a `wallet-subs`
+destination under `[telegram.targets]`. [Render the example class](site-settings.md#render-an-example) from
+`examples/classes/wallet-subs/job.toml` with your site file, then install it with `tools/item17 install-class`.
+Its install TEST lists subscriptions without paying.
+
+The agent-free job runs daily at 09:05 host time by default. Only the `wallet-subs` job identity can use its
+route to the signer: `GET /subs`, followed by one `POST /subs/pay-due`. The signer still enforces the existing
+payment rules. Each payment gets a Telegram receipt with the subscription name, amount, token and transaction
+link. An empty batch sends nothing. A failed run reports the error in one job alert and never retries a payment.
 
 ## Tests
 

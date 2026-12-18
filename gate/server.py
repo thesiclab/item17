@@ -138,6 +138,8 @@ class Gate:
             raise verbs.Reject(403, f"caller uid {uid} does not own this token (uid {claims['uid']})")
         if route not in tokens.scopes(claims):
             raise verbs.Reject(403, f"route {route} not in scope")
+        if route == "wallet-subs" and tokens.job_class(claims) != "wallet-subs":
+            raise verbs.Reject(403, "route wallet-subs is only for the wallet-subs job")
         if route == "github" and (self.github_grants is not None or paths.GITHUB_IDENTITIES):
             if self.github_grants is None:
                 raise verbs.Reject(403, "github: no configured identity grants")

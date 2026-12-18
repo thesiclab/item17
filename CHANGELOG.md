@@ -27,8 +27,10 @@ change only with a migration note.
 - The [wallet door](docs/wallet.md): a Safe owned by your hardware wallet, with a Zodiac Roles v2 role that lets a
   sealed door key pay x402 and send to allowlisted addresses inside on-chain caps (Free); everything else is a Safe
   transaction signed on the hardware wallet. Automatic fallback to the Safe Allowance Module, Lock up sweeps the pocket
-  money, subscriptions paid by the new agent-free `wallet-subs` job class (core route `wallet-subs`). New door-file key
+  money, and subscriptions can be paid within their own on-chain allowances. New door-file key
   `"money": true` (Free write rows, loopback signer only), new optional `[ports] wallet`, `tools/item17-wallet`.
+- [Automatic wallet subscriptions](docs/wallet.md#paying-subscriptions-automatically): the agent-free `wallet-subs`
+  job pays the due batch once a day and sends one Telegram receipt per payment or one alert for a failed run.
 - The secret sweep with you ([key-sweep.md](docs/key-sweep.md#the-sweep-with-you-at-install)): `item17 sweep` and
   `item17-native sweep` scan as the operator (read-only, no network), group what they find and ask one question per
   group: move into a door, delete, redact (backup, re-scan, shred), allowlist with a reason, or skip. Never a value

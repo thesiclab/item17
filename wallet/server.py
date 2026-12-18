@@ -37,7 +37,8 @@ def handle(w: Wallet, method: str, path: str, args: dict) -> tuple[int, dict]:
         if method == "GET" and path == "/status":
             return 200, w.status()
         if method == "GET" and path == "/subs":
-            return 200, {"subscriptions": w.subs_status(), "due": w.subs_due()}
+            return 200, {"subscriptions": w.subs_status(), "due": w.subs_due(),
+                         "chain_id": w.c.chain_id, "token": w.c.token}
         if method != "POST":
             return 404, {"error": "unknown call"}
         if path == "/send":

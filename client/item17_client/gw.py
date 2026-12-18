@@ -243,9 +243,8 @@ def telegram_send(text, timeout=20, topic=None, reply_to=None):
 
 
 def wallet_subs(verb, timeout=120):
-    """The wallet signer's subscriptions (route wallet-subs, docs/wallet.md): verb "list" -> {"subscriptions",
-    "due"}, "pay-due" -> {"results": [...]}, one per due subscription. Raises AdapterError when the signer refused,
-    Refused when the gate did."""
+    """List subscriptions, due names, chain ID and token, or pay due subscriptions and return their results.
+    Raises AdapterError when the wallet signer refused, Refused when the gate did."""
     if verb not in ("list", "pay-due"):
         raise ValueError(f"gw.wallet_subs: bad verb {verb}")
     c, r = _post(f"/wallet-subs/{verb}", {}, timeout)
