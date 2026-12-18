@@ -126,7 +126,6 @@ SUBJECTS = {
     "touch": {"action": "github-write", "actions": ["github-write"], "args_sha256": "ab" * 32, "door": "github",
               "summary": ["open an issue on example/repo", "title: a test"]},
     "window-open": {"window_s": 28800},
-    "tier-change": {"row": "route-write", "from": "window", "to": "free"},
     "sas-on": {"action": "sas-on", "card": "short", "text": "Sas Mode on: touch YubiKey"},
 }
 
@@ -173,7 +172,7 @@ class Fixture:
 
     @staticmethod
     def expect(kind="touch", **over):
-        e = av.Expect(tier_now="window", fixed=False) if kind == "tier-change" else av.Expect()
+        e = av.Expect()
         for k, v in over.items():
             setattr(e, k, v)
         return e
@@ -332,7 +331,7 @@ class TestAccepted(KeysMixin, unittest.TestCase):
             self.fx.run(envelope(rec, self.phone.assert_record(rec, count=0)))
 
     def test_each_kind(self):
-        for kind in ("touch", "window-open", "tier-change", "key-add", "sas-on"):
+        for kind in ("touch", "window-open", "key-add", "sas-on"):
             rec = self.fx.record(kind)
             self.fx.run(envelope(rec, self.es256.assert_record(rec)), kind)
 
@@ -765,7 +764,6 @@ class TestGateKinds(KeysMixin, unittest.TestCase):
             ("touch", {k: v for k, v in S["touch"].items() if k != "actions"}),
             ("touch", dict(S["touch"], door="Gh")),
             ("window-open", {"window_s": 9 * 3600}), ("window-open", {"window_s": "8h"}),
-            ("tier-change", dict(S["tier-change"], to="bogus")),
             ("sas-on", dict(S["sas-on"], action="window-open")),
             ("sas-on", dict(S["sas-on"], card="full")),  # short text cannot sign a full card
             ("sas-on", dict(S["sas-on"], text="Sas Mode on: touch YubiKey.")),
@@ -781,18 +779,6 @@ class TestGateKinds(KeysMixin, unittest.TestCase):
             self.fx.refused("bad_shape", envelope(rec, self.es256.assert_record(rec)), kind)
         rec = self.fx.record("key-remove", target_credential=self.ed.id, subject={"window_s": 28800})
         self.fx.refused("bad_shape", envelope(rec, self.es256.assert_record(rec)), "key-remove")
-
-    def test_tier_change_only_loosens_and_never_a_fixed_row(self):
-        S = SUBJECTS["tier-change"]
-        rec = self.fx.record("tier-change", subject=dict(S, **{"from": "free", "to": "touch"}))
-        self.fx.refused("not_loosening", envelope(rec, self.es256.assert_record(rec)), "tier-change")
-        rec = self.fx.record("tier-change", subject=dict(S, **{"from": "window", "to": "window"}))
-        self.fx.refused("not_loosening", envelope(rec, self.es256.assert_record(rec)), "tier-change")
-        for reason, ex in (("fixed_row", self.fx.expect("tier-change", fixed=True)),
-                           ("tier_moved", self.fx.expect("tier-change", tier_now="touch")),
-                           ("bad_shape", av.Expect())):
-            rec = self.fx.record("tier-change")
-            self.fx.refused(reason, envelope(rec, self.es256.assert_record(rec)), "tier-change", expect=ex)
 
     def test_key_add_refuses_an_enrolled_key_or_label(self):
         rec = self.fx.record("key-add", subject={"credential_id": self.ed.id, "spki_sha256": "cd" * 32,
@@ -817,7 +803,7 @@ class TestMasterProof(KeysMixin, unittest.TestCase):
     """The recovery phrase as a proof (proof kind "master"): the executor checks the phrase, not this module."""
 
     def test_recovery_proof_for_the_kinds_other_than_sas_on(self):
-        for kind in ("touch", "window-open", "tier-change", "key-add"):
+        for kind in ("touch", "window-open", "key-add"):
             rec = self.fx.record(kind)
             v = self.fx.verify(master_envelope(rec), kind)
             self.assertEqual((v.proof, v.credential.kind), ("master", "master"))
@@ -926,7 +912,7 @@ class TestBatch(KeysMixin, unittest.TestCase):
             self.fx.run(envelope(r, a, batch=chals), r["kind"], expect=self.ex(r["kind"]))
 
     def test_only_touch_and_window_open_and_never_a_fixed_row(self):
-        for kind in ("tier-change", "key-add"):
+        for kind in ("key-add", "sas-on"):
             rec = self.fx.record(kind)
             chals = [av.challenge_of(rec)]
             a = self.es256.assert_record(None, challenge=av.batch_challenge(chals))

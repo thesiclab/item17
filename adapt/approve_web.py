@@ -16,8 +16,7 @@ Rules: Host must equal rp_id exactly (else 421, no body); request bodies JSON, C
 answer; one log line per request {"ev":"http","t","route","status","ms"} and never the path, body or client address.
 Anything it does not understand is refused. Standard library only.
 
-Operator cancel (/api/cancel, /api/cancel/all) and the YubiKey connector (/api/connector/poll, /api/connector/answer,
-adapt/approve_connector.py) are answered only for an operator device: a client address
+Operator cancel (/api/cancel, /api/cancel/all) is answered only for an operator device: a client address
 listed in `[approve] operator_devices` (name -> IPv4, a private address: RFC 1918 or 100.64.0.0/10), never the page's
 own `[approve] listen` address. Every process on this machine reaches the listener from that own address, whatever its
 user, so neither a job here nor an unlisted device can cancel the operator's requests through the page; the
@@ -80,13 +79,10 @@ TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{22}$")          # 16 random bytes, base64
 B64U_RE = re.compile(r"^[A-Za-z0-9_-]*$")
 LABEL_RE = re.compile(r"^[a-z0-9-]{1,32}$")
 TRANSPORT_RE = re.compile(r"^[a-z-]{1,16}$")
-ROW_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 DEVICE_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
 HOST_LABEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._-]{0,39}$")
 RP_ID_RE = re.compile(r"^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$")
 PATH_CHARS_RE = re.compile(r"^/[A-Za-z0-9._/-]*$")
-ENDPOINT_RE = re.compile(r"^https://fcm\.googleapis\.com/(fcm/send|wp)/[A-Za-z0-9_:-]{16,1024}$")
-TIER_NAMES = ("free", "window", "touch")
 PRIVATE_NETS = tuple(ipaddress.IPv4Network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
                                                          "100.64.0.0/10"))
 MAX_DEVICES = 32
@@ -107,17 +103,12 @@ POST_OPS = {("api", "begin"): "begin", ("api", "finish"): "finish", ("api", "fin
             ("api", "deny"): "deny", ("api", "reviews"): "reviews", ("api", "pending"): "pending",
             ("api", "state"): "state", ("api", "window", "begin"): "window/begin", ("api", "lock_up"): "lock_up",
             ("api", "cancel"): "cancel", ("api", "cancel", "all"): "cancel/all",
-            ("api", "tier", "status"): "tier/status", ("api", "tier", "begin"): "tier/begin",
             ("api", "key", "add", "start"): "key/add/start", ("api", "key", "add", "attest"): "key/add/attest",
             ("api", "key", "remove", "begin"): "key/remove/begin",
-            ("api", "push", "begin"): "push/begin", ("api", "push", "finish"): "push/finish",
-            ("api", "push", "off"): "push/off", ("api", "push", "state"): "push/state",
-            ("api", "connector", "poll"): "connector/poll", ("api", "connector", "answer"): "connector/answer",
             ("api", "enroll", "finish"): "enroll_finish"}
-EMPTY_OPS = ("reviews", "pending", "state", "window/begin", "lock_up", "push/state", "tier/status")
-OPERATOR_DEVICE_OPS = ("cancel", "cancel/all", "connector/poll", "connector/answer")
-CONNECTOR_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")  # must equal adapt.approve_connector.NAME_RE
-FINISH_OPS = ("finish", "finish_batch", "deny", "state", "lock_up", "tier/begin")
+EMPTY_OPS = ("reviews", "pending", "state", "window/begin", "lock_up")
+OPERATOR_DEVICE_OPS = ("cancel", "cancel/all")
+FINISH_OPS = ("finish", "finish_batch", "deny", "state", "lock_up")
 # (path parts, file in static/, content type): the installable app and the page's look
 APP_FILES = ((("manifest.webmanifest",), "approve.webmanifest", "application/manifest+json"),
              (("sw.js",), "sw.js", "text/javascript; charset=utf-8"),
@@ -339,35 +330,8 @@ def check_body(op: str, body) -> None:
         for x in rq:
             _request_id(x)
         check_assertion(body["assertion"])
-    elif op == "push/begin":
-        fields, encrypted = {"endpoint"}, {"p256dh", "auth"}
-        if keys not in (fields, fields | encrypted) or not isinstance(body["endpoint"], str) or \
-                not ENDPOINT_RE.fullmatch(body["endpoint"]) or \
-                (keys == fields | encrypted and not (_b64u(body["p256dh"], 87, 87) and _b64u(body["auth"], 22, 22))):
-            raise Refuse(400, "bad_shape")
-    elif op == "push/finish":
-        if keys != {"token", "assertion"} or not isinstance(body["token"], str) or not TOKEN_RE.fullmatch(body["token"]):
-            raise Refuse(400, "bad_shape")
-        check_assertion(body["assertion"])
-    elif op == "push/off":
-        if keys != {"id"} or not isinstance(body["id"], str) or not re.fullmatch(r"[0-9a-f]{8}", body["id"]):
-            raise Refuse(400, "bad_shape")
-    elif op in ("connector/poll", "connector/answer"):
-        # a signed envelope: the approval service checks the signature, the clock, the nonce and the payload's exact
-        # shape (adapt/approve_connector.py); here only the outer shape
-        if keys != {"connector", "t", "nonce", "payload", "sig"} or not isinstance(body["connector"], str) or \
-                not CONNECTOR_NAME_RE.fullmatch(body["connector"]) or not isinstance(body["t"], int) or \
-                isinstance(body["t"], bool) or not isinstance(body["nonce"], str) or \
-                not TOKEN_RE.fullmatch(body["nonce"]) or not _b64u(body["sig"], 86, 86) or \
-                not isinstance(body["payload"], dict) or len(body["payload"]) > 5:
-            raise Refuse(400, "bad_shape")
     elif op in EMPTY_OPS:
         if keys:
-            raise Refuse(400, "bad_shape")
-    elif op == "tier/begin":
-        if keys != {"v", "row", "from", "to"} or type(body["v"]) is not int or body["v"] != 2 or \
-                body["from"] not in TIER_NAMES or not isinstance(body["row"], str) or \
-                not ROW_RE.fullmatch(body["row"]) or body["to"] not in TIER_NAMES:
             raise Refuse(400, "bad_shape")
     elif op == "key/add/start":
         if keys != {"label"} or not isinstance(body["label"], str) or not LABEL_RE.fullmatch(body["label"]):
@@ -404,13 +368,12 @@ class Service:
     """Everything except the listener: routing, relay, files. Built once at start; holds no request state."""
 
     def __init__(self, cfg: Config, *, static_dir: str, static_owner: int, approvers_path: str, approvers_owner: int,
-                 approve_sock: str, approve_owner: int, enroll_dir: str, push_path: str, push_owner: int = 0,
+                 approve_sock: str, approve_owner: int, enroll_dir: str,
                  log_stream=None, clock=time.time):
         self.cfg = cfg
         self.approvers_path, self.approvers_owner = approvers_path, approvers_owner
         self.approve_sock, self.approve_owner = approve_sock, approve_owner
         self.enroll_dir = enroll_dir
-        self.push_path, self.push_owner = push_path, push_owner
         self.log_stream = log_stream if log_stream is not None else sys.stderr
         self.clock = clock
         self._log_lock = threading.Lock()
@@ -491,11 +454,6 @@ class Service:
             return self._page("page_request")
         if parts[0] == "e" and n == 2 and TOKEN_RE.fullmatch(parts[1]) and self.enroll_open():
             return self._page("page_enroll")
-        if parts == ["api", "push", "key"]:
-            try:
-                return Answer(200, _dumps({"v": VERSION, "vapid_public": self.push_key()}), route="api_push_key")
-            except (OSError, ValueError):
-                return Answer(503, _dumps({"v": VERSION, "error": "push_not_set_up"}), route="api_push_key")
         if parts == ["api", "approvers"]:
             try:   # answered from the root-owned file, never relayed
                 return Answer(200, _dumps({"v": VERSION, "approvers": self.approvers()}), route="api_approvers")
@@ -598,15 +556,6 @@ class Service:
             return out
         finally:
             s.close()
-
-    def push_key(self) -> str:
-        """The VAPID public key (root 0644, written by the push setup): the browser's applicationServerKey. The
-        private key is sealed to the push class and never here."""
-        d = strict_json(read_checked(self.push_path, self.push_owner, 4096))
-        if not isinstance(d, dict) or set(d) != {"v", "vapid_public"} or d["v"] != 1 or \
-                not _b64u(d["vapid_public"], 87, 87):
-            raise ValueError("push.json")
-        return d["vapid_public"]
 
     def approvers(self):
         """The approvers file, read by this service itself (checked file, owner root)."""
@@ -860,8 +809,7 @@ def main() -> int:
         ctx = make_context(os.path.join(creds, "tls_cert"), os.path.join(creds, "tls_key"))
         svc = Service(cfg, static_dir=os.path.join(os.path.dirname(os.path.abspath(__file__)), "static"),
                       static_owner=0, approvers_path=paths.APPROVE_ETC + "/approvers.json", approvers_owner=0,
-                      approve_sock=paths.APPROVE_SOCKET, approve_owner=0, enroll_dir=paths.APPROVE_ENROLL,
-                      push_path=paths.APPROVE_ETC + "/push.json")
+                      approve_sock=paths.APPROVE_SOCKET, approve_owner=0, enroll_dir=paths.APPROVE_ENROLL)
         listener = inherited_listener()
     except (StartError, OSError, ValueError, ssl.SSLError, config.SiteError) as e:
         sys.stderr.write(f"approve_web: refused to start: {type(e).__name__}: {e}\n")

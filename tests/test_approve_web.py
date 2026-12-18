@@ -25,7 +25,7 @@ from common import approve_enroll as enroll
 from common import approve_verify as av
 from common import config
 from tests.test_approve_enroll import authdata, cbor
-from tests.test_approve_gate import Base, park_msg
+from tests.test_approve_gate import Base
 from tests.test_approve_verify import ORIGIN, RP_ID, SoftAuthenticator, b64u
 
 ME = os.geteuid()
@@ -84,7 +84,7 @@ operator_devices = {{ phone = "100.64.0.7" }}
 '''))
         self.svc = web.Service(self.cfg, static_dir=str(static), static_owner=ME, approvers_path=str(self.approvers),
                                approvers_owner=ME, approve_sock=str(self.root / "approve.sock"), approve_owner=ME,
-                               enroll_dir=str(self.root / "enroll"), push_path=str(self.root / "push.json"),
+                               enroll_dir=str(self.root / "enroll"),
                                log_stream=io.StringIO())
 
     def post(self, path, body, peer=None, **headers):
@@ -100,7 +100,6 @@ operator_devices = {{ phone = "100.64.0.7" }}
         self.assertEqual((icon.status, icon.ctype, icon.body[:8], icon.body[16:24]),
                          (200, "image/png", b"\x89PNG\r\n\x1a\n", (512).to_bytes(4, "big") * 2))
         self.assertEqual(self.svc.handle("GET", "/e/" + "A" * 22, {"host": RP_ID}, b"").status, 404)   # not open
-        self.assertEqual(self.svc.handle("GET", "/api/push/key", {"host": RP_ID}, b"").status, 503)
 
     def test_every_post_is_checked_before_it_is_relayed(self):
         self.assertEqual(self.post("/api/pending", {}, origin="https://evil.example.com").status, 403)
@@ -130,16 +129,6 @@ operator_devices = {{ phone = "100.64.0.7" }}
         self.assertEqual(self.post("/api/cancel/all", {"requests": [body["request"]]}, "100.64.0.7").status, 200)
         self.assertEqual([x["op"] for x in self.sock.lines], ["cancel", "cancel/all"])
 
-    def test_the_connector_only_from_a_listed_operator_device_and_in_its_envelope(self):
-        env = {"connector": "laptop", "t": 1, "nonce": "N" * 22, "payload": {"key": True}, "sig": "S" * 86}
-        for peer in (None, "100.64.0.1", "100.64.0.9"):
-            self.assertEqual(self.post("/api/connector/poll", env, peer).status, 403, peer)
-        for bad in ({**env, "extra": 1}, {**env, "connector": "Laptop"}, {**env, "t": True}, {**env, "sig": "S"}):
-            self.assertEqual(self.post("/api/connector/poll", bad, "100.64.0.7").status, 400)
-        self.assertEqual(self.post("/api/connector/poll", env, "100.64.0.7").status, 200)
-        self.assertEqual(self.post("/api/connector/answer", env, "100.64.0.7").status, 200)
-        self.assertEqual([x["op"] for x in self.sock.lines], ["connector/poll", "connector/answer"])
-
     def test_operator_device_lists_fail_closed(self):
         listen = web.ipaddress.IPv4Address("100.64.0.1")
         self.assertEqual(len(web.operator_devices({"a": "100.64.0.7", "b": "192.168.1.7"}, listen)), 2)
@@ -159,7 +148,7 @@ operator_devices = {{ phone = "100.64.0.7" }}
     def test_limits_match_the_service(self):
         self.assertEqual((web.CANCEL_ALL_MAX, web.BATCH_MAX), (ag.CANCEL_ALL_MAX, av.BATCH_MAX))
         self.assertTrue(set(web.POST_OPS.values()) - {"enroll_finish"} <=
-                        set(ag.WEB_OPS) | {"push/begin", "push/finish", "push/off", "push/state"})
+                        set(ag.WEB_OPS))
 
 
 @unittest.skipUnless(shutil.which("node"), "node is not installed")
@@ -226,12 +215,6 @@ class PageKeys(Base):
         rem = self.ok(self.op("key/remove/begin", {"credential_id": self.w.key.id}, WEB))
         self.refused("last_credential", self.approve(rem["request"]))      # a key never approves its own removal
         self.refused("unknown_credential", self.op("key/remove/begin", {"credential_id": new.id}, WEB))
-
-    def test_tier_status_and_web_role_limits(self):
-        self.assertEqual(self.ok(self.op("tier/status", uid=WEB))["tier_edit"], 1)
-        self.refused("not_eligible", self.op("key/add/start", {"label": "x"}))     # the operator's terminal: no
-        self.door(park_msg(["github-issue"]))
-
 
 if __name__ == "__main__":
     unittest.main()

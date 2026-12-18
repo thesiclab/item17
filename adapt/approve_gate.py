@@ -8,26 +8,11 @@ recovery phrase, and the executor verifies it again before it writes a single ga
 The socket (common/paths.py APPROVE_SOCKET, 0666 in a root 0755 folder) takes one JSON line and answers one. The
 kernel names the caller (SO_PEERCRED); its user decides what it may ask:
 
-  a door user ([approve] door_users) parks actions (common/door.py), one line {"v":1,"op":...} with op
-      park    {"actions","args_sha256","door","summary"} -> {"verdict":"run"} | {"verdict":"park",...} | refused
-      status  {"request"} -> {"state": parked|granted|window|used|expired|refused|...}
-      use     {"request","args_sha256"} -> {"ok":true} once
-      cancel  {"request"} -> {"ok":true} before the grant is spent, only for the door that parked it
-  the operator ([operator] user) and root: {"v":1,"op":...,"body":{...}} with op
-      reviews, pending, state, status, approvers, tiers, window/begin, tier/begin, lock_up, cancel, cancel/all,
-      sas/devices, sas/off, sas/status. These ops are also available to signers for the approval protocol.
-  only the configured operator UID: sas/begin, and the door's park shape for an ordinary Touch call that can run
-      without a grant during Sas Mode in their verified session scope. Root is not an alternate Sas initiator.
-  root and the signer users ([approve] signer_users, a touch service): also begin, finish, finish_batch (a key's
-      proof; never the recovery phrase), desk_queue, connector/sync (the YubiKey connector's job and answer).
-      Vault Sas On adds an in-memory PRF result to its one-request finish.
-  the approval page's service ([approve] web_user): WEB_OPS, among them connector/poll and connector/answer, the
-      YubiKey connector's signed calls (adapt/approve_connector.py)
+  The gate's service UID submits the matched row, verified caller and request digest to decide,
+  optionally consuming the exact parked request. The operator and enrolled signers use the
+  separate approval commands. Only the configured operator can request Sas activation or renewal.
 A peer with no role is closed at accept; at most WORKERS_MAX connections are served at once.
 
-Free operations only remove power: lock up, tightening a row, cancelling a waiting request. Loosening a row and opening
-the window make a request that needs a touch. The door's own idea of the tier is never trusted: this service decides
-with common/tiers_decide.py, and the executor checks the grant again before a door spends it.
 """
 
 from __future__ import annotations
@@ -38,7 +23,6 @@ import json
 import os
 import pwd
 import re
-import secrets
 import socket
 import stat
 import struct
@@ -50,21 +34,16 @@ from socketserver import StreamRequestHandler, ThreadingMixIn, UnixStreamServer
 if __name__ == "__main__":  # the installed entry point runs with python3 -I
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from adapt import approve_connector  # noqa: E402
 from adapt import approve_exec as ax  # noqa: E402
-from alert import sender as alert_sender  # noqa: E402
 from adapt.approve_gate_exec import parse_gate_state, read_gate_file  # noqa: E402
 from common import approve_canon as canon  # noqa: E402
 from common import approve_enroll as enroll  # noqa: E402
 from common import approve_verify as av  # noqa: E402
-from common import config, paths  # noqa: E402
+from common import config, doors, paths  # noqa: E402
 from common import tiers as tiersmod  # noqa: E402
 from common import tiers_decide  # noqa: E402
-from common.door import LINE_MAX  # noqa: E402
 from common.log import Log  # noqa: E402
-from gate.verbs import secret_shaped  # noqa: E402
-from sasmode import access as sas_access, status as sas_status  # noqa: E402
-from sasmode import ceremony as sas_ceremony  # noqa: E402
+from sasmode import status as sas_status  # noqa: E402
 from sasmode import lease as sas_lease, service as sas_service  # noqa: E402
 
 REQUEST_RE = re.compile(r"^q[0-9]{14}-[0-9a-f]{8}$")
@@ -72,58 +51,28 @@ B64U_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 STATES = ("posted", "begun", "sending", "done", "refused", "expired", "using", "used", "unknown")
 LIVE = ("posted", "begun")
 ENTRY_KEYS = frozenset(("kind", "subject", "target", "state", "sent_at", "not_after", "record", "title", "door",
-                        "actions", "peer", "tier", "args_sha256", "result", "new_key"))
+                        "actions", "peer", "caller", "tier", "args_sha256", "result", "new_key"))
 ENROLL_MAX = 20                    # key enrolments open at once (the page is reachable on the network)
 ENROLL_TOKEN_LIFE_S = 600
-# Phone push (docs/approve.md, Phone alerts): a phone opts in with its own passkey; the push class reads the file
-PUSH_PREFIX = b"item17-approve-push/v1\n"
-PUSH_MAX = 8                       # subscriptions kept (the newest)
-PUSH_PENDING_MAX = 8               # opt-ins open at once
-PUSH_PENDING_LIFE_S = 600
-PUSH_KEY_FIELDS = ("p256dh", "auth")
-ENDPOINT_RE = re.compile(r"^https://fcm\.googleapis\.com/(fcm/send|wp)/[A-Za-z0-9_:-]{16,1024}$")
 CANCELLED = "operator_cancelled"   # the result of an operator cancel
 DENIED = "operator_denied"         # the result of a signed Deny: it holds for the same call until the request's life ends
 DENY_PREFIX = b"item17-deny/v1\n"  # a Deny signs SHA-256(DENY_PREFIX + canonical(record)): never an approval challenge
 CANCEL_ALL_MAX = 200
 KEEP_S = 7 * 86400                 # an ended request is forgotten a week after its life
 STATE_MAX = 4 * 1024 * 1024
+LINE_MAX = 16 * 1024
 REQUEST_LINE_MAX = 64 * 1024       # an operator or signer line (a finish carries an assertion)
 SAS_FULL_AT = (1, 5, 20)
 
-OPERATOR_OPS = ("reviews", "pending", "state", "status", "approvers", "tiers", "window/begin", "tier/begin",
-                "sas/devices", "sas/begin", "sas/renew", "sas/off", "sas/status", "lock_up", "cancel", "cancel/all")
-SIGNER_OPS = ("begin", "finish", "finish_batch", "desk_queue", "connector/sync")
-TEXT_MAX = 120                     # one circle entry's text
-WAITING_MAX = 50                   # request ids in the circle's file
-WINDOW_ENTRY = "window"            # the folded entry of the closed window's waiting items in desk_queue
-# the approval page's service ([approve] web_user): what a phone or browser may ask; the page service itself admits a
-# cancel and the YubiKey connector only from a listed operator device. It never carries a desk proof or the recovery
-# phrase.
-WEB_OPS = ("reviews", "pending", "state", "status", "approvers", "tiers", "window/begin", "tier/begin", "tier/status",
+OPERATOR_OPS = ("reviews", "pending", "state", "status", "approvers", "tiers", "window/begin",
+                "sas/begin", "sas/renew", "sas/off", "sas/status", "lock_up", "cancel", "cancel/all")
+SIGNER_OPS = ("begin", "finish", "finish_batch", "desk_queue")
+WEB_OPS = ("reviews", "pending", "state", "status", "approvers", "tiers", "window/begin",
            "lock_up", "cancel", "cancel/all", "begin", "finish", "finish_batch", "deny", "key/add/start",
-           "key/add/attest", "key/remove/begin", "push/state", "push/begin", "push/finish", "push/off",
-           "connector/poll", "connector/answer")
-
-
-def push_challenge(endpoint: str, token: str, keys: dict) -> bytes:
-    """What a phone's passkey signs to opt in: the endpoint, the one-time token and the subscription's keys."""
-    return hashlib.sha256(PUSH_PREFIX + canon.canonical({"endpoint": endpoint, "token": token, **keys})).digest()
-
-
-def mask_path(target: str) -> str:
-    """`METHOD /path` with the names in it replaced by `*` (owners, repositories, organisations, users, numbers and
-    commit ids): a card a tailnet device may list never names a private repository. Anything else is returned as is."""
-    target = target.split("?", 1)[0].split("#", 1)[0]
-    method, _, path = target.partition(" ")
-    if not re.fullmatch(r"[A-Z]+", method) or not path.startswith("/"):
-        return target
-    parts = path.split("/")
-    for i in range(1, len(parts)):
-        if (parts[1] == "repos" and i in (2, 3)) or parts[i - 1] in ("orgs", "users") or parts[i].isdigit() or \
-                re.fullmatch(r"[0-9a-fA-F]{7,}", parts[i]):
-            parts[i] = "*"
-    return method + " " + "/".join(parts)
+           "key/add/attest", "key/remove/begin")
+TEXT_MAX = 120
+WAITING_MAX = 50
+WINDOW_ENTRY = "window"
 
 
 def _read_lockup(path, owner, now):
@@ -166,9 +115,16 @@ def check_state(d) -> dict:
         raise ValueError("state: keys")
     # The pre-Sas state file has no card counter. Retain all of its requests, including spent grants.
     cards = d.setdefault("sas_cards", {"asked": 0, "full": 0})
-    for r in d["requests"].values():      # a state file from before page key enrolment has no new_key
+    # Old policy edits and vault activations no longer have an executor.
+    for rid, r in tuple(d["requests"].items()):
+        if isinstance(r, dict) and (r.get("kind") == "tier-change"
+                or (r.get("kind") == "sas-on" and isinstance(r.get("subject"), dict)
+                    and "activation" in r["subject"])):
+            del d["requests"][rid]
+    for r in d["requests"].values():
         if isinstance(r, dict):
             r.setdefault("new_key", None)
+            r.setdefault("caller", None)
     if not isinstance(cards, dict) or set(cards) != {"asked", "full"} or \
             type(cards["asked"]) is not int or not 0 <= cards["asked"] < canon.INT_MAX or \
             type(cards["full"]) is not int or cards["full"] != sum(n <= cards["asked"] for n in SAS_FULL_AT):
@@ -194,11 +150,7 @@ class Bad(Exception):
 class Gate:
     def __init__(self, executor: ax.Executor, acfg: dict, *, state_path: str, door_uids=frozenset(),
                  operator_uid: int, signer_uids=frozenset(), web_uid: int | None = None, log: Log | None = None,
-                 clock=time.time, spawn=None, notify=None, push_path: str | None = None):
-        """acfg: rp_id, window_s, request_life_s, max_pending, optional away_reminder_s (the site's [approve]).
-        spawn(fn, *args) runs a delivery off the socket thread (a thread by default; tests run it inline). web_uid:
-        the approval page's service user, or None when the site has no page. notify(alert) sends one alert line
-        (alert.sender.send_alert); None: no away reminder."""
+                 clock=time.time, spawn=None, catalog=None):
         self.ex = executor
         self.acfg = dict(acfg, origin="https://" + acfg["rp_id"])
         self.state_path = state_path
@@ -214,19 +166,14 @@ class Gate:
         self.log = log or Log("approve")
         self.clock = clock
         self.spawn = spawn or (lambda fn, *a: threading.Thread(target=fn, args=a, daemon=True).start())
-        self.notify, self.nudged = notify, False
         self.enrolling: dict = {}      # key/add/start tokens -> {"at", "label"} (in memory: a restart asks again)
-        self.push_pending: dict = {}   # push/begin tokens -> {"endpoint", "keys", "at"}
-        self.push_path = push_path     # the subscriptions file (paths.APPROVE_PUSH_SUBS); None: no phone push
+        self.catalog = catalog or (lambda: doors.load_dir(paths.DOORS_DIR))
         self.lock = threading.RLock()
         self.data = self._load()
         p = executor.p
-        self.tiers_path, self.owner = p.tiers, executor.owner
+        self.owner = executor.owner
         self.window_path = os.path.join(p.gate_dir, "window.json")
         self.lockup_path = os.path.join(p.gate_dir, "lockup.json")
-        # the YubiKey connector on the operator's own computer (adapt/approve_connector.py): memory only
-        self.connector = approve_connector.Relay(os.path.join(os.path.dirname(p.approvers), "connectors.json"),
-                                                 owner_uid=lambda: self.owner, clock=self.now, ev=self.ev)
 
     # -------------------------------------------------------------- state
 
@@ -288,7 +235,7 @@ class Gate:
 
     # -------------------------------------------------------------- requests
 
-    def _new(self, kind: str, subject, title: str, *, sas_cards: dict | None = None, sas_issue=None,
+    def _new(self, kind: str, subject, title: str, *, sas_cards: dict | None = None,
              **extra) -> tuple[str, dict]:
         now = self.now()
         # a key-remove names the key it removes (its target); every other kind its subject
@@ -305,10 +252,9 @@ class Gate:
             r = {"kind": kind, "subject": subject, "target": None, "state": "posted", "sent_at": now,
                  "not_after": now + self.acfg["request_life_s"], "record": None, "title": printable(title, 200),
                  "door": None, "tier": None, "args_sha256": None, "result": None, "actions": None, "peer": None,
+                 "caller": None,
                  "new_key": None}
             r.update(extra)
-            if sas_issue is not None:
-                sas_issue(rid, r, now)
             self.requests[rid] = r
             old_cards = self.data["sas_cards"]
             if sas_cards is not None:
@@ -316,8 +262,6 @@ class Gate:
             try:
                 self.save()
             except (Bad, OSError, canon.CanonError):
-                if sas_issue is not None:
-                    self.ex.sas_ceremony.discard(rid)
                 del self.requests[rid]
                 self.data["sas_cards"] = old_cards
                 raise
@@ -332,18 +276,12 @@ class Gate:
     def _review(self, rid: str, r: dict) -> dict:
         """The card: who asks, what, which tier. Built from the request's recorded facts, never the model's words."""
         if r["kind"] == "touch":
-            try:
-                who = pwd.getpwuid(r["peer"]).pw_name
-            except (KeyError, TypeError):
-                who = f"uid:{r['peer']}"
-            operation = f"{', '.join(r['subject']['actions'])}: {mask_path(r['subject']['summary'][0])}"
+            who = r["caller"] or f"uid:{r['peer']}"
+            operation = f"{r['subject']['action']}: {r['title']}"
         else:
             who, operation = "approval service", r["title"]
-
-        def safe(value, limit):
-            return "[redacted]" if secret_shaped(value) or any(secret_shaped(p) for p in value.split("/")) \
-                else printable(value, limit)
-        return {"id": rid, "who": safe(who, 120), "operation": safe(operation, 620), "tier": r["tier"] or "touch"}
+        return {"id": rid, "who": printable(who, 120), "operation": printable(operation, 620),
+                "tier": r["tier"] or "touch"}
 
     def op_reviews(self, body: dict) -> dict:
         """Every waiting request as a card. With the window open, Window items run by themselves and are left out."""
@@ -354,8 +292,6 @@ class Gate:
         with self.lock:
             for rid, r in self.requests.items():
                 if r["state"] not in LIVE or r["not_after"] <= now:
-                    continue
-                if not self._sas_waiting(rid, r):
                     continue
                 if until and until > now and (r["kind"] == "window-open" or r["tier"] == "window"):
                     continue
@@ -374,14 +310,6 @@ class Gate:
                     continue
                 row = {"request": rid, "kind": r["kind"], "title": r["title"], "not_after": r["not_after"],
                        "tier": r["tier"]}
-                if r["kind"] == "sas-on":
-                    if sas_ceremony.enabled():
-                        ticket = self.ex.sas_ceremony.find(rid)
-                        if ticket is None:
-                            continue
-                        row["sas_device"] = self._sas_device(ticket.choice)
-                    elif "activation" in r["subject"]:
-                        continue
                 out.append(row)
             batch = self._batch_ids(now)
         return {"v": 1, "ok": True, "pending": out[:200], "batch": batch}
@@ -409,7 +337,7 @@ class Gate:
             h = r["history"]
             out.append({k: r[k] for k in ("id", "area", "action", "what", "tier", "fixed", "set_by", "count_14d")}
                        | {"last_change": h[-1] if h else None})
-        return {"v": 1, "ok": True, "tier_edit": 1, "rows": out}
+        return {"v": 1, "ok": True, "rows": out}
 
     # -------------------------------------------------------------- requests the operator makes
 
@@ -433,64 +361,9 @@ class Gate:
         self.ev("window_request", request=rid, by=by)
         return {"v": 1, "ok": True, "request": rid, "link": self.link(rid)}
 
-    def _sas_waiting(self, rid: str, request: dict) -> bool:
-        if request["kind"] != "sas-on":
-            return True
-        if not sas_ceremony.enabled():
-            return "activation" not in request["subject"]
-        return self.ex.sas_ceremony.find(rid) is not None
-
-    @staticmethod
-    def _sas_device(choice: sas_ceremony.Choice) -> dict:
-        return {"id": choice.credential.id, "label": choice.credential.label, "policy": choice.policy}
-
-    def _sas_choices(self) -> dict[str, sas_ceremony.Choice]:
-        try:
-            return self.ex._sas_choices()
-        except (OSError, ValueError, av.FileCheck):
-            raise Bad("not_eligible", "Sas Mode enrollment unavailable") from None
-
-    def op_sas_devices(self, body: dict) -> dict:
-        self._keys(body, set())
-        if not sas_ceremony.enabled():
-            raise Bad("not_eligible", "Sas Mode does not use a vault")
-        try:
-            with self.ex.sas_registry.locked():
-                devices = [self._sas_device(c) for c in self._sas_choices().values()]
-        except BlockingIOError:
-            raise Bad("busy", "Sas Mode enrollment is being installed") from None
-        except (OSError, ValueError):
-            raise Bad("not_eligible", "Sas Mode enrollment unavailable") from None
-        return {"v": 1, "ok": True, "devices": devices}
-
-    def _sas_issue(self, rid: str, request: dict, now: int, choice: sas_ceremony.Choice, session) -> None:
-        from sasmode.challenge import TTL
-
-        record = self.make_record(rid, request, now)
-        record["not_after"] = min(now + TTL, request["not_after"])
-        envelope = self.ex.sas_registry.envelope(choice)
-        self.ex.sas_ceremony.issue(record, choice, envelope, session)
-        request.update(record=record, state="begun", not_after=record["not_after"])
-
-    def _expire_sas(self) -> bool:
-        changed = False
-        for rid, r in self.requests.items():
-            if r["kind"] == "sas-on" and r["state"] in LIVE and not self._sas_waiting(rid, r):
-                r["state"] = "expired"
-                changed = True
-        return changed
-
-    def _sas_options(self, ticket: sas_ceremony.Ticket) -> dict:
-        from sasmode.factors import prf_input
-
-        return {"record_b64u": canon.b64u_encode(canon.canonical(ticket.record)),
-                "activation": ticket.activation, "challenge": canon.b64u_encode(ticket.challenge),
-                "device": self._sas_device(ticket.choice), "prf_input": canon.b64u_encode(prf_input())}
-
-    def op_sas_begin(self, body: dict, *, conn=None, purpose="on") -> dict:
-        vault = sas_ceremony.enabled()
-        self._keys({key: val for key, val in body.items() if key != "minutes"},
-                   {"credential_id"} if vault else set())
+    def op_sas_begin(self, body: dict, *, purpose="on") -> dict:
+        if body.keys() - {"minutes"}:
+            raise Bad("bad_shape", "Sas request keys")
         with self.lock:
             live = sas_status.read_status()
             if live is not None and live.mode != "sas":
@@ -506,8 +379,6 @@ class Gate:
             except sas_lease.DurationError as e:
                 raise Bad(e.reason, str(e)) from None
             terms = sas_lease.Terms(purpose, minutes, live.generation if live is not None else None)
-            if tiersmod.row(self._tiers(), "sas-on") is None:
-                raise Bad("not_eligible", "Sas On is missing from the tier list")
             old = self.data["sas_cards"]
             asked = old["asked"] + 1
             full = asked in SAS_FULL_AT
@@ -515,36 +386,8 @@ class Gate:
             text = av.sas_card_text(card, terms)
             subject = {"action": "sas-on", "card": card, "text": text, "terms": terms.fields()}
             cards = {"asked": asked, "full": old["full"] + full}
-            if not vault:
-                rid, _r = self._new("sas-on", subject, text, sas_cards=cards, tier="touch")
-                return {"v": 1, "ok": True, "request": rid, "card": card, "text": text}
-            cid = body["credential_id"]
-            if not isinstance(cid, str):
-                raise Bad("bad_shape", "Sas Mode credential ID")
-            from sasmode.broker import LeaseRefused, capture_session
-
-            try:
-                session = capture_session(conn, self.operator_uid)
-            except (LeaseRefused, OSError):
-                raise Bad("not_eligible", "request Sas On from the foreground operator session") from None
-            if self._expire_sas():
-                self.save()
-            try:
-                with self.ex.sas_registry.locked():
-                    choice = self._sas_choices().get(cid)
-                    if choice is None:
-                        raise Bad("unknown_credential", "device not commissioned for Sas Mode")
-                    subject.update(activation=secrets.token_hex(16), credential_id=cid)
-                    rid, _r = self._new("sas-on", subject, text, sas_cards=cards, tier="touch",
-                                       sas_issue=lambda rid, r, now: self._sas_issue(rid, r, now, choice, session))
-            except BlockingIOError:
-                raise Bad("busy", "Sas Mode enrollment is being installed") from None
-            except (OSError, ValueError, av.FileCheck):
-                raise Bad("not_eligible", "Sas Mode enrollment unavailable") from None
-            ticket = self.ex.sas_ceremony.find(rid)
-            if ticket is None:
-                raise Bad("expired", "Sas Mode activation is no longer current")
-            return {"v": 1, "ok": True, "request": rid, "card": card, "text": text, **self._sas_options(ticket)}
+            rid, _ = self._new("sas-on", subject, text, sas_cards=cards, tier="touch")
+            return {"v": 1, "ok": True, "request": rid, "card": card, "text": text}
 
     def op_sas_off(self, body: dict) -> dict:
         self._keys(body, set())
@@ -560,18 +403,8 @@ class Gate:
                 "default_minutes": settings.default_minutes, "max_minutes": settings.max_minutes}
 
     def _tiers(self) -> dict:
-        try:
-            return tiersmod.read(self.tiers_path, self.owner)
-        except tiersmod.TierError as e:
-            raise Bad("bad_shape", f"tier list: {e}") from None
-
-    def op_tier_status(self, body: dict) -> dict:
-        """Whether the executor can edit the tier list now (the page asks before it offers a tier edit)."""
-        self._keys(body, set())
-        a = self.call({"v": 1, "verb": "tier_status"})
-        if a.outcome != "ok" or "TIER_EDIT 1" not in a.lines:
-            raise Bad("busy", "the tier executor is unavailable")
-        return {"v": 1, "ok": True, "tier_edit": 1}
+        return {"v": 1, "rows": sorted((r for d in self.catalog().values() for r in d.tier_rows()),
+                                      key=lambda r: r["id"])}
 
     # -------------------------------------------------------------- keys from the page (another key approves)
 
@@ -622,140 +455,6 @@ class Gate:
         rid, _r = self._new("key-remove", None, f"Remove key {cred.label}", target=cred.id)
         return {"v": 1, "ok": True, "request": rid, "link": self.link(rid)}
 
-    # -------------------------------------------------------------- phone push (the push class reads the file)
-
-    def _push_read(self) -> list:
-        try:
-            if self.push_path is None:
-                return []
-            with open(self.push_path, "rb") as f:
-                d = canon.parse_canonical(f.read(65536).rstrip(b"\n"))
-        except FileNotFoundError:
-            return []
-        except (OSError, canon.CanonError):
-            raise Bad("bad_shape", "push subscriptions file") from None
-        subs = d.get("subscriptions") if isinstance(d, dict) and d.get("v") == 1 else None
-        if not isinstance(subs, list):
-            raise Bad("bad_shape", "push subscriptions file")
-        fields = {"id", "endpoint", "label", "added"}
-        return [x for x in subs if isinstance(x, dict) and set(x) in (fields, fields | set(PUSH_KEY_FIELDS))]
-
-    def _push_write(self, subs: list) -> None:
-        """Atomic, 0640: the folder (made by tools/approve-push-key, root:job-<push class> 0750) lets the class read."""
-        d = os.path.dirname(self.push_path) if self.push_path else ""
-        if not d or not os.path.isdir(d):
-            raise Bad("not_eligible", "phone push is not set up here (tools/approve-push-key)")
-        tmp = os.path.join(d, f".subscriptions.json.{os.getpid()}.tmp")
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o640)
-        try:
-            os.fchmod(fd, 0o640)
-            os.write(fd, canon.canonical({"v": 1, "subscriptions": subs}) + b"\n")
-            os.fsync(fd)
-        finally:
-            os.close(fd)
-        os.replace(tmp, self.push_path)
-
-    def _push_notice(self, on: bool, sid: str) -> None:
-        """An alert says every change, so a phone the operator did not add (or remove) is seen."""
-        if self.notify is not None:
-            try:
-                self.notify({"kind": "approve-push", "on": on, "id": sid})
-            except (OSError, ValueError):
-                self.ev("push_notice_failed", id=sid)
-
-    def op_push_state(self, body: dict) -> dict:
-        self._keys(body, set())
-        return {"v": 1, "ok": True, "subscriptions": [{"id": x["id"], "label": x["label"], "added": x["added"]}
-                                                       for x in self._push_read()]}
-
-    def op_push_begin(self, body: dict) -> dict:
-        if not isinstance(body, dict) or set(body) not in ({"endpoint"}, {"endpoint", *PUSH_KEY_FIELDS}):
-            raise Bad("bad_shape", "push subscription fields")
-        if not isinstance(body["endpoint"], str) or not ENDPOINT_RE.fullmatch(body["endpoint"]):
-            raise Bad("bad_shape", "endpoint: Chrome's push service (https://fcm.googleapis.com/...) only")
-        keys = {k: body[k] for k in PUSH_KEY_FIELDS if k in body}
-        if keys and not (isinstance(keys["p256dh"], str) and re.fullmatch(r"[A-Za-z0-9_-]{87}", keys["p256dh"]) and
-                         isinstance(keys["auth"], str) and re.fullmatch(r"[A-Za-z0-9_-]{22}", keys["auth"])):
-            raise Bad("bad_shape", "push subscription keys")
-        if not self.push_path or not os.path.isdir(os.path.dirname(self.push_path)):
-            raise Bad("not_eligible", "phone push is not set up here (tools/approve-push-key)")
-        now = self.now()
-        tok = canon.b64u_encode(os.urandom(16))
-        with self.lock:
-            self.push_pending = {k: e for k, e in self.push_pending.items() if e["at"] + PUSH_PENDING_LIFE_S > now}
-            if len(self.push_pending) >= PUSH_PENDING_MAX:
-                raise Bad("rate", "too many push opt-ins are open; wait 10 minutes")
-            self.push_pending[tok] = {"endpoint": body["endpoint"], "keys": keys, "at": now}
-        return {"v": 1, "ok": True, "token": tok}
-
-    def op_push_finish(self, body: dict) -> dict:
-        """The phone's own passkey (never the desk key) signs push_challenge; then the subscription is written."""
-        self._keys(body, {"token", "assertion"})
-        now = self.now()
-        with self.lock:
-            e = self.push_pending.pop(body["token"], None) if isinstance(body["token"], str) else None
-        if e is None or e["at"] + PUSH_PENDING_LIFE_S <= now:
-            raise Bad("not_eligible", "the opt-in token is unknown or older than 10 minutes")
-        try:
-            cred = self.precheck(push_challenge(e["endpoint"], body["token"], e["keys"]), body["assertion"])
-        except av.Refused as x:
-            raise Bad(x.reason, x.detail) from None
-        if cred.kind == "desk":
-            raise Bad("desk_only", "a phone opts in with its own passkey")
-        sid = hashlib.sha256(e["endpoint"].encode()).hexdigest()[:8]
-        with self.lock:
-            subs = [x for x in self._push_read() if x["id"] != sid]
-            subs.append({"id": sid, "endpoint": e["endpoint"], "label": cred.label, "added": now, **e["keys"]})
-            self._push_write(subs[-PUSH_MAX:])
-        self.ev("push_on", id=sid, credential_label=cred.label)
-        self._push_notice(True, sid)
-        return {"v": 1, "ok": True, "id": sid, "label": cred.label}
-
-    def op_push_off(self, body: dict) -> dict:
-        """Free: it only removes a way to be told."""
-        self._keys(body, {"id"})
-        if not isinstance(body["id"], str) or not re.fullmatch(r"[0-9a-f]{8}", body["id"]):
-            raise Bad("bad_shape", "id")
-        with self.lock:
-            subs = self._push_read()
-            left = [x for x in subs if x["id"] != body["id"]]
-            if len(left) == len(subs):
-                raise Bad("not_eligible", "no such subscription")
-            self._push_write(left)
-        self.ev("push_off", id=body["id"])
-        self._push_notice(False, body["id"])
-        return {"v": 1, "ok": True}
-
-    def op_tier_begin(self, body: dict) -> dict:
-        """{"v":2,"row","from","to"}: tightening runs now (free); loosening makes a request for a touch."""
-        self._keys(body, {"v", "row", "from", "to"})
-        if type(body["v"]) is not int or body["v"] != 2 or body["from"] not in av.TIERS:
-            raise Bad("bad_shape", "tier edit version or source tier")
-        row, to = body["row"], body["to"]
-        if not isinstance(row, str) or not av.ROW_RE.fullmatch(row) or to not in av.TIERS:
-            raise Bad("bad_shape", "row or tier")
-        return self.tier_change(row, to, "terminal", observed=body["from"])
-
-    def tier_change(self, row: str, to: str, by: str, *, observed: str) -> dict:
-        r = tiersmod.row(self._tiers(), row)
-        if r is None:
-            raise Bad("not_eligible", "no such row")
-        if observed != r["tier"]:
-            raise Bad("tier_moved", "the row changed; refresh its tier")
-        if r["tier"] == to:
-            return {"v": 1, "ok": True, "line": f"{row} is {to} already"}
-        if tiersmod.is_loosen(r["tier"], to):
-            if r["fixed"]:
-                raise Bad("fixed_row", f"{row} is part of the approval system and stays Touch")
-            rid, _e = self._new("tier-change", {"row": row, "from": r["tier"], "to": to},
-                                f"Loosen {row}: {r['tier']} to {to}")
-            return {"v": 1, "ok": True, "request": rid, "link": self.link(rid)}
-        a = self.call({"v": 1, "verb": "tier_tighten", "row": row, "to": to, "by": by, "from": observed})
-        if a.outcome != "ok":
-            raise Bad(a.reason or "bad_shape", "tighten refused")
-        self.ev("tier_tightened", row=row, frm=r["tier"], to=to, by=by)
-        return {"v": 1, "ok": True, "line": next((ln for ln in a.lines if ln.startswith("TIER ")), f"TIER {row}")}
-
     def op_lock_up(self, body: dict) -> dict:
         self._keys(body, set())
         a = self.call({"v": 1, "verb": "lock_up", "by": "terminal"})
@@ -790,20 +489,10 @@ class Gate:
                 raise Bad("not_eligible", f"request is {r['state']}")
             if r["kind"] == "touch" and r["tier"] == "window":
                 raise Bad("not_eligible", "a Window item runs when the window opens: approve the window request")
-            if r["kind"] == "sas-on" and (sas_ceremony.enabled() or "activation" in r["subject"]):
-                ticket = self.ex.sas_ceremony.find(rid)
-                if ticket is None or not sas_ceremony.enabled():
-                    raise Bad("expired", "Sas Mode challenge is no longer current")
-                return {"v": 1, "ok": True, **self._sas_options(ticket),
-                        "gate": {"title": r["title"], "tier": r["tier"], "door": r["door"]}}
             rec = self.make_record(rid, r, now)
             r["record"], r["state"] = rec, "begun"
             self.save()
         info = {"title": r["title"], "tier": r["tier"], "door": r["door"]}
-        if r["kind"] == "tier-change":
-            row = tiersmod.row(self._tiers(), r["subject"]["row"])
-            if row is not None:     # the catalog row, never the request's wording; not signed
-                info["row"] = {k: row[k] for k in ("id", "action", "what", "count_14d", "tier")}
         self.ev("gate_begin", request=rid)
         return {"v": 1, "ok": True, "record_b64u": canon.b64u_encode(canon.canonical(rec)), "gate": info}
 
@@ -855,63 +544,41 @@ class Gate:
         here: it only enrols a key, typed at the terminal (tools/approve-enroll)."""
         now = self.now()
         with self.lock:
-            rid, r = self._find(body, (("request", "assertion"), ("request", "desk"),
-                                      ("request", "assertion", "prf")))
+            rid, r = self._find(body, (("request", "assertion"), ("request", "desk")))
             rec = r["record"]
             if rec is None or r["state"] != "begun":
                 raise Bad("not_eligible", f"request is {r['state']}")
             if now >= rec["not_after"] or now >= r["not_after"]:
                 raise Bad("expired", "record or request expired")
-            if r["kind"] == "sas-on" and (sas_ceremony.enabled() or "activation" in r["subject"]):
-                envelope = self._sas_finish(rid, r, body)
-                cred = None
+            if "desk" in body:
+                cred = self.desk_precheck(av.challenge_of(rec), body["desk"])
+                proof = body["desk"]
             else:
-                if "prf" in body:
-                    raise Bad("bad_shape", "PRF is only for vault Sas Mode")
-                if "desk" in body:
-                    cred = self.desk_precheck(av.challenge_of(rec), body["desk"])
-                    proof = body["desk"]
-                else:
-                    try:
-                        cred = self.precheck(av.challenge_of(rec), body["assertion"])
-                    except av.Refused as e:
-                        raise Bad(e.reason, e.detail) from None
-                    if cred.kind == "desk":
-                        raise Bad("desk_only", "the desk key approves through the touch service only")
-                    proof = {"kind": "webauthn", "assertion": body["assertion"]}
-                if r["kind"] == "key-remove" and cred.id == rec["target_credential"]:
-                    raise Bad("last_credential", "use a different key")
-                env = {"v": av.VERSION, "record": rec, "proof": proof}
-                if r["kind"] == "key-add":
-                    env["new_key"] = r["new_key"]
-                envelope = canon.canonical(env)
+                try:
+                    cred = self.precheck(av.challenge_of(rec), body["assertion"])
+                except av.Refused as e:
+                    raise Bad(e.reason, e.detail) from None
+                if cred.kind == "desk":
+                    raise Bad("desk_only", "the desk key approves through the touch service only")
+                proof = {"kind": "webauthn", "assertion": body["assertion"]}
+            if r["kind"] == "key-remove" and cred.id == rec["target_credential"]:
+                raise Bad("last_credential", "use a different key")
+            env = {"v": av.VERSION, "record": rec, "proof": proof}
+            if r["kind"] == "key-add":
+                env["new_key"] = r["new_key"]
+            envelope = canon.canonical(env)
             if len(envelope) > av.envelope_limit(rec):
                 raise Bad("too_big", "envelope")
             r["state"] = "sending"
             self.save()
-        if cred is not None:
-            self.ev("gate_finish", request=rid, credential_label=cred.label)
+        self.ev("gate_finish", request=rid, credential_label=cred.label)
         self.spawn(self.deliver, rid, envelope)
         return {"v": 1, "ok": True, "state": "sending"}
-
-    def _sas_finish(self, rid: str, request: dict, body: dict) -> bytes:
-        """Relay only a Sas proof for the live record; no factor data enters the queue state or logs."""
-        if not sas_ceremony.enabled() or self.ex.sas_ceremony.find(rid) is None:
-            raise Bad("expired", "Sas Mode challenge is no longer current")
-        if "desk" in body:
-            proof = body["desk"]
-        else:
-            proof = {"kind": "webauthn", "assertion": body["assertion"]}
-            if "prf" in body:
-                proof["prf"] = body["prf"]
-        return canon.canonical({"v": av.VERSION, "record": request["record"], "proof": proof})
 
     def deliver(self, rid: str, envelope: bytes) -> None:
         a = self.call({"v": 1, "verb": "gate", "envelope_bytes": len(envelope)}, envelope)
         with self.lock:
             r = self.requests[rid]
-            if r["kind"] == "sas-on" and "activation" in r["subject"]:
-                self.ex.sas_ceremony.discard(rid)
             if a.error:
                 r["state"], r["result"] = "unknown", printable(a.error, 120)
             elif a.outcome == "ok":
@@ -932,7 +599,7 @@ class Gate:
         if r["kind"] != "touch" or r["tier"] == "window" or tiers is None:
             return False
         rows = [tiersmod.row(tiers, str(a)) for a in r["subject"]["actions"]]
-        return all(row is not None and not row["fixed"] for row in rows)
+        return all(row is not None and row["tier"] == "touch" and not row["fixed"] for row in rows)
 
     def _batch_ids(self, now: int) -> list:
         try:
@@ -1018,8 +685,6 @@ class Gate:
         if now >= r["not_after"]:
             raise Bad("expired", "request expired")
         r["state"], r["result"] = "refused", CANCELLED
-        if r["kind"] == "sas-on" and "activation" in r["subject"]:
-            self.ex.sas_ceremony.discard(rid)
         return True
 
     def op_cancel(self, body: dict) -> dict:
@@ -1117,155 +782,81 @@ class Gate:
     def _window(self) -> dict | None:
         return read_window(self.window_path, self.lockup_path, self.owner, self.now())
 
-    def park(self, msg: dict, peer: int, *, conn=None) -> dict:
-        # Other callers are never passed a socket here; the operator's park is Sas-only, not a door role.
-        sas_only = peer == self.operator_uid
-        if set(msg) != {"v", "op", "actions", "args_sha256", "door", "summary"}:
-            raise Bad("bad_shape", "park keys")
-        acts, h, door, summary = msg["actions"], msg["args_sha256"], msg["door"], msg["summary"]
-        if not isinstance(acts, list) or not 1 <= len(acts) <= 8 or \
-                not all(isinstance(a, str) and av.ROW_RE.fullmatch(a) for a in acts) or not av._hex64(h) or \
-                not isinstance(door, str) or not av.DOOR_RE.fullmatch(door) or \
-                not isinstance(summary, list) or not 1 <= len(summary) <= av.SUMMARY_LINES:
-            raise Bad("bad_shape", "park fields")
-        doc = self._tiers()
-        window = self._window()
-        now = self.now()
-        dec = tiers_decide.decide(acts, doc, window, now)
-        if sas_only:
-            rows = (tiersmod.row(doc, act) for act in dec.rows)
-            if conn is not None and dec.reason == "touch" and \
-                    all(r is not None and not r["fixed"] and
-                        (r["tier"] != "window" or tiers_decide.window_is_open(window, now))
-                        for r in rows) and sas_access.skip_touch(conn, operator_uid=self.operator_uid):
-                self.ev("park_run", door=door, action=acts[0], tier="touch", reason="sas_on")
-                return {"v": 1, "verdict": "run", "tier": "free"}  # effective decision on the door wire
-            raise Bad("not_eligible", "this user may not park an action")
-
-        # redacted before it is stored, listed or signed: the exact arguments stay bound by args_sha256
-        summary = ["[redacted]" if secret_shaped(x) else printable(x, av.SUMMARY_CHARS) or "-" for x in summary]
-
-        def tier_of(a: str) -> str:
-            r = tiersmod.row(doc, a)
-            return r["tier"] if r is not None else "touch"
-
-        # linearized with a signed Deny before either releasing the call or queueing a new request
+    def decide(self, msg: dict, peer: int) -> dict:
+        if set(msg) != {"v", "op", "row", "tier", "caller", "args_sha256", "approval", "summary"}:
+            raise Bad("bad_shape", "decision keys")
+        action, tier, caller = msg["row"], msg["tier"], msg["caller"]
+        digest, approval, summary = msg["args_sha256"], msg["approval"], msg["summary"]
+        if (not isinstance(action, str) or not av.ROW_RE.fullmatch(action)
+                or tier not in av.TIERS or not av._hex64(digest)
+                or not isinstance(caller, str) or not 1 <= len(caller) <= 256 or not caller.isprintable()
+                or (approval is not None and (not isinstance(approval, str) or not REQUEST_RE.fullmatch(approval)))
+                or (summary is not None and not isinstance(summary, str))):
+            raise Bad("bad_shape", "decision fields")
+        match = next(((name, r) for name, d in self.catalog().items() for r in d.rows
+                      if r.id == action and r.tier == tier), None)
+        if match is None:
+            raise Bad("not_eligible", "door row changed or is not installed")
+        door, row = match
+        actions = [action]
+        allow = {"v": 1, "ok": True, "verdict": "allow"}
         with self.lock:
-            if self._signed_denial(peer, door, h, acts):
-                self.ev("park_denied", door=door, action=acts[0])
-                return {"v": 1, "verdict": "refused", "reason": DENIED}
-            if dec.verdict == "run":
-                self.ev("park_run", door=door, action=acts[0], tier=dec.tier)
-                return {"v": 1, "verdict": "run", "tier": dec.tier}
-            if dec.tier == "touch" and door == "github" and acts in (["github-pr-merge"], ["github-write"]):
-                # An exact HTTP retry finds its pending card or unspent grant, independent of its queue time.
-                for rid, r in self.requests.items():
-                    if (r["kind"] == "touch" and r["peer"] == peer and r["door"] == door
-                            and r["args_sha256"] == h and r["actions"] == acts and r["tier"] == dec.tier
-                            and now < r["not_after"] and r["state"] in ("sending", "done", "using", *LIVE)):
-                        return {"v": 1, "verdict": "park", "request": rid, "tier": dec.tier,
-                                "link": self.link(rid), "reason": dec.reason}
-            row = next((a for a in dec.rows if tier_of(a) == dec.tier), acts[0])
-            # every matched row is signed with it: a fixed or unknown one keeps the whole call out of a batch
-            subj = {"action": row, "actions": list(dict.fromkeys(acts)), "args_sha256": h, "door": door,
-                    "summary": summary}
-            rid, r = self._new("touch", subj, summary[0], door=door, tier=dec.tier, args_sha256=h,
-                               actions=list(acts), peer=peer)
-        if r["peer"] != peer or r["subject"] != subj or r["actions"] != acts or r["tier"] != dec.tier:
-            raise Bad("busy", "another request already has this id")
+            if self._signed_denial(peer, door, digest, actions):
+                raise Bad("not_eligible", "the operator denied this call")
+            now = self.now()
+            verdict = tiers_decide.decide(tier, self._window() if tier == "window" else None, now)
+            if approval is not None:
+                r = self.requests.get(approval)
+                if (r is None or r["kind"] != "touch" or r["peer"] != peer or r["caller"] != caller
+                        or r["door"] != door or r["tier"] != tier or r["actions"] != actions
+                        or r["args_sha256"] != digest):
+                    raise Bad("grant_mismatch", "approval does not cover this request")
+                if r["state"] in ("used", "using"):
+                    raise Bad("grant_used", "used already")
+                if tier == "touch" and r["state"] == "done":
+                    # The executor checks expiry and lock-up and claims the grant under its state lock.
+                    answer = self.call({"v": 1, "verb": "grant_use", "request": approval, "args_sha256": digest})
+                    if answer.outcome != "ok":
+                        raise Bad(answer.reason or "busy", "the executor refused the grant")
+                elif (tier != "window" or verdict != "allow" or r["state"] not in LIVE
+                      or now >= r["not_after"]):
+                    raise Bad("not_eligible", "approval is not ready")
+                r["state"] = "used"
+                self.save()
+                self.ev("park_used", request=approval)
+                return allow
+            if verdict == "allow":
+                return allow
+            for rid, r in self.requests.items():
+                if (r["kind"] == "touch" and r["peer"] == peer and r["caller"] == caller
+                        and r["door"] == door and r["tier"] == tier and r["actions"] == actions
+                        and r["args_sha256"] == digest
+                        and ((r["state"] in (*LIVE, "sending") and now < r["not_after"])
+                             or (r["state"] == "done" and self._touch_live(rid, r, now)))):
+                    break
+            else:
+                # Display only the declared row path, never an untrusted URL or its query.
+                method = (summary or "").partition(" ")[0]
+                methods = method if method in row.methods else ", ".join(row.methods)
+                title = printable(f"{methods} {row.exact or row.prefix}", av.SUMMARY_CHARS)
+                subject = {"action": action, "actions": actions, "args_sha256": digest, "door": door,
+                           "summary": [title, printable(caller, av.SUMMARY_CHARS)]}
+                rid, r = self._new("touch", subject, title, door=door, tier=tier, args_sha256=digest,
+                                   actions=actions, caller=caller, peer=peer)
+                if r["subject"] != subject or r["peer"] != peer or r["caller"] != caller or r["tier"] != tier:
+                    raise Bad("busy", "another request already has this id")
         link = self.link(rid)
-        if dec.tier == "window":     # it waits on the window: the request to approve is the window-open one
+        if tier == "window":
             try:
                 link = self.window_request("park").get("link", link)
             except Bad:
-                pass                 # too many waiting: the card still shows; the operator opens the window
-        return {"v": 1, "verdict": "park", "request": rid, "tier": dec.tier, "link": link, "reason": dec.reason}
+                pass  # the operator can still open the Window directly
+        return {"v": 1, "ok": True, "verdict": verdict, "request": rid, "link": link}
 
-    def _parked(self, rid, peer: int) -> dict:
-        """Under the lock: the parked request of THIS door (a grant is bound to the door uid that parked it), still
-        inside its life."""
-        r = self.requests.get(rid) if isinstance(rid, str) else None
-        if r is None or r["kind"] != "touch" or r["peer"] != peer:
-            raise Bad("not_eligible", "no such parked action for this door")
-        if r["state"] in LIVE and self.now() >= r["not_after"]:
-            r["state"] = "expired"
-            self.save()
-        return r
-
-    def park_status(self, msg: dict, peer: int) -> dict:
-        if set(msg) != {"v", "op", "request"}:
-            raise Bad("bad_shape", "status keys")
-        with self.lock:
-            r = self._parked(msg["request"], peer)
-            st = r["state"]
-            if (st in LIVE or st == "done") and self._signed_denial(peer, r["door"], r["args_sha256"], r["actions"]):
-                return {"v": 1, "state": "refused"}
-        if st == "done":
-            if r["tier"] == "window":       # a Window item runs with the window, not with a grant of its own
-                return {"v": 1, "state": "expired"}
-            rid, now = msg["request"], self.now()
-            g, at = self._grant(rid), self._lockup_at(now)
-            live = g is not None and tiers_decide.grant_matches(g, rid, r["subject"]["action"], r["args_sha256"],
-                                                                now) and (at is None or g["granted"] > at)
-            return {"v": 1, "state": "granted" if live else "expired"}
-        if st in LIVE and r["tier"] == "window" and self._window_runs(r):
-            return {"v": 1, "state": "window"}
-        return {"v": 1, "state": {"posted": "parked", "begun": "parked"}.get(st, st)}
-
-    def _window_runs(self, r: dict) -> bool:
-        """Decide again over EVERY row the call matched at park time, never the one row the record names."""
-        return tiers_decide.decide(r["actions"], self._tiers(), self._window(), self.now()).verdict == "run"
-
-    def park_use(self, msg: dict, peer: int) -> dict:
-        if set(msg) != {"v", "op", "request", "args_sha256"} or not av._hex64(msg["args_sha256"]):
-            raise Bad("bad_shape", "use keys")
-        rid = msg["request"]
-        with self.lock:      # check and claim in one step: two spends never both pass
-            r = self._parked(rid, peer)
-            if r["args_sha256"] != msg["args_sha256"]:
-                raise Bad("grant_mismatch", "no such parked action for these arguments")
-            if r["state"] in ("used", "using"):
-                raise Bad("grant_used", "used already")
-            before = r["state"]
-            if before == "done" and r["tier"] == "window":
-                raise Bad("not_eligible", "a Window item runs with the window")
-            if before != "done" and not (before in LIVE and r["tier"] == "window"):
-                raise Bad("not_eligible", f"request is {before}")
-            if self._signed_denial(peer, r["door"], r["args_sha256"], r["actions"]):
-                raise Bad("not_eligible", "the operator denied this call")
-            r["state"] = "using"
-            self.save()
-        ok = False
-        try:
-            if before == "done":
-                a = self.call({"v": 1, "verb": "grant_use", "request": rid, "args_sha256": msg["args_sha256"]})
-                if a.outcome != "ok":
-                    raise Bad(a.reason or "bad_shape", "the executor refused the grant")
-            elif not self._window_runs(r):
-                raise Bad("window_closed", "the window is closed")
-            ok = True
-        finally:
-            with self.lock:
-                r["state"] = "used" if ok else before
-                self.save()
-        self.ev("park_used", request=rid)
-        return {"v": 1, "ok": True}
-
-    def park_cancel(self, msg: dict, peer: int) -> dict:
-        if set(msg) != {"v", "op", "request"}:
-            raise Bad("bad_shape", "cancel keys")
-        rid = msg["request"]
-        with self.lock:
-            try:
-                r = self._parked(rid, peer)
-            except Bad:
-                return {"v": 1, "ok": False, "reason": "not_eligible"}
-            if r["state"] not in ("posted", "begun", "done"):
-                return {"v": 1, "ok": False, "reason": "not_eligible"}
-            r["state"], r["result"] = "refused", "cancelled"
-            self.save()
-        self.ev("park_cancelled", request=rid)
-        return {"v": 1, "ok": True}
+    def _touch_live(self, rid, r, now):
+        g, at = self._grant(rid), self._lockup_at(now)
+        return (g is not None and tiers_decide.grant_matches(g, rid, r["subject"]["action"], r["args_sha256"], now)
+                and (at is None or g["granted"] > at))
 
     # -------------------------------------------------------------- the one socket
 
@@ -1280,8 +871,8 @@ class Gate:
             return "web"
         return None
 
-    def handle_line(self, line: bytes, uid: int | None, *, conn=None) -> dict:
-        """One request from the peer `uid` (SO_PEERCRED); Sas also needs its connected socket. Never raises."""
+    def handle_line(self, line: bytes, uid: int | None) -> dict:
+        """One request from the peer `uid` (SO_PEERCRED). Never raises."""
         role = self.role(uid)
         try:
             if role is None:
@@ -1292,15 +883,9 @@ class Gate:
             if not isinstance(msg, dict) or type(msg.get("v")) is not int or msg["v"] != 1:
                 raise Bad("bad_shape", "line")
             if role == "door":
-                fn = {"park": self.park, "status": self.park_status, "use": self.park_use,
-                      "cancel": self.park_cancel}.get(msg.get("op"))
-                if fn is None:
+                if msg.get("op") != "decide":
                     raise Bad("bad_shape", "op")
-                return fn(msg, uid)
-            if role == "operator" and msg.get("op") == "park":
-                if len(line) > LINE_MAX:
-                    raise Bad("too_big", "line")
-                return self.park(msg, uid, conn=conn)
+                return self.decide(msg, uid)
             if set(msg) != {"v", "op", "body"} or not isinstance(msg["body"], dict):
                 raise Bad("bad_shape", "line keys")
             op = msg["op"]
@@ -1314,7 +899,7 @@ class Gate:
             elif op not in OPERATOR_OPS + (SIGNER_OPS if role == "signer" else ()):
                 raise Bad("not_eligible", "op")
             if op in ("sas/begin", "sas/renew"):
-                return self.op_sas_begin(msg["body"], conn=conn, purpose="renew" if op == "sas/renew" else "on")
+                return self.op_sas_begin(msg["body"], purpose="renew" if op == "sas/renew" else "on")
             return getattr(self, "op_" + op.replace("/", "_"))(msg["body"])
         except Bad as e:
             return {"v": 1, "ok": False, "reason": e.reason, "text": printable(e.text, 200), **e.details}
@@ -1325,18 +910,6 @@ class Gate:
         except Exception as e:  # noqa: BLE001 - fail closed
             self.ev("approve_error", err=type(e).__name__)
             return {"v": 1, "ok": False, "reason": "bad_shape"}
-
-    # -------------------------------------------------------------- the YubiKey connector (signed, relayed)
-
-    def op_connector_poll(self, body: dict) -> dict:
-        return self.connector.poll(body)
-
-    def op_connector_answer(self, body: dict) -> dict:
-        return self.connector.answer_op(body)
-
-    def op_connector_sync(self, body: dict) -> dict:
-        """The touch service's side (signer role only, never the page)."""
-        return self.connector.sync(body)
 
     # -------------------------------------------------------------- the touch circle (docs/approve.md, Desk touch)
 
@@ -1373,14 +946,6 @@ class Gate:
                     continue
                 entry = {"request": rid, "kind": r["kind"], "text": self._entry_text(r), "since": r["sent_at"],
                          "batch": self.batchable(r, tiers, window_open)}
-                if r["kind"] == "sas-on":
-                    if sas_ceremony.enabled():
-                        ticket = self.ex.sas_ceremony.find(rid)
-                        if ticket is None:
-                            continue
-                        entry["sas_device"] = self._sas_device(ticket.choice)
-                    elif "activation" in r["subject"]:
-                        continue
                 entries.append(entry)
         if not window_open and (waiting_window or window_req is not None):
             waiting_window.sort(key=lambda x: (x[1]["sent_at"], x[0]))
@@ -1397,37 +962,11 @@ class Gate:
         return {"v": 1, "ok": True, "now": now, "entries": entries[:200], "waiting": waiting[:WAITING_MAX],
                 "window_open": window_open, "window_until": window["not_after"] if window_open else None}
 
-    def away_check(self) -> None:
-        """One alert when the oldest entry has waited `away_reminder_s` with no touch (the operator is probably away
-        from the desk): once per red spell, a link to the page, never the request's words. A failed send is tried
-        again at the next tick."""
-        after = self.acfg.get("away_reminder_s", 0)
-        if not after or self.notify is None:
-            return
-        try:
-            q = self.op_desk_queue({})
-        except Exception as e:  # noqa: BLE001 - the reminder must never stop the loop
-            self.ev("away_check_failed", err=type(e).__name__)
-            return
-        if not q["entries"]:
-            self.nudged = False
-            return
-        oldest = q["entries"][0]
-        if self.nudged or q["now"] - oldest["since"] < after:
-            return
-        try:
-            a = self.notify({"kind": "approve-away", "request": oldest["request"], "since": oldest["since"],
-                             "more": min(len(q["entries"]) - 1, 1000)})
-            self.nudged = a.get("ok") is True
-        except (OSError, ValueError):
-            self.nudged = False
-        self.ev("away_nudge" if self.nudged else "away_nudge_failed", request=oldest["request"] or "-")
-
     def tick(self) -> None:
-        """Expire waiting requests past their life; forget ended ones a week later; the away reminder."""
+        """Expire waiting requests past their life; forget ended ones a week later."""
         now = self.now()
         with self.lock:
-            changed = self._expire_sas()
+            changed = False
             for r in self.requests.values():
                 if r["state"] in LIVE and now >= r["not_after"]:
                     r["state"], changed = "expired", True
@@ -1436,7 +975,6 @@ class Gate:
                 changed = True
             if changed:
                 self.save()
-        self.away_check()
 
 
 def _peer_uid(conn) -> int | None:
@@ -1480,7 +1018,7 @@ class Server(ThreadingMixIn, UnixStreamServer):
             def handle(self):
                 uid = _peer_uid(self.connection)
                 line = _read_line(self.connection, REQUEST_LINE_MAX, time.monotonic() + REQUEST_TIME_S)
-                ans = gate.handle_line(line, uid, conn=self.connection)
+                ans = gate.handle_line(line, uid)
                 try:
                     self.connection.settimeout(REQUEST_TIME_S)
                     self.wfile.write(canon.canonical(ans) + b"\n")
@@ -1539,13 +1077,11 @@ def main(argv=None) -> int:
     log = Log("approve")
     ex = ax.Executor(ax.Paths.site(), ax.site_config(), log=log,
                      alert=lambda counts: log.event("approve_alert", **{"counts": json.dumps(counts)}))
-    gate = Gate(ex, {k: s.v("approve", k) for k in ("rp_id", "window_s", "request_life_s", "max_pending",
-                                                     "away_reminder_s")},
+    gate = Gate(ex, {k: s.v("approve", k) for k in ("rp_id", "window_s", "request_life_s", "max_pending")},
                 state_path=paths.APPROVE_STATE + "/state.json",
-                door_uids={_uid(n) for n in s.v("approve", "door_users")}, operator_uid=_uid(s.operator),
+                door_uids={_uid(f"{paths.PREFIX}-gate")}, operator_uid=_uid(s.operator),
                 signer_uids={_uid(n) for n in s.v("approve", "signer_users")},
-                web_uid=_uid(s.v("approve", "web_user")) if s.v("approve", "web_user") else None, log=log,
-                notify=alert_sender.send_alert, push_path=paths.APPROVE_PUSH_SUBS)
+                web_uid=_uid(s.v("approve", "web_user")) if s.v("approve", "web_user") else None, log=log)
     srv = serve(gate, a.socket or paths.APPROVE_SOCKET)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     log.event("approve_ready", socket=a.socket or paths.APPROVE_SOCKET, operator=s.operator, doors=len(gate.door_uids))

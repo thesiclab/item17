@@ -1,8 +1,8 @@
 """The laptop executor and its gate half (adapt/approve_exec.py, adapt/approve_gate_exec.py): window, lock up,
-grants, tier changes, keys and the recovery phrase.
+grants, keys and the recovery phrase.
 
 Real WebAuthn assertions (the software authenticator of tests/test_approve_verify.py), the real verifier, the real
-laptop tier list. The enrolment module is faked here (its own tests are tests/test_approve_enroll.py); these tests
+temporary state. The enrolment module is faked here (its own tests are tests/test_approve_enroll.py); these tests
 pin what the executor does with its answers.
 """
 
@@ -24,10 +24,8 @@ from adapt import approve_gate_exec as gx
 from common import approve_canon as canon
 from common import approve_enroll as enroll
 from common import approve_verify as av
-from common import tiers
 from tests.test_approve_verify import (HOST, NOW, ORIGIN, RP_ID, SoftAuthenticator, b64u, envelope,
                                        master_envelope)
-from tests.test_tiers import seeded
 
 TS = "20300102120000"
 PHRASE = "correct horse battery staple"
@@ -42,7 +40,7 @@ class Events:
 
 
 class World:
-    """One executor: its folders under a temporary root, two enrolled keys, the laptop tier list."""
+    """One executor: its folders under a temporary root, two enrolled keys."""
 
     keys = None
 
@@ -55,15 +53,13 @@ class World:
         self.root = tempfile.mkdtemp()
         tc.addCleanup(shutil.rmtree, self.root, True)
         self.paths = ax.Paths.site(self.root)
-        for d, mode in ((os.path.dirname(self.paths.tiers), 0o755), (self.paths.state, 0o700)):
+        for d, mode in ((os.path.dirname(self.paths.approvers), 0o755), (self.paths.state, 0o700)):
             os.makedirs(d, exist_ok=True)
             os.chmod(d, mode)
         os.makedirs(os.path.dirname(self.paths.gate_dir), exist_ok=True)
         with open(self.paths.approvers, "wb") as f:
             f.write(canon.canonical({"v": 1, "rp_id": RP_ID, "credentials": [self.key.entry(), self.key2.entry()]}))
-        with open(self.paths.tiers, "wb") as f:
-            f.write(tiers.dumps(seeded()[0]))
-        os.chmod(self.paths.tiers, 0o644)
+        os.chmod(self.paths.approvers, 0o644)
         self.now = NOW
         self.alerts = []
         self.log = Events()
@@ -122,7 +118,6 @@ class Base(unittest.TestCase):
         "touch": {"action": "github-push", "actions": ["github-push"], "args_sha256": "ab" * 32, "door": "github",
                   "summary": ["push example/repo main", "2 commits"]},
         "window-open": {"window_s": 28800},
-        "tier-change": {"row": "headless-claude", "from": "window", "to": "free"},
         "sas-on": {"action": "sas-on", "card": "short", "text": "Sas Mode on: touch YubiKey"},
     }
 
@@ -454,7 +449,7 @@ class Lockup(Base):
     def test_every_kind_issued_at_or_before_the_lock_up_is_refused_at_commit(self):
         self.lock_up()
         ka, nk = self.new_key()
-        for r, kw in ((self.rec("touch"), {}), (self.rec("window-open"), {}), (self.rec("tier-change"), {}),
+        for r, kw in ((self.rec("touch"), {}), (self.rec("window-open"), {}),
                       (ka, {"new_key": nk}), (self.rec("key-remove", target_credential=self.w.key2.id), {})):
             with self.subTest(kind=r["kind"]):
                 self.refused("expired", self.gate(r, **kw))
@@ -491,50 +486,6 @@ class Lockup(Base):
         self.assertIsNone(st["window"])
         self.assertEqual([(e["event"], e["why"]) for e in st["events"]], [("window_closed", "lockup")])
         self.assertIsNone(self.gate_file("window.json"))
-
-
-class TierChanges(Base):
-    def row(self, rid):
-        return tiers.row(tiers.read(self.w.paths.tiers, os.getuid()), rid)
-
-    def test_status(self):
-        self.assertEqual(self.ok(self.call("tier_status"))[0], "TIER_EDIT 1")
-
-    def test_loosen_with_a_touch(self):
-        r = self.rec("tier-change")
-        self.assertEqual(self.ok(self.gate(r))[0], "TIER headless-claude window -> free")
-        row = self.row("headless-claude")
-        self.assertEqual((row["tier"], row["set_by"]), ("free", "touch:phone"))
-        self.assertEqual(row["history"][-1]["record_sha256"], canon.sha256_hex(canon.canonical(r)))
-
-    def test_a_fixed_row_is_refused_before_the_nonce(self):
-        r = self.rec("tier-change", subject={"row": "github-pr-merge", "from": "touch", "to": "window"})
-        self.refused("fixed_row", self.gate(r))
-        self.assertEqual(self.nonces(), {})
-        self.assertEqual(self.row("github-pr-merge")["tier"], "touch")
-
-    def test_a_moved_row_and_an_unknown_row(self):
-        self.refused("tier_moved", self.gate(self.rec("tier-change", subject={
-            "row": "headless-claude", "from": "touch", "to": "free"})))
-        self.refused("not_eligible", self.gate(self.rec("tier-change", subject={
-            "row": "no-such-row", "from": "touch", "to": "free"})))
-        self.assertEqual(self.nonces(), {})
-
-    def test_compare_source_tier_before_committing_tighten(self):
-        self.refused("tier_moved", self.call("tier_tighten", row="headless-claude", to="touch", by="page",
-                                             **{"from": "free"}))
-        self.assertEqual(self.row("headless-claude")["tier"], "window")
-
-    def test_tighten_is_free_and_loosen_through_tighten_is_refused(self):
-        self.assertEqual(self.ok(self.call("tier_tighten", row="headless-claude", to="touch", by="chat"))[0],
-                         "TIER headless-claude window -> touch")
-        self.assertEqual(self.row("headless-claude")["set_by"], "tighten:chat")
-        self.refused("not_loosening", self.call("tier_tighten", row="headless-claude", to="free", by="chat"))
-        self.refused("not_eligible", self.call("tier_tighten", row="headless-claude", to="touch", by="chat"))
-
-    def test_a_tier_list_others_can_write_is_refused(self):
-        os.chmod(self.w.paths.tiers, 0o666)
-        self.refused("bad_shape", self.call("tier_tighten", row="headless-claude", to="touch", by="chat"))
 
 
 class Keys(Base):
@@ -580,7 +531,7 @@ class RecoveryPhrase(Base):
         self.assertEqual(self.w.state("counters.json")["credentials"], {})
 
     def test_every_other_kind_is_refused_before_the_phrase_is_tried(self):
-        for r in (self.rec("window-open"), self.rec("touch"), self.rec("tier-change"),
+        for r in (self.rec("window-open"), self.rec("touch"),
                   self.rec("key-remove", target_credential=self.w.key2.id)):
             with self.subTest(kind=r["kind"]):
                 self.refused("not_eligible", self.gate(r, master=PHRASE))
@@ -669,8 +620,10 @@ class OperatorWire(unittest.TestCase):
         def serve():
             conn, _ = srv.accept()
             with conn:
-                got.append(conn.makefile("rb").readline())
-                conn.sendall(answer)
+                with conn.makefile("rb") as stream:
+                    got.append(stream.readline())
+                if got[-1]:
+                    conn.sendall(answer)
 
         threading.Thread(target=serve, daemon=True).start()
         return path, got
