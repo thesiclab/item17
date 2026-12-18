@@ -78,7 +78,7 @@ def generate(manifests: dict[str, Manifest], *, doors: dict[str, catalog.Door] |
     for unit, manifest in sorted(ManifestIndex(manifests).by_unit.items()):
         units_by_class.setdefault(manifest.job_class, []).append(unit)
     for name, door in sorted((doors or {}).items()):
-        remove = [paths.TOKEN_HEADER, "x-item17-approval"]
+        remove = [paths.TOKEN_HEADER, "x-item17-approval"]  # gitleaks:allow (header names)
         context_header = f"x-{prefix}-door-context"
         auth_header = (door.auth.header or "").lower()
         if auth_header in (*remove, context_header):
