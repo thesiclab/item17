@@ -98,6 +98,7 @@ def check_grants(manifest, catalog, *, install=False):
 
 def build_install_class(site, file, sysv):
     m = schema.load(file, named=False)
+    m.require_core_generation()
     manifests = schema.load_dir(sysv.p(paths.MANIFEST_DIR))
     if m.job_class in manifests:
         raise schema.ManifestError(f"class {m.job_class} is already installed; remove it before installing a replacement")
