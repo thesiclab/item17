@@ -1,45 +1,37 @@
-"""i17-gate: Unix-socket HTTP front between jobs and agentgateway.
-
-Per request, in order:
-  1. caller uid from SO_PEERCRED (kernel); per-uid connection cap and token-bucket rate cap
-  2. strict HTTP parse; odd paths refused (%2e, %2f, //, dot segments, backslash, controls)
-  3. exactly one X-I17-Token; signature (JWKS), iss, aud, exp
-  4. token uid == caller uid  (the binding that makes a stolen token useless to another job)
-  5. route named by the path is in the token's scope
-  6. upstream request BUILT from the route's fixed verb and the token's tctx (gate/verbs.py)
-  7. forwarded to agentgateway on 127.0.0.1 with the token in x-i17-token; one request per
-     connection, no reuse across jobs; only allowlisted response headers come back. Before a byte
-     is sent, the gate checks that the socket that accepted the connection belongs to the
-     agentgateway user (the kernel's socket owner, read from /proc/self/net/tcp): if agentgateway
-     is down and another local process has taken its port, the token and the job's Authorization
-     header never reach it.
-"""
-
+"""Check the current door grant and approval before forwarding to agentgateway."""
 from __future__ import annotations
 
 import argparse
+import base64
+import hashlib
 import http.client
+import json
 import os
-import selectors
+import pwd
 import socket
 import sys
 import threading
 import time
-import urllib.parse
 from typing import Callable
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from common import github_identities  # noqa: E402
-from common import paths, tokens  # noqa: E402
-from common.httpmini import HttpError, read_request, response_head, send_json  # noqa: E402
+from adapt import door_wire  # noqa: E402
+from common import config, doors, paths, tokens  # noqa: E402
+from common.httpmini import HttpError, Request, connection_headers, read_request, response_head, send_json  # noqa: E402
 from common.log import Log  # noqa: E402
 from common.peer import accepting_uid, peer_uid as kernel_peer_uid  # noqa: E402
-from gate import github_transport, verbs  # noqa: E402
+from manifest.schema import ManifestError, ManifestIndex, load_dir  # noqa: E402
 
 MAX_BODY = 16 * 1024 * 1024
 MAX_STREAM = 64 * 1024 * 1024
-MAX_REDIRECTS = 3
+APPROVAL_HEADER = "X-Item17-Approval"
+REQUEST_HEADERS = ("accept", "content-type", "if-match", "if-none-match", "idempotency-key", "range")
+RESPONSE_HEADERS = ("content-type", "retry-after", "etag", "last-modified", "content-range")
+
+
+def context_header() -> str:
+    return f"x-{paths.PREFIX}-door-context"
 
 
 class ListenerNotAgw(Exception):
@@ -97,338 +89,236 @@ class KeysetCache:
             return self.ks
 
 
+def _operator_uid() -> int | None:
+    try:
+        return pwd.getpwnam(config.site().operator).pw_uid
+    except KeyError:
+        return None
+
+
+def _approval_digest(name: str, row_id: str, revision: str, claims: dict, req: Request, headers: dict) -> str:
+    envelope = [name, row_id, revision, claims["sub"], claims["uid"], req.method, req.target,
+                headers, hashlib.sha256(req.body).hexdigest()]
+    return hashlib.sha256(json.dumps(envelope, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
 class Gate:
-    def __init__(self, keyset: Callable[[], tokens.KeySet], agw=None,
+    def __init__(self, keyset: Callable[[], tokens.KeySet], agw=None, *,
                  peer_uid: Callable[[socket.socket], int] = kernel_peer_uid, caps: Caps | None = None,
-                 log: Log | None = None, resolver=verbs.system_resolver, clock: Callable[[], float] | None = None,
+                 log: Log | None = None, clock: Callable[[], float] | None = None,
                  upstream_timeout: float = 600.0, agw_uid: int | None = None,
-                 policy: Callable | None = None, github_grants: github_identities.Identities | None = None):
-        """agw_uid: the uid that must own the socket accepting the connection to agentgateway; main() always sets it
-        (the <prefix>-agw user). None skips the check, for tests against a fake upstream that set no owner."""
+                 catalog: Callable[[], dict] | None = None, index: Callable[[], ManifestIndex] | None = None,
+                 operator_uid: Callable[[], int | None] = _operator_uid):
         self.keyset = keyset
         self.agw_uid = agw_uid
         self.agw = (paths.AGW_HOST, paths.AGW_PORT) if agw is None else agw
         self.peer_uid = peer_uid
         self.caps = caps or Caps()
         self.log = log or Log(f"{paths.PREFIX}-gate")
-        self.resolver = resolver
         self.clock = clock
-        self.policy = policy
-        self.github_grants = github_grants
         self.timeout = upstream_timeout
+        self.catalog = catalog or (lambda: doors.load_dir(paths.DOORS_DIR))
+        self.index = index or (lambda: ManifestIndex.from_dir(paths.MANIFEST_DIR))
+        self.operator_uid = operator_uid
 
-    # -------------------------------------------------------------- checks
-
-    def authorize(self, req, uid: int):
-        if self.github_grants is not None and req.path.startswith("/github/"):
-            from gate import github
-            req = github.decode_ref_slashes(req)
-        verbs.check_path(req.path)
-        route = "github" if self.github_grants is not None and req.path.startswith("/github/") else verbs.route_for(req.path)
-        if route is None:
-            raise verbs.Reject(404, "no such route")
+    def authorize(self, req: Request, uid: int):
         toks = req.header_all(paths.TOKEN_HEADER)
-        if len(toks) != 1:
-            raise verbs.Reject(401, f"exactly one {paths.TOKEN_HEADER_NAME} required")
+        if len(toks) != 1 or paths.TOKEN_HEADER in connection_headers(req.headers):
+            raise HttpError(401, f"exactly one {paths.TOKEN_HEADER_NAME} required")
         try:
             claims = tokens.verify(toks[0], self.keyset(), now=self.clock() if self.clock else None)
         except tokens.TokenError as e:
-            raise verbs.Reject(401, f"token: {e}") from None
+            raise HttpError(401, f"token: {e}") from None
         if claims["uid"] != uid:
-            raise verbs.Reject(403, f"caller uid {uid} does not own this token (uid {claims['uid']})")
-        if route not in tokens.scopes(claims):
-            raise verbs.Reject(403, f"route {route} not in scope")
-        if route == "wallet-subs" and tokens.job_class(claims) != "wallet-subs":
-            raise verbs.Reject(403, "route wallet-subs is only for the wallet-subs job")
-        if route == "github" and (self.github_grants is not None or paths.GITHUB_IDENTITIES):
-            if self.github_grants is None:
-                raise verbs.Reject(403, "github: no configured identity grants")
-            return claims, self.github_request(req, uid, claims, toks[0]), toks[0]
-        from common import doors
-        if route in doors.door_names() and tokens.job_class(claims) != doors.session_class():
-            raise verbs.Reject(403, f"door {route}: only the operator's session pass opens a door")
-        if self.policy is not None:
-            self.policy(req, uid, route, claims)
-        up = verbs.build(req, route, claims.get("tctx", {}), self.resolver)
-        if verbs.adapter_route(route) or up.class_header:
-            # the adapter (a site package's adapter route, or an adapter service behind a gateway route whose builder
-            # asks for it) re-checks the request against this class's manifest; the value comes from the verified
-            # token, never from the client (client headers are never copied)
-            up.headers.append((f"x-{paths.PREFIX}-class", tokens.job_class(claims)))
-        return claims, up, toks[0]
+            raise HttpError(403, "caller uid does not own this pass")
 
-    def github_request(self, req, uid, claims, token):
-        from gate import github
+        if any(not 0x21 <= ord(c) <= 0x7e or c == "#" for c in req.target):
+            raise HttpError(400, "invalid request target")
+        if not req.path.startswith("/"):
+            raise HttpError(400, "expected an absolute path")
+        name, slash, inner = req.path[1:].partition("/")
+        if not slash or not doors.NAME_RE.fullmatch(name):
+            raise HttpError(404, "no such door")
+        inner = "/" + inner
+        try:
+            doors.validate_path(inner)
+        except doors.DoorError as e:
+            raise HttpError(400, str(e)) from None
+        door = self.catalog().get(name)
+        if door is None:
+            raise HttpError(404, "no such door")
+        row = next((r for r in door.rows if r.matches(req.method, inner)), None)
+        if row is None:
+            raise HttpError(404, "no matching door row")
+        if name not in tokens.scopes(claims):
+            raise HttpError(403, "door not in pass scope")
+        revision = tokens.door_version(door)
+        if claims["drev"][name] != revision:
+            raise HttpError(403, "door changed; obtain a fresh pass")
 
-        ids = self.github_grants
-        cls, unit = tokens.job_class(claims), claims.get("req_wl")
-        grant = {}
-        machine = None
-        guarded = ()
-        if unit == github_identities.SESSION_UNIT:
-            user = github_transport.username(uid)
-            profile = ids.users.get(user)
-            if profile is None or cls != github_identities.session_class(user):
-                raise verbs.Reject(403, "github: no session grant for caller")
-            if profile == "operator":
-                machine = ids.machine if ids.machine and user in ids.machine.users else None
-                guarded = ids.guarded_owners
+        unit = claims["req_wl"]
+        cls = tokens.job_class(claims)
+        if unit == doors.SESSION_UNIT:
+            if claims["sub"] != doors.subject() or uid != self.operator_uid():
+                raise HttpError(403, "not the configured operator session")
+            cls = None
+            grant = {"rows": None, "params": {}}
         else:
-            current = ids.units.get(cls)
-            if uid <= 0 or current is None or unit != current.unit or github_transport.username(uid) != current.user:
-                raise verbs.Reject(403, "github: no service grant for caller")
-            grant = claims.get("tctx", {}).get("github")
-            if grant != current.tctx:
-                raise verbs.Reject(403, "github: service grant changed; refresh the pass")
-            profile = "scoped"
-        return github.build(req, uid, claims["sub"], profile, grant, machine=machine, guarded_owners=guarded,
-                            resolve=(lambda ids: self.github_node_owners(ids, token)) if machine or guarded else None,
-                            approve=github_transport.approve)
-
-    def github_node_owners(self, ids, token):
-        from gate import github
-
-        path = "/github/api/graphql"
-        up = verbs.Upstream("github", "POST", path, [("content-type", "application/json"),
-                            ("user-agent", f"{paths.PREFIX}-gate")], github.node_query(ids))
+            manifest = self.index().for_unit(unit)
+            if manifest is None or manifest.job_class != cls or manifest.uid != uid:
+                raise HttpError(403, "unit, class or uid no longer matches the installed job")
+            grant = manifest.tctx_for(unit).get(name)
+            if grant is None:
+                raise HttpError(403, "door no longer granted to this unit")
+        signed = claims["tctx"][name]
         try:
-            c, resp = self._send(up, token, path, None)
-            try:
-                if resp.status == 200:
-                    body = resp.read((1 << 20) + 1)
-                    if len(body) <= 1 << 20:
-                        return github.node_owners(ids, body)
-            finally:
-                c.close()
-        except (ListenerNotAgw, OSError, ValueError, http.client.HTTPException):
-            pass
-        return {}
+            current = tokens.door_context(door, cls, grant)
+        except doors.DoorError:
+            raise HttpError(403, "installed grant no longer admits the selected rows") from None
+        if (row.id not in signed["rows"] or row.id not in current["rows"]
+                or not tokens.same_params(signed["params"], current["params"])):
+            raise HttpError(403, "row or parameters not granted by both pass and installed grant")
+        return claims, door, row, revision, toks[0]
 
-    # -------------------------------------------------------------- forwarding
-
-    def _send(self, up: verbs.Upstream, token: str, path: str, host_hdr: str | None):
-        c = http.client.HTTPConnection(self.agw[0], self.agw[1], timeout=self.timeout)
-        if self.agw_uid is not None:
+    def _send(self, req: Request, headers: dict[str, str], token: str):
+        c = http.client.HTTPConnection(*self.agw, timeout=self.timeout)
+        try:
             c.connect()
-            try:
-                owner = accepting_uid(c.sock)
-            except (OSError, ValueError):
-                owner = None
-            if owner != self.agw_uid:
-                c.close()
-                raise ListenerNotAgw(f"the listener on {self.agw[0]}:{self.agw[1]} is uid {owner}, not {self.agw_uid}")
-        hdrs = {"Host": f"{self.agw[0]}:{self.agw[1]}", paths.TOKEN_HEADER: token, "Connection": "close"}
-        for k, v in up.headers:
-            hdrs[k] = v
-        if host_hdr:
-            hdrs[paths.FETCH_HOST_HEADER] = host_hdr
-        if up.body or up.method == "POST":
-            hdrs["Content-Length"] = str(len(up.body))
-        try:
-            c.request(up.method, path, body=up.body or None, headers=hdrs)
+            if self.agw_uid is not None and accepting_uid(c.sock) != self.agw_uid:
+                raise ListenerNotAgw
+            outbound = {**headers, paths.TOKEN_HEADER: token, "connection": "close"}
+            c.request(req.method, req.target, body=req.body or None, headers=outbound)
             return c, c.getresponse()
-        except (OSError, ValueError, http.client.HTTPException):
+        except (ListenerNotAgw, OSError, ValueError, http.client.HTTPException):
             c.close()
             raise
 
-    def forward(self, conn: socket.socket, up: verbs.Upstream, token: str) -> int:
-        path, host = up.path, up.fetch_host
-        followed = False
-        for hop in range(MAX_REDIRECTS + 1):
-            try:
-                c, resp = self._send(up, token, path, host)
-            except ListenerNotAgw as e:
-                self.log.event("refuse-listener", route=up.route, reason=str(e))
-                send_json(conn, 502, {"error": "agentgateway port is held by another user; nothing was sent",
-                                      "hop": "agentgateway"})
-                return 502
-            except (OSError, ValueError, http.client.HTTPException) as e:
-                send_json(conn, 502, {"error": f"agentgateway unreachable: {type(e).__name__}", "hop": "agentgateway"})
-                return 502
-            if up.route == "fetch" and resp.status in (301, 302, 303, 307, 308):
-                loc = resp.getheader("location") or ""
-                c.close()
-                target = urllib.parse.urljoin(f"https://{host}{path[len('/fetch'):]}", loc)
-                try:
-                    host, pq = verbs.check_fetch_url(target, up.follow_redirects_hosts or [], self.resolver)
-                except verbs.Reject as e:
-                    send_json(conn, 502, {"error": f"redirect refused: {e.msg}", "hop": "gate"})
-                    return 502
-                path = "/fetch" + pq
-                up.method = "GET" if resp.status == 303 else up.method
-                followed = True
-                continue
-            break
-        else:
-            send_json(conn, 502, {"error": "too many redirects", "hop": "gate"})
+    def forward(self, conn: socket.socket, req: Request, headers: dict[str, str], token: str) -> int:
+        try:
+            c, resp = self._send(req, headers, token)
+        except ListenerNotAgw:
+            send_json(conn, 502, {"error": "unexpected gateway listener; nothing was sent", "hop": "agentgateway"})
+            return 502
+        except (OSError, ValueError, http.client.HTTPException):
+            send_json(conn, 502, {"error": "gateway unavailable", "hop": "agentgateway"})
             return 502
         try:
-            out_hdrs = [(paths.HOP_HEADER_NAME, "agentgateway")]
-            if followed:
-                # the Claude classes review: the caller learns where it landed, so its own same-site and robots.txt checks keep
-                # working (gwhttp's geturl()); host and path were checked by check_fetch_url, no CR/LF can pass
-                final = f"https://{host}{path[len('/fetch'):]}"
-                if "\r" in final or "\n" in final:
-                    # the Claude classes review: never answer a followed fetch without saying where it landed (the client
-                    # treats a missing header as "not redirected"); check_fetch_url refuses controls, so this is a
-                    # second lock only
-                    send_json(conn, 502, {"error": "redirect target not representable", "hop": "gate"})
-                    return 502
-                out_hdrs.append((paths.FINAL_URL_HEADER_NAME, final))
-            for h in up.response_headers:
-                v = resp.getheader(h)
-                if v is not None:
-                    out_hdrs.append((h, v))
-            if up.stream:
-                # streamed routes get a cap too (review): past it the stream is cut and the
-                # connection closed; the client sees a truncated response, never unbounded data
-                cap = up.response_cap or MAX_STREAM
+            out = [(paths.HOP_HEADER_NAME, "agentgateway")]
+            out.extend((h, v) for h in RESPONSE_HEADERS if (v := resp.getheader(h)) is not None)
+            if (resp.getheader("content-type") or "").partition(";")[0] == "text/event-stream":
+                conn.sendall(response_head(resp.status, out))
                 sent = 0
-                conn.sendall(response_head(resp.status, out_hdrs))
-                while True:
-                    chunk = resp.read1(65536)
-                    if not chunk:
-                        break
+                while chunk := resp.read1(65536):
                     sent += len(chunk)
-                    if sent > cap:
-                        self.log.event("cut", route=up.route, reason="streamed response over the cap", cap=cap)
+                    if sent > MAX_STREAM:
                         return 502
                     conn.sendall(chunk)
             else:
-                cap = up.response_cap or MAX_BODY
-                body = resp.read(cap + 1)
-                if len(body) > cap:
-                    send_json(conn, 502, {"error": "upstream response over the route's size cap", "hop": "gate"})
+                body = resp.read(MAX_BODY + 1)
+                if len(body) > MAX_BODY:
+                    send_json(conn, 502, {"error": "upstream response too large", "hop": "gate"})
                     return 502
-                out_hdrs.append(("Content-Length", str(len(body))))
-                conn.sendall(response_head(resp.status, out_hdrs) + body)
+                out.append(("Content-Length", str(len(body))))
+                conn.sendall(response_head(resp.status, out))
+                conn.sendall(body)
             return resp.status
         except (OSError, http.client.HTTPException):
             return 502
         finally:
             c.close()
 
-    # -------------------------------------------------------------- one connection
-
-    def handle(self, conn: socket.socket, transport: str = "unix") -> None:
+    def handle(self, conn: socket.socket) -> None:
         conn.settimeout(30)
         try:
-            uid = github_transport.git_peer_uid(conn) if transport == "git" else self.peer_uid(conn)
+            uid = self.peer_uid(conn)
         except OSError:
-            if transport == "git":
-                send_json(conn, 403, {"message": "github: no live local Git client"})
-            return
-        if transport != "unix" and (self.github_grants is None or
-                transport == "git" and github_transport.username(uid) not in self.github_grants.git_users):
-            send_json(conn, 403, {"message": "github: no local listener grant"})
-            _finish(conn)
             return
         why = self.caps.acquire(uid)
         if why:
-            self.log.event("refuse", uid=uid, status=429, reason=why)
             send_json(conn, 429, {"error": why, "hop": "gate"})
             _finish(conn)
             return
-        route = None
         try:
             req = read_request(conn, MAX_BODY)
-            if transport != "unix":
-                req = github_transport.adapt(req, transport)
-            if transport == "git" and not req.header(paths.TOKEN_HEADER):
-                # The credential helper authenticates this exact, still-live TCP connection
-                # before releasing a pass. A separate probe of the listening port would race.
-                body = b'{"message":"GitHub pass required"}'
-                conn.sendall((f'HTTP/1.1 401 Unauthorized\r\n'
-                              f'WWW-Authenticate: Basic realm="{paths.PREFIX} GitHub"\r\n'
-                              f'Content-Type: application/json\r\nContent-Length: {len(body)}\r\n'
-                              'Connection: keep-alive\r\n\r\n').encode() + body)
-                try:
-                    req = github_transport.adapt(read_request(conn, MAX_BODY), transport)
-                except (HttpError, OSError):
-                    return
-            route = verbs.route_for(req.path)
-            claims, up, token = self.authorize(req, uid)
+            claims, door, row, revision, token = self.authorize(req, uid)
+            hop = connection_headers(req.headers)
+            credential_header = (door.auth.header or "").lower()
+            headers = {h: v for h in REQUEST_HEADERS if h not in hop and h != credential_header
+                       and (v := req.header(h)) is not None}
+            params = claims["tctx"][door.name]["params"]
+            if params and door.upstream.startswith("unix:"):
+                # Local adapters receive authenticated parameters, never the pass itself.
+                headers[context_header()] = base64.urlsafe_b64encode(
+                    json.dumps(params, sort_keys=True, separators=(",", ":")).encode()).decode()
+            replay = None if APPROVAL_HEADER.lower() in hop else req.header(APPROVAL_HEADER)
+            try:
+                result = door_wire.decide((row.id, row.tier), claims["sub"],
+                                          _approval_digest(door.name, row.id, revision, claims, req, headers),
+                                          approval=replay, summary=f"{req.method} {req.path}")
+            except door_wire.ProtocolError:
+                raise HttpError(403, "door approval denied or unavailable") from None
+            verdict = result["verdict"]
+            if verdict in ("needs_window", "needs_touch"):
+                send_json(conn, 423, {**result, "error": verdict, "hop": "gate"})
+                return
+            if verdict != "allow":
+                raise HttpError(403, "door approval denied")
             conn.settimeout(self.timeout)
-            status = self.forward(conn, up, token)
-            self.log.event("pass", uid=uid, cls=tokens.job_class(claims), route=up.route, status=status,
+            status = self.forward(conn, req, headers, token)
+            self.log.event("pass", uid=uid, cls=tokens.job_class(claims), row=row.id, status=status,
                            txn=claims.get("txn"))
         except HttpError as e:
-            self.log.event("refuse", uid=uid, route=route, status=e.status, reason=e.msg)
-            extra = [("WWW-Authenticate", f'Basic realm="{paths.PREFIX} GitHub"')] if transport == "git" and e.status == 401 else None
-            message = {"error": e.msg, "hop": "gate"}
-            if transport != "unix" or route == "github":
-                message["message"] = e.msg
-            send_json(conn, e.status, message, extra)
+            self.log.event("refuse", uid=uid, status=e.status, reason=e.msg)
+            send_json(conn, e.status, {"error": e.msg, "hop": "gate"})
             _finish(conn)
-        except (OSError, socket.timeout):
-            pass
-        except Exception as e:  # noqa: BLE001 - never let a worker die silently with the client waiting
-            self.log.event("error", uid=uid, route=route, err=type(e).__name__)
-            send_json(conn, 500, {"error": "internal error", "hop": "gate"})
+        except (ValueError, ManifestError) as e:
+            self.log.event("invalid-policy", err=type(e).__name__)
+            send_json(conn, 503, {"error": "invalid installed policy", "hop": "gate"})
+        except socket.timeout:
+            send_json(conn, 408, {"error": "request timed out", "hop": "gate"})
+        except (OSError, tokens.TokenError):
+            send_json(conn, 503, {"error": "gate state unavailable", "hop": "gate"})
         finally:
             self.caps.release(uid)
 
 
 def _finish(conn: socket.socket) -> None:
-    """Half-close and drain what the client still sends, so it reads our answer instead of a reset."""
+    """Drain a bounded amount of unread input so a refusal arrives instead of a reset."""
     try:
         conn.shutdown(socket.SHUT_WR)
         conn.settimeout(1.0)
-        n = 0
-        while n < 1 << 20:
-            b = conn.recv(65536)
-            if not b:
-                break
-            n += len(b)
+        remaining = 1 << 20
+        while remaining > 0 and (chunk := conn.recv(65536)):
+            remaining -= len(chunk)
     except OSError:
         pass
 
 
-def serve(gate: Gate, path: str, stop: threading.Event | None = None, mode: int = 0o666, *,
-          gh_socket: str | None = None, git_address: tuple[str, int] | None = None) -> None:
+def serve(gate: Gate, path: str, stop: threading.Event | None = None, mode: int = 0o666) -> None:
     stop = stop or threading.Event()
-    with selectors.DefaultSelector() as selector:
-        try:
-            for address, transport in ((path, "unix"), (gh_socket, "gh"), (git_address, "git")):
-                if address is None:
-                    continue
-                tcp = transport == "git"
-                listener = socket.socket(socket.AF_INET if tcp else socket.AF_UNIX, socket.SOCK_STREAM)
-                if tcp:
-                    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-                else:
-                    try:
-                        os.unlink(address)
-                    except FileNotFoundError:
-                        pass
-                try:
-                    listener.bind(address)
-                    if not tcp:
-                        os.chmod(address, mode)
-                    listener.listen(128)
-                except OSError as exc:
-                    listener.close()
-                    if not tcp:
-                        raise
-                    gate.log.event("listener-unavailable", transport=transport, reason=str(exc))
-                    continue
-                selector.register(listener, selectors.EVENT_READ, transport)
-            while not stop.is_set():
-                for ready, _ in selector.select(0.5):
-                    conn, _ = ready.fileobj.accept()
-                    threading.Thread(target=_serve_one, args=(gate, conn, ready.data), daemon=True).start()
-        finally:
-            for listener in selector.get_map().values():
-                listener.fileobj.close()
+    try:
+        os.unlink(path)
+    except FileNotFoundError:
+        pass
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
+        listener.bind(path)
+        os.chmod(path, mode)
+        listener.listen(128)
+        listener.settimeout(0.5)
+        while not stop.is_set():
+            try:
+                conn, _ = listener.accept()
+            except socket.timeout:
+                continue
+            threading.Thread(target=_serve_one, args=(gate, conn), daemon=True).start()
 
 
-def _serve_one(gate, conn, transport):
+def _serve_one(gate: Gate, conn: socket.socket) -> None:
     with conn:
-        gate.handle(conn, transport)
+        gate.handle(conn)
 
 
 def caps_from_manifests(path: str) -> dict[int, tuple[int, int]]:
-    from manifest.schema import load_dir
     return {m.uid: (m.max_connections, m.requests_per_minute) for m in load_dir(path).values()}
 
 
@@ -438,35 +328,19 @@ def main(argv=None) -> int:
     ap.add_argument("--jwks", default=paths.JWKS_PATH)
     ap.add_argument("--agw", default=f"{paths.AGW_HOST}:{paths.AGW_PORT}")
     ap.add_argument("--manifests", default=paths.MANIFEST_DIR)
+    ap.add_argument("--doors-dir", default=paths.DOORS_DIR)
     a = ap.parse_args(argv)
-    host, port = a.agw.rsplit(":", 1)
-    if host not in ("127.0.0.1", "::1", "localhost"):
-        print("agentgateway must be on loopback", file=sys.stderr)
-        return 2
-    if host == "localhost":
-        host = "127.0.0.1"
+    host, _, port = a.agw.rpartition(":")
     if host != "127.0.0.1":
-        print("agentgateway must be on 127.0.0.1 (the listener check reads the IPv4 socket table)", file=sys.stderr)
-        return 2
-    import pwd
+        ap.error("agentgateway must be on 127.0.0.1 (the listener check uses the IPv4 socket table)")
     try:
         agw_uid = pwd.getpwnam(f"{paths.PREFIX}-agw").pw_uid
     except KeyError:
-        print(f"user {paths.PREFIX}-agw does not exist: cannot check who listens on the agentgateway port",
-              file=sys.stderr)
-        return 2
-    per_uid = caps_from_manifests(a.manifests) if os.path.isdir(a.manifests) else {}
-    try:
-        github_grants = github_identities.load()
-    except github_identities.IdentityError as e:
-        print(str(e), file=sys.stderr)
-        return 2
-    gate = Gate(KeysetCache(a.jwks).get, (host, int(port)), caps=Caps(per_uid=per_uid), agw_uid=agw_uid,
-                github_grants=github_grants)
-    gate.log.event("start", socket=a.socket, agw=a.agw, classes=len(per_uid))
-    serve(gate, a.socket,
-          gh_socket=paths.GITHUB_GH_SOCKET if github_grants and (github_grants.users or github_grants.units) else None,
-          git_address=("127.0.0.1", paths.GITHUB_GIT_PORT) if github_grants and github_grants.git_users else None)
+        ap.error(f"missing {paths.PREFIX}-agw user")
+    gate = Gate(KeysetCache(a.jwks).get, (host, int(port)), agw_uid=agw_uid,
+                caps=Caps(per_uid=caps_from_manifests(a.manifests)),
+                catalog=lambda: doors.load_dir(a.doors_dir), index=lambda: ManifestIndex.from_dir(a.manifests))
+    serve(gate, a.socket)
     return 0
 
 

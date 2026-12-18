@@ -1,129 +1,66 @@
-"""Offline checks of the generated agentgateway config structure (no binary needed)."""
-
 import json
 import os
-import subprocess
-import sys
-import tempfile
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from agentgateway import gen
-from tests.helpers import EXAMPLES, ROOT, example_index
+from common import doors, paths
+from tests.test_mint import reporter, reports_door
 
 
-def with_document_class(ms: dict) -> dict:
-    """The example classes plus "notes": a copy of scores whose telegram verbs add sendDocument."""
-    import copy
-    import dataclasses
-    scores = ms["scores"]
-    routes = copy.deepcopy(scores.routes)
-    routes["telegram"]["verbs"] = ["sendMessage", "sendDocument"]
-    return dict(ms, notes=dataclasses.replace(scores, job_class="notes", uid=scores.uid + 77, routes=routes))
-
-
-class TestGenerate(unittest.TestCase):
-    def setUp(self):
-        self.ms = example_index().by_class
-        self.cfg = gen.generate(self.ms, creds_dir="/run/credentials/tbx-agentgateway.service")
-        self.routes = {r["name"]: r for r in self.cfg["routes"]}
-
-    def test_top_level(self):
-        c = self.cfg["config"]
-        self.assertEqual(c["adminAddr"], "off")
-        self.assertEqual(c["statsAddr"], "off")
-        self.assertTrue(c["readinessAddr"].startswith("unix:"))
-        self.assertEqual(c["session"], {"key": "disabled"})
-        self.assertNotIn("backend", c)  # allowDynamicLoopback stays at its default (false)
-        self.assertEqual(self.cfg["gateways"], {"tbx": {"port": 15100, "bindAddress": "127.0.0.1"}})
-        self.assertNotIn("binds", self.cfg)  # deprecated form not used
-
-    def test_route_set(self):
-        self.assertEqual(set(self.routes), {
-            "anthropic-v1-messages", "anthropic-v1-messages-count_tokens", "telegram-sendMessage",
-            "mcp-tracker", "fetch"})
-
-    def test_every_route_has_strict_jwt_authz_and_ratelimit(self):
-        for name, r in self.routes.items():
-            p = r["policies"]
-            j = p["jwtAuth"]
-            self.assertEqual(j["mode"], "strict", name)
-            self.assertEqual(j["location"], {"header": {"name": "x-tbx-token"}}, name)
-            self.assertEqual((j["issuer"], j["audiences"]), ("tbx-mint/tbx", ["tbx-gw"]), name)
-            self.assertIn("file", j["jwks"])
-            self.assertNotIn("preserveToken", j)
-            rule = p["authorization"]["rules"][0]["require"]
-            self.assertIn("jwt.scope.matches", rule)
-            self.assertIn("jwt.sub in [", rule)
-            self.assertEqual(p["localRateLimit"]["conditional"][-1]["maxTokens"], 1)
-            self.assertNotIn("condition", p["localRateLimit"]["conditional"][-1])
-            for e in p["localRateLimit"]["conditional"]:
-                self.assertEqual((e["key"], e["type"]), ("jwt.sub", "requests"))
-
-    def test_send_document_route_only_for_classes_that_list_it(self):
-        # one class with sendDocument, one without: the route exists, and only the first is on its jwt.sub list (C54)
-        ms = with_document_class(self.ms)
-        routes = {r["name"]: r for r in gen.generate(ms, creds_dir="/run/c")["routes"]}
-        doc = routes["telegram-sendDocument"]["policies"]["authorization"]["rules"][0]["require"]
-        msg = routes["telegram-sendMessage"]["policies"]["authorization"]["rules"][0]["require"]
-        self.assertIn('jwt.sub in ["spiffe://tbx/job/notes"]', doc)
-        self.assertNotIn("spiffe://tbx/job/scores", doc)
-        self.assertIn('"spiffe://tbx/job/notes"', msg)
-        self.assertIn('"spiffe://tbx/job/scores"', msg)
-
-    def test_anthropic_has_no_backend_auth(self):
-        for n in ("anthropic-v1-messages", "anthropic-v1-messages-count_tokens"):
-            r = self.routes[n]
-            self.assertEqual(r["matches"][0]["method"], "POST")
-            b = r["backends"][0]
-            self.assertEqual(b["host"], "api.anthropic.com:443")
-            self.assertEqual(b["policies"], {"backendTLS": {}})
-            self.assertNotIn("backendAuth", r["policies"])
-            self.assertIn('"spiffe://tbx/job/digest"', r["policies"]["authorization"]["rules"][0]["require"])
-            self.assertNotIn("scores", r["policies"]["authorization"]["rules"][0]["require"])
-
-    def test_credentials_from_files(self):
-        tg = self.routes["telegram-sendMessage"]["backends"][0]["policies"]["backendAuth"]["key"]
-        self.assertEqual(tg["value"]["file"], "/run/credentials/tbx-agentgateway.service/telegram-bot-token")
-        self.assertEqual(tg["location"], {"header": {"name": "x-telegram-bot-token"}})
-        mcp = self.routes["mcp-tracker"]["backends"][0]["policies"]["backendAuth"]["key"]
-        self.assertEqual(mcp["value"]["file"], "/run/credentials/tbx-agentgateway.service/tracker-mcp-acme")
-        self.assertEqual(mcp["location"], {"header": {"name": "Authorization", "prefix": "Bearer "}})
-        self.assertEqual(self.routes["mcp-tracker"]["matches"][0]["method"], "POST")
-        raw = gen.render(self.cfg)
-        self.assertNotIn("FAKE", raw)
-
-    def test_fetch_checks_host_in_tctx(self):
-        r = self.routes["fetch"]
-        self.assertIn('request.headers["x-tbx-fetch-host"] in jwt.tctx.fetch.hosts',
-                      r["policies"]["authorization"]["rules"][0]["require"])
-        self.assertEqual({m["method"] for m in r["matches"]}, {"GET", "HEAD"})
-        self.assertEqual(r["backends"][0], {"host": "127.0.0.1:15130"})  # the fetch shim, never dynamic
-
-    def test_per_class_rate(self):
-        cond = self.routes["telegram-sendMessage"]["policies"]["localRateLimit"]["conditional"]
-        probe = [e for e in cond if e.get("condition") == 'jwt.sub == "spiffe://tbx/job/gw-probe"'][0]
-        self.assertEqual(probe["maxTokens"], 5)
-
-    def test_render_is_json_yaml(self):
-        raw = gen.render(self.cfg)
-        self.assertEqual(json.loads(raw.split("\n", 1)[1]), self.cfg)
-
-    def test_empty_manifests(self):
+class TestAgentgatewayGen(unittest.TestCase):
+    def test_empty_install_serves_no_route(self):
         cfg = gen.generate({})
         self.assertEqual(cfg["routes"], [])
+        self.assertEqual(cfg["gateways"][paths.PREFIX]["bindAddress"], "127.0.0.1")
 
-    def test_cli(self):
-        with tempfile.TemporaryDirectory() as d:
-            out = os.path.join(d, "agw.yaml")
-            r = subprocess.run([sys.executable, "-I", os.path.join(ROOT, "agentgateway", "gen.py"),
-                                "--manifests", EXAMPLES, "--out", out],
-                               capture_output=True, text=True)
-            self.assertEqual(r.returncode, 0, r.stderr)
-            with open(out) as f:
-                cfg = json.loads(f.read().split("\n", 1)[1])
-            self.assertIn("mcp-tracker", [x["name"] for x in cfg["routes"]])
-            self.assertIn("wrote", r.stdout)
+    def test_document_sets_https_origin_and_auth_location_without_values(self):
+        for auth, expected in (
+            ({"type": "none"}, None),
+            ({"type": "bearer", "credential": "reading-seal"}, {"header": {"name": "Authorization", "prefix": "Bearer "}}),
+            ({"type": "header", "credential": "reading-seal", "header": "X-Access", "prefix": "Key "},
+             {"header": {"name": "X-Access", "prefix": "Key "}}),
+            ({"type": "query", "credential": "reading-seal", "param": "key"}, {"queryParameter": {"name": "key"}}),
+        ):
+            with self.subTest(auth=auth):
+                door = doors.parse(dict(reports_door(auth).doc, upstream="https://reports.example.invalid:8443"))
+                cfg = gen.generate({}, doors={door.name: door}, creds_dir="/test/seals")
+                by_row = {r["name"]: r for r in cfg["routes"]}
+                self.assertEqual(set(by_row), {"reports-read", "reports-publish", "reports-delete"})
+                self.assertEqual(by_row["reports-read"]["matches"], [
+                    {"path": {"pathPrefix": "/reports/reports"}, "method": "GET"}])
+                self.assertEqual(by_row["reports-publish"]["matches"], [
+                    {"path": {"exact": "/reports/publish"}, "method": "POST"}])
+                backend = by_row["reports-read"]["backends"][0]
+                self.assertEqual(backend["host"], "reports.example.invalid:8443")
+                self.assertEqual(backend["policies"]["backendTLS"], {})
+                if expected is None:
+                    self.assertNotIn("backendAuth", backend["policies"])
+                else:
+                    self.assertEqual(backend["policies"]["backendAuth"]["key"], {
+                        "value": {"file": "/test/seals/reading-seal"}, "location": expected,
+                    })
 
-
-if __name__ == "__main__":
-    unittest.main()
+    def test_missing_seal_or_tampered_config_does_not_replace_previous_config(self):
+        door = reports_door({"type": "bearer", "credential": "report-seal"})
+        job = reporter()
+        with TemporaryDirectory() as root:
+            defs = Path(doors.doors_dir(root))
+            defs.mkdir(parents=True)
+            cfg = Path(root + paths.AGW_CONFIG)
+            cfg.parent.mkdir(parents=True, exist_ok=True)
+            kwargs = {"root": root, "owner": os.geteuid()}
+            self.assertEqual(gen.write_checked({}, **kwargs), [])
+            before = cfg.read_bytes()
+            (defs / "reports.json").write_bytes(doors.dumps(door))
+            self.assertIn("missing sealed gateway credential", gen.write_checked({job.job_class: job}, **kwargs)[0])
+            self.assertEqual(cfg.read_bytes(), before)
+            seals = Path(doors.cred_dir(root))
+            seals.mkdir(parents=True)
+            (seals / "report-seal").touch()
+            self.assertEqual(gen.write_checked({job.job_class: job}, **kwargs), [])
+            self.assertEqual(len(json.loads(cfg.read_text().split("\n", 1)[1])["routes"]), 3)
+            cfg.write_bytes(b"manual edit")
+            self.assertIn("differs", gen.write_checked({}, **kwargs)[0])
+            self.assertEqual(cfg.read_bytes(), b"manual edit")

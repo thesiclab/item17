@@ -15,6 +15,8 @@ MAX_HEAD = 32 * 1024
 MAX_HEADERS = 100
 TOKEN_RE = re.compile(rb"^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")
 METHOD_RE = re.compile(r"^[A-Z]{3,7}$")
+HOP_HEADERS = frozenset({"connection", "keep-alive", "proxy-connection", "proxy-authorization",
+                         "proxy-authenticate", "upgrade", "te", "trailer"})
 
 REASONS = {200: "OK", 204: "No Content", 400: "Bad Request", 401: "Unauthorized", 403: "Forbidden",
            404: "Not Found", 405: "Method Not Allowed", 408: "Request Timeout", 411: "Length Required",
@@ -63,6 +65,11 @@ class Request:
             raise HttpError(400, "body is not JSON") from None
 
 
+def connection_headers(headers: list[tuple[str, str]]) -> set[str]:
+    return {name.strip().lower() for key, value in headers if key in ("connection", "proxy-connection")
+            for name in value.split(",")}
+
+
 class Reader:
     """Buffered reader over a socket that remembers bytes read past the head."""
 
@@ -102,6 +109,8 @@ class Reader:
             if not self.fill():
                 raise HttpError(400, "connection closed mid-chunk")
         line, self.buf = self.buf.split(b"\r\n", 1)
+        if len(line) > limit:
+            raise HttpError(400, "line too long")
         return line
 
 
@@ -133,7 +142,7 @@ def parse_head(head: bytes) -> tuple[str, str, str, list[tuple[str, str]]]:
         if not TOKEN_RE.fullmatch(k.encode()):
             raise HttpError(400, "bad header name")
         v = v.strip(" \t")
-        if any(ord(c) < 0x20 and c != "\t" for c in v):
+        if any((ord(c) < 0x20 and c != "\t") or ord(c) == 0x7f for c in v):
             raise HttpError(400, "control character in header")
         headers.append((k.lower(), v))
         if len(headers) > MAX_HEADERS:
@@ -154,7 +163,7 @@ def read_request(sock: socket.socket, max_body: int) -> Request:
     if te:
         if [t.strip().lower() for t in ",".join(te).split(",")] != ["chunked"]:
             raise HttpError(501, "only chunked transfer-encoding")
-        body = b""
+        body = bytearray()
         while True:
             line = r.read_line()
             size_s = line.split(b";", 1)[0].strip()
@@ -162,15 +171,18 @@ def read_request(sock: socket.socket, max_body: int) -> Request:
                 raise HttpError(400, "bad chunk size")
             size = int(size_s, 16)
             if size == 0:
-                while r.read_line() != b"":  # trailers, discarded
-                    pass
+                for _ in range(MAX_HEADERS):
+                    if not r.read_line():
+                        break
+                else:
+                    raise HttpError(400, "too many trailers")
                 break
             if len(body) + size > max_body:
                 raise HttpError(413, "body too large")
-            body += r.read_exact(size)
+            body.extend(r.read_exact(size))
             if r.read_exact(2) != b"\r\n":
                 raise HttpError(400, "bad chunk end")
-        req.body = body
+        req.body = bytes(body)
     elif cl:
         if not re.fullmatch(r"^[0-9]{1,12}$", cl[0]):
             raise HttpError(400, "bad Content-Length")
