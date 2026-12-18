@@ -99,3 +99,39 @@ wrangler.jsonc	*	developers.cloudflare.com	Cloudflare documentation links
 .github/workflows/deploy-site.yml	*	item17.thesiclab.ai	the site's public hostname (environment URL)
 .github/workflows/deploy-site.yml	*	developers.cloudflare.com	Cloudflare documentation link
 site/README.md	*	item17.thesiclab.ai	the site's public hostname
+common/approve_verify.py	*	cred.be	the credential's backup-eligible flag (WebAuthn BE), not a domain
+common/approve_enroll.py	*	new.be	the new key's backup-eligible flag (WebAuthn BE), not a domain
+tests/test_approve_enroll.py	*	0a0b0c0d0e0f	the AAGUID made from bytes 0..15 in the registration vector, not a MAC address
+adapt/approve_gate.py	*	cred.be	the credential's backup-eligible flag (WebAuthn BE), not a domain
+tests/test_session_gate.py	*	settings.local	the harness's settings.local.json file name, not a domain
+adapt/slack_socket.py	*	slack.com	Slack's public API host: the receiver opens Socket Mode there and nowhere else
+adapt/slack_socket.py	*	C5AB0DC85B11	the tail of RFC 6455's fixed WebSocket GUID, not a MAC address
+tests/test_approve_web.py	*	*	documentation-style private addresses (100.64.0.x): the operator-device rules need private ones
+examples/site.toml	101-102	*	example private addresses for the approval page listen address and an operator device
+heal/cases.py	34	6865616c3131	the tail of a fixed UUID namespace for heal case ids, not a MAC address
+agentgateway/gen.py	*	fcm.googleapis.com	Chrome's public Web Push service: the only push host phone alerts use
+jobs/approve_push/push.py	*	fcm.googleapis.com	Chrome's public Web Push service: the only push host phone alerts use
+tests/test_approve_push.py	*	fcm.googleapis.com	Chrome's public Web Push service: the only push host phone alerts use
+adapt/approve_gate.py	*	fcm.googleapis.com	Chrome's public Web Push service: the only push host phone alerts use
+jobs/approve_push/push.py	*	approvals@example.invalid	the VAPID contact default, a reserved example domain
+docs/approve.md	*	fcm.googleapis.com	Chrome's public Web Push service: the only push host phone alerts use
+tests/test_native.py	*	*	sample page and device addresses (private ones the page accepts, public ones it refuses) for approve-page setup
+docs/trailcam-native.md	*	*	sample private page and device addresses (100.64.0.x) in the approve-page setup example
+addons/wallet/wallet/conf.py	*	mainnet.base.org	Base's public RPC, the default for chain 8453
+addons/wallet/wallet/conf.py	*	sepolia.base.org	Base Sepolia's public RPC, the default for chain 84532
+addons/wallet/tests/wallet_fork.py	*	mainnet.base.org	the public RPC the fork tests fork from
+addons/wallet/tests/test_wallet_fork.py	*	mainnet.base.org	a config value in the module-choice test (never contacted there)
+addons/wallet/docs/wallet.md	*	mainnet.base.org	the default RPC, documented
+addons/wallet/docs/wallet.md	*	sepolia.base.org	the testnet RPC, documented
+addons/wallet/jobs/wallet_subs/pay.py	*	basescan.org	public transaction explorer for Base receipts
+addons/wallet/jobs/wallet_subs/pay.py	*	sepolia.basescan.org	public transaction explorer for Base Sepolia receipts
+addons/wallet/jobs/wallet_subs/pay.py	*	blockscan.com	public multichain transaction explorer for other chains
+addons/wallet/tests/test_wallet.py	*	sepolia.basescan.org	expected public explorer in the receipt; never contacted
+addons/wallet/tests/wallet_e2e_sepolia.py	*	faucet.circle.com	Circle's public testnet USDC faucet, named for the manual funding step
+tests/test_doors.py	*	someone@example.invalid	reserved synthetic userinfo the parser refuses
+keysweep/sweep.py	*	gitlab.com	door-question default: GitLab's public API host for a found GitLab token
+keysweep/sweep.py	*	api.openai.com	door-question default: OpenAI's public API host for a found OpenAI key
+keysweep/sweep.py	*	slack.com	door-question default: Slack's public API host for a found Slack token
+sasmode/ssh_signer.py	*	-cert-v01@openssh.com	OpenSSH certificate algorithm suffix, not an address
+addons/wallet/tests/test_wallet.py	*	10.0.0.5	a private address the x402 public-address test must refuse
+addons/wallet/tests/test_wallet.py	*	192.168.1.10	a private address the x402 public-address test must refuse

@@ -38,6 +38,7 @@ DEFAULT_TTL = 900
 MAX_TTL = 3600
 DEFAULT_MAX_LIFETIME = 8 * 3600
 LEEWAY = 5
+MAX_TOKEN_LENGTH = 16 * 1024
 
 
 def issuer() -> str:
@@ -171,7 +172,10 @@ class Signer:
         self.issuer = issuer if issuer is not None else globals()["issuer"]()
 
     def sign(self, claims: dict) -> str:
-        return jwt.encode(claims, self.key, algorithm="EdDSA", headers={"kid": self.kid, "typ": TYP})
+        token = jwt.encode(claims, self.key, algorithm="EdDSA", headers={"kid": self.kid, "typ": TYP})
+        if len(token) > MAX_TOKEN_LENGTH:
+            raise TokenError("encoded token exceeds size limit")
+        return token
 
     def keyset(self) -> KeySet:
         return KeySet({self.kid: self.key.public_key()})
@@ -190,6 +194,7 @@ class MintRequest:
     ttl: int = DEFAULT_TTL
     txn: str | None = None
     max_lifetime: int = DEFAULT_MAX_LIFETIME
+    door_versions: dict[str, str] | None = None
 
 
 def _clamp_ttl(ttl: int) -> int:
@@ -212,6 +217,7 @@ def build_claims(req: MintRequest, now: int | None = None) -> dict:
         "aud": audience(),
         "scope": " ".join(sorted(set(req.scope))),
         "tctx": req.tctx,
+        "drev": req.door_versions or {},
         "uid": int(req.uid),
         "iat": now,
         "exp": now + ttl,
@@ -223,7 +229,7 @@ def build_claims(req: MintRequest, now: int | None = None) -> dict:
 
 def verify(token: str, keyset: KeySet, now: float | None = None, audience: str | None = None) -> dict:
     """Verify signature (by kid), iss, aud, exp, iat. Returns claims or raises TokenError."""
-    if not isinstance(token, str) or token.count(".") != 2 or len(token) > 16384:
+    if not isinstance(token, str) or token.count(".") != 2 or len(token) > MAX_TOKEN_LENGTH:
         raise TokenError("malformed token")
     try:
         header = jwt.get_unverified_header(token)
@@ -232,7 +238,7 @@ def verify(token: str, keyset: KeySet, now: float | None = None, audience: str |
     if header.get("alg") != "EdDSA":
         raise TokenError("alg must be EdDSA")
     kid = header.get("kid")
-    pub = keyset.keys.get(kid)
+    pub = keyset.keys.get(kid) if isinstance(kid, str) else None
     if pub is None:
         raise TokenError("unknown kid")
     if audience is None:
@@ -244,19 +250,33 @@ def verify(token: str, keyset: KeySet, now: float | None = None, audience: str |
         )
     except jwt.ExpiredSignatureError:
         raise TokenError("expired") from None
-    except jwt.PyJWTError as e:
+    except (jwt.PyJWTError, TypeError, OverflowError) as e:
         raise TokenError(f"invalid: {type(e).__name__}") from None
+    if type(claims["exp"]) is not int or type(claims["iat"]) is not int:
+        raise TokenError("token timestamps must be integers")
     if now is not None:
         if claims["exp"] + LEEWAY < now:
             raise TokenError("expired")
         if claims["iat"] - LEEWAY > now:
             raise TokenError("issued in the future")
-    if not str(claims.get("sub", "")).startswith(sub_prefix()):
-        raise TokenError("sub is not a job of this site")
-    if not isinstance(claims.get("uid"), int):
-        raise TokenError("uid claim missing")
-    if not isinstance(claims.get("tctx", {}), dict) or not isinstance(claims.get("scope", ""), str):
-        raise TokenError("scope/tctx malformed")
+    if not isinstance(claims["sub"], str) or not claims["sub"].startswith(sub_prefix()) or not job_class(claims):
+        raise TokenError("sub is not an identity of this site")
+    if type(claims.get("uid")) is not int or claims["uid"] <= 0:
+        raise TokenError("invalid uid claim")
+    if not isinstance(claims.get("req_wl"), str) or not claims["req_wl"]:
+        raise TokenError("invalid unit claim")
+    if (not isinstance(claims.get("tctx"), dict) or not isinstance(claims.get("scope"), str)
+            or not isinstance(claims.get("drev"), dict)):
+        raise TokenError("scope/context malformed")
+    names = scopes(claims)
+    if claims["tctx"].keys() != names or claims["drev"].keys() != names:
+        raise TokenError("scope/context mismatch")
+    for name, entry in claims["tctx"].items():
+        if (not isinstance(entry, dict) or entry.keys() != {"rows", "params"}
+                or not isinstance(entry["rows"], list) or not entry["rows"]
+                or not all(isinstance(row, str) for row in entry["rows"])
+                or not isinstance(entry["params"], dict) or not isinstance(claims["drev"][name], str)):
+            raise TokenError("invalid door context")
     return claims
 
 
@@ -268,13 +288,45 @@ def scopes(claims: dict) -> set[str]:
     return set(claims.get("scope", "").split())
 
 
-def refreshed_claims(old: dict, now: int | None = None, ttl: int | None = None, scope: list[str] | None = None,
-                     tctx: dict | None = None, max_lifetime: int | None = None) -> dict:
-    """Same txn, sub, act; new iat/exp/jti. Never past rat + mlt.
+def door_version(door) -> str:
+    """Bind a pass to the same door policy at the gate and at the rendered gateway."""
+    auth = door.auth
+    policy = [door.name, door.upstream, [auth.type, auth.credential, auth.header, auth.prefix, auth.param],
+              sorted(door.users),
+              sorted((r.id, sorted(r.methods), r.exact, r.prefix, r.tier, None if r.users is None else sorted(r.users))
+                     for r in door.rows)]
+    if door.enrollment_id is not None:
+        policy.append(door.enrollment_id)
+    return hashlib.sha256(json.dumps(policy, separators=(",", ":")).encode()).hexdigest()
 
-    scope and tctx, when given, replace the old token's: the mint passes the grant of the class as installed now, so
-    a manifest that withdrew a host, topic or tool takes effect at the next refresh, not at the end of the chain.
-    max_lifetime, when given, can only shorten the chain."""
+
+def door_context(door, job_class: str | None, grant: dict) -> dict:
+    return {"rows": [r.id for r in door.allowed_rows(job_class, grant["rows"])], "params": grant["params"]}
+
+
+def job_grant(manifest, unit: str, catalog: dict) -> tuple[dict, dict]:
+    from common.doors import DoorError
+
+    context, versions = {}, {}
+    for name, grant in manifest.tctx_for(unit).items():
+        door = catalog.get(name)
+        if door is None:
+            continue
+        try:
+            entry = door_context(door, manifest.job_class, grant)
+        except DoorError:
+            # A previously installed manifest may outlive a removed row or audience.
+            continue
+        if entry["rows"]:
+            context[name] = entry
+            versions[name] = door_version(door)
+    return context, versions
+
+
+def refreshed_claims(old: dict, now: int | None = None, ttl: int | None = None, scope: list[str] | None = None,
+                     tctx: dict | None = None, max_lifetime: int | None = None,
+                     door_versions: dict[str, str] | None = None) -> dict:
+    """Same identity and transaction; new iat/exp/jti, never past rat + mlt."""
     now = int(time.time()) if now is None else now
     ttl = _clamp_ttl(ttl or (old["exp"] - old["iat"]))
     mlt = int(old.get("mlt", DEFAULT_MAX_LIFETIME))
@@ -291,6 +343,8 @@ def refreshed_claims(old: dict, now: int | None = None, ttl: int | None = None, 
         new["scope"] = " ".join(sorted(set(scope)))
     if tctx is not None:
         new["tctx"] = tctx
+    if door_versions is not None:
+        new["drev"] = door_versions
     new["mlt"] = mlt
     new["iat"] = now
     new["exp"] = min(now + ttl, limit)
@@ -298,66 +352,43 @@ def refreshed_claims(old: dict, now: int | None = None, ttl: int | None = None, 
     return new
 
 
-def check_narrowed_fits(claims: dict, scope: list[str], tctx: dict) -> None:
-    """A narrowed token (one with act) must still be no wider than the grant scope/tctx: its scope a subset and its
-    tctx no wider. Raises TokenError otherwise."""
-    have = scopes(claims)
-    if not have <= set(scope):
-        raise TokenError("narrow: the class no longer has every route of this token")
-    _subset(claims.get("tctx", {}), {k: v for k, v in tctx.items() if k in have}, "tctx")
+def check_narrowed_fits(claims: dict, tctx: dict, versions: dict[str, str]) -> None:
+    for name in scopes(claims):
+        have = claims["tctx"][name]
+        current = tctx.get(name)
+        if (current is None or not set(have["rows"]) <= set(current["rows"])
+                or not same_params(have["params"], current["params"])
+                or claims["drev"][name] != versions[name]):
+            raise TokenError("narrowed pass no longer fits the current grant")
 
 
-def _subset(child: Any, parent: Any, path: str) -> None:
-    """child must be no wider than parent. Lists: subset, never emptied. Caps (keys named max_*): a positive integer <=.
-    Dicts: recurse, no new keys. Every other scalar (ids, topics, modes): equal."""
-    if isinstance(parent, dict):
-        if not isinstance(child, dict):
-            raise TokenError(f"narrow: {path} must be an object")
-        for k, v in child.items():
-            if k not in parent:
-                raise TokenError(f"narrow: {path}.{k} is not in the parent")
-            _subset(v, parent[k], f"{path}.{k}")
-    elif isinstance(parent, list):
-        if not isinstance(child, list) or not all(c in parent for c in child):
-            raise TokenError(f"narrow: {path} is not a subset of the parent")
-        # Some verbs read an empty list as "no limit" (anthropic.models), so emptying a list could widen it.
-        # A helper that needs none of a route's values drops the route from its scope instead.
-        if parent and not child:
-            raise TokenError(f"narrow: {path} may not be emptied (drop the route from the scope instead)")
-    elif isinstance(parent, bool) or isinstance(child, bool):
-        if child != parent:
-            raise TokenError(f"narrow: {path} must equal the parent")
-    elif isinstance(parent, (int, float)) and path.rsplit(".", 1)[-1].startswith("max_"):
-        # A cap of 0 can read as "use the default" (the gate's response cap), which is wider: a cap stays positive.
-        if not isinstance(child, int) or child > parent or child <= 0:
-            raise TokenError(f"narrow: {path} must be a positive integer no larger than the parent")
-    elif child != parent:
-        raise TokenError(f"narrow: {path} must equal the parent")
+def same_params(a: dict, b: dict) -> bool:
+    # Python equality conflates booleans and integers in nested TOML/JSON data.
+    return json.dumps(a, sort_keys=True) == json.dumps(b, sort_keys=True)
 
 
 def narrowed_claims(parent: dict, scope: list[str], tctx: dict | None, ttl: int | None, now: int | None = None) -> dict:
-    """Strict subset of the parent: scope subset, tctx no wider, exp no later. Same txn; parent in act."""
+    """Narrow door and row grants; adapter params remain opaque and unchanged."""
     now = int(time.time()) if now is None else now
-    pscopes = scopes(parent)
     want = set(scope)
-    if not want <= pscopes:
+    if not want <= scopes(parent):
         raise TokenError("narrow: scope is not a subset of the parent")
-    ptctx = {k: v for k, v in parent.get("tctx", {}).items() if k in want}
-    if tctx is None:
-        new_tctx = ptctx
-    else:
-        _subset(tctx, ptctx, "tctx")
-        # start from the parent's values for the kept routes; restated keys override (already checked
-        # to be no wider), unstated keys inherit
-        new_tctx = {}
-        for k in want:
-            if k in ptctx:
-                base = dict(ptctx[k]) if isinstance(ptctx[k], dict) else ptctx[k]
-                if k in tctx and isinstance(base, dict):
-                    base.update(tctx[k])
-                elif k in tctx:
-                    base = tctx[k]
-                new_tctx[k] = base
+    changes = tctx or {}
+    if not changes.keys() <= want:
+        raise TokenError("narrow: context names a door outside the requested scope")
+    new_tctx = {}
+    for name in sorted(want):
+        before = parent["tctx"][name]
+        change = changes.get(name, {})
+        if not isinstance(change, dict) or change.keys() - {"rows", "params"}:
+            raise TokenError("narrow: invalid door context")
+        rows = change.get("rows", before["rows"])
+        if (not isinstance(rows, list) or not rows or not all(isinstance(row, str) for row in rows)
+                or not set(rows) <= set(before["rows"])):
+            raise TokenError("narrow: requested rows are not a nonempty subset of the parent")
+        if "params" in change and not same_params(change["params"], before["params"]):
+            raise TokenError("narrow: door params cannot be changed")
+        new_tctx[name] = {"rows": sorted(set(rows)), "params": before["params"]}
     remaining = parent["exp"] - now
     if remaining <= 0:
         raise TokenError("narrow: parent expired")
@@ -369,6 +400,7 @@ def narrowed_claims(parent: dict, scope: list[str], tctx: dict | None, ttl: int 
     new.update(
         scope=" ".join(sorted(want)),
         tctx=new_tctx,
+        drev={name: parent["drev"][name] for name in want},
         iat=now,
         exp=now + ttl,
         jti=secrets.token_hex(12),

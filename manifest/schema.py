@@ -8,13 +8,14 @@ Validation is strict: unknown keys are errors, so a typo cannot silently widen o
 from __future__ import annotations
 
 import ipaddress
+import json
 import os
 import re
 import tomllib
 from dataclasses import dataclass, field
 from typing import Any
 
-from common import config
+from common import config, doors, paths, tiers
 
 
 
@@ -45,12 +46,6 @@ def _site_values(s: "config.Site | None" = None) -> dict:
         "READ_EVERYTHING_CODE_PREFIX": fw + "/",
         # io.unit_results: whose systemd user units a class may read the last results of
         "UNIT_RESULT_USERS": (s.operator,),
-        "CLAUDE_CODE_BETAS": tuple(s.v("claude", "betas")),
-        "CLAUDE_BIN": s.v("claude", "bin"),
-        "CLAUDE_SETTINGS": f"{fw}/install/claude/job-settings.json",
-        "CLAUDE_SETTINGS_EDIT": f"{fw}/install/claude/job-settings-edit.json",
-        "PRIVATE_DIR": os.environ.get(f"{s.env_prefix}_PRIVATE_DIR", f"{s.etc}/private"),
-        "EDIT_TOOL_CLASSES": tuple(s.v("classes", "edit_tool")),
         # a class whose own queue keeps another name: class -> queue name ([classes] queue_names)
         "QUEUE_NAMES": dict(s.v("classes", "queue_names")),
         # state folders outside /var/lib a class owns and the operator's session also writes ([classes] state_binds)
@@ -68,10 +63,6 @@ def __getattr__(name: str):
     # schema.UID_MIN etc. still read as attributes, from the site config at the time they are asked for
     if name.startswith("__"):
         raise AttributeError(name)
-    if name in ("ROUTES", "LOGIN_ROUTES", "ADAPTER_ROUTES"):
-        from common import registry
-        return {"ROUTES": registry.routes, "LOGIN_ROUTES": registry.route_adapters,
-                "ADAPTER_ROUTES": registry.stub_adapters}[name]()
     vals = _site_values()
     if name in vals:
         return vals[name]
@@ -80,63 +71,16 @@ def __getattr__(name: str):
 
 CLASS_RE = re.compile(r"^[a-z][a-z0-9-]{1,30}[a-z0-9]$")
 HELPER_RE = re.compile(r"^[a-z][a-z0-9-]{0,20}$")
-TOPIC_ID_RE = re.compile(r"^-?[0-9]{1,20}$")
-HOST_RE = re.compile(r"^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$")
-WORD_RE = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,40}$")
 ONCAL_RE = re.compile(r"^[A-Za-z0-9*:,./ ~-]{1,80}$")
 ABS_PATH_RE = re.compile(r"^/[A-Za-z0-9._/@+-]*$")
+CODE_ROOT_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*(?:/[A-Za-z0-9_][A-Za-z0-9._-]*)*")
+CODE_ROOTS_MAX = 16
 SPAN_RE = re.compile(r"^[0-9]{1,6}(ms|s|min|h|d)$")   # systemd time span, one unit (AccuracySec=)
 READER_RE = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
-# a unit the class may read the journal of through i17-jread (jread/jread.py UNIT_RE, no glob)
+# Legacy journal reader names are syntax-only; class enrollment does not grant a journal socket.
 JOURNAL_UNIT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9@._:-]{0,126}\.(service|timer|socket|path|scope)$")
-# The fetch shim's hard cap (adapt/fetch_shim.py MAX_RESPONSE); a class cannot ask for more.
-FETCH_MAX_BYTES = 512 * 1024 * 1024
-
-# Routes: the core routes (common/registry.py CORE_ROUTES), the gateway routes and the adapter routes of the site
-# package, named as [routes.<name>] tables like any other route, with the class's verbs and parameters (they travel in
-# the token's tctx). ROUTES, LOGIN_ROUTES (the adapter routes) and ADAPTER_ROUTES (stub adapters, named in
-# `adapters = [...]`) are read from the registry when asked for (module __getattr__ below).
-# Queues a job may submit to whose CONSUMER is the operator's own user unit, not a job class. Their group and folder
-# come from the install/queues templates, owned by the operator, files read through a default ACL.
-# A queue a job class consumes (schedule.queue_trigger) is a class queue (generate.tmpfiles), never the operator's.
-
-
-
-# the design: the ONE class that reads everything it backs up (CAP_DAC_READ_SEARCH, ProtectHome=read-only).
-# Its code must be root-owned (/usr/local/lib/i17-fw), never operator-writable /srv/jobs: the operator editing the code of a
-# class with this capability would be the operator reading every job's state and every root-only file the unit can see.
-
-# io.unit_results: whose systemd user units a class may read the last results of (through i17-jread)
-
-
-DEFAULT_ANTHROPIC_BETAS = ("oauth-2025-04-20",)  # ASSUMPTION: the OAuth beta value Claude Code sends
-# the only server tools a class may be granted (gate/verbs.py GRANTABLE_SERVER_TOOL_RE): web search, run by
-# Anthropic. Web fetch, code execution and MCP toolsets stay refused for every class.
-SERVER_TOOL_RE = re.compile(r"^web_search_[0-9]{8}$")
-# the pinned Claude Code for jobs and the
-# root-owned settings every job's `claude -p` loads with --settings (install/claude/job-settings.json). NOT
-# /etc/claude-code/managed-settings.json: managed settings apply to every Claude Code on the machine, so they
-# would switch off the operator's own hooks (the guards, the redaction, the integrity alerts) too.
-# The anthropic-beta values the pinned Claude Code may send, for `betas = ["@claude-code"]` in a manifest.
-# ASSUMPTION, derived on from the strings in the pinned 2.1.332 binary (beta-shaped names), minus every
-# beta for a feature the gate refuses anyway or a job must not use (files, MCP servers and tunnels, managed agents,
-# environments, cloud runs, batches, other providers, OIDC federation). Which of these the CLI really sends for a
-# headless -p run is settled by each class's TEST: an unlisted beta is a gate refusal ("anthropic-beta ... is not
-# listed") in the TEST unit's journal. Re-derive this list when the pinned claude is updated.
-# betas only a class granted web search may send (research)
-WEB_SEARCH_BETAS = ("web-search-2025-03-05", "web-search-results-only-2026-11-15")
-# Manifest and generator plugins of the site package (common/registry.py extensions(): EXTENSIONS of its generators
-# entry point) may own extra top-level manifest tables and [sandbox] keys; their parse results are Manifest.ext[name].
-# schedule.path_changed: a .path unit starts the class when one of these files changes (a plugin: the remote's
-# override); only files another class publishes, at most 4
 PATH_TRIGGER_PREFIX = "/srv/pub/"
-
-# the same job settings without the Edit deny, for a class whose edit stage edits a private working copy in its
-# own run folder. Root-owned like the other; a manifest asks for it with routes.anthropic.edit_tool = true, allowed only
-# for the classes in [classes] edit_tool of site.toml (EDIT_TOOL_CLASSES).
-# reactions the bot may set on a message of its own chat (Bot API setMessageReaction; a Claude class
-# shows a 🫡 on an acknowledged reminder and a 😴 on a snoozed one). Only these, whatever a manifest asks for.
-TELEGRAM_REACTIONS = ("\U0001fae1", "\U0001f634")
+QUEUE_START_GLOBS = {"uuid": "[0-9a-f]???????-????-????-????-???????????[0-9a-f]", "json": "*.json"}
 
 
 class ManifestError(Exception):
@@ -144,6 +88,8 @@ class ManifestError(Exception):
 
 
 def _check_keys(d: dict, allowed: set[str], where: str) -> None:
+    if not isinstance(d, dict):
+        raise ManifestError(f"{where}: expected a table")
     extra = set(d) - allowed
     if extra:
         raise ManifestError(f"{where}: unknown key(s) {sorted(extra)}")
@@ -177,78 +123,6 @@ def req(d: dict, key: str, typ, where: str):
 def opt(d: dict, key: str, typ, default, where: str):
     """For site adapters and plugins: an optional key of this type (ManifestError)."""
     return _opt(d, key, typ, default, where)
-
-
-# a host list too private for the world-readable manifest (a class's trusted hosts can give its
-# topic away). The manifest says "@private"; the list is /etc/i17/private/<class>.hosts, one host per line, root-owned,
-# group i17-mint, 0640. Readers that only need the manifest's shape (route, login, the generator, the close, the
-# checks) never see it; the mint fills it into the token (resolve_private) and refuses to sign when it cannot.
-PRIVATE_LIST = "@private"
-PRIVATE_ROUTE_KEYS = (("anthropic", "search_domains"), ("fetch", "hosts"))
-
-
-# Anthropic's web search allowed_domains covers every subdomain of an entry (docs, Server tools > Domain filtering,
-# checked: "example.com covers docs.example.com"). So a search domain must never be a parent that many
-# unrelated people publish under (shared hosting) or a public suffix: that would open the model's search to anyone's
-# pages. The fetch route is exact, but the same list feeds both, so the rule applies to both.
-SHARED_PARENTS = frozenset((
-    "github.io", "githubusercontent.com", "gitlab.io", "bitbucket.io", "pages.dev", "workers.dev", "netlify.app",
-    "netlify.com", "vercel.app", "herokuapp.com", "appspot.com", "web.app", "firebaseapp.com", "azurewebsites.net",
-    "cloudfront.net", "amazonaws.com", "blogspot.com", "wordpress.com", "medium.com", "substack.com", "tumblr.com",
-    "wixsite.com", "weebly.com", "squarespace.com", "neocities.org", "glitch.me", "repl.co", "ngrok.io", "ngrok.app",
-    "fly.dev", "onrender.com", "readthedocs.io", "sites.google.com", "googleusercontent.com", "translate.goog",
-    "notion.site", "carrd.co", "surge.sh", "duckdns.org", "no-ip.org", "dyndns.org",
-))
-SECOND_LEVEL_SUFFIX = frozenset(("co", "com", "net", "org", "gov", "edu", "ac", "or", "ne", "go", "gob", "nic", "mil"))
-
-
-def shared_parent(host: str) -> bool:
-    """True when host is a shared-hosting parent or a public suffix (a two-label name like co.uk or com.au)."""
-    labels = host.split(".")
-    if host in SHARED_PARENTS:
-        return True
-    return len(labels) == 2 and labels[0] in SECOND_LEVEL_SUFFIX and len(labels[1]) == 2
-
-
-def private_hosts_path(job_class: str) -> str:
-    return os.path.join(_v('PRIVATE_DIR'), f"{job_class}.hosts")
-
-
-def parse_private_hosts(text: str) -> list[str]:
-    """One exact host per line (written root-owned by the site's install step). A bad line is refused without naming it."""
-    out: list[str] = []
-    for n, line in enumerate(text.splitlines(), 1):
-        h = line.strip()
-        if not h:
-            continue
-        if not HOST_RE.fullmatch(h):
-            raise ManifestError(f"private host list: line {n} is not a plain host name")
-        if shared_parent(h):
-            raise ManifestError(f"private host list: line {n} is a shared-hosting parent or public suffix")
-        if h not in out:
-            out.append(h)
-    if not 1 <= len(out) <= 64:
-        raise ManifestError("private host list: 1..64 hosts")
-    return out
-
-
-def resolve_private(job_class: str, tctx: dict, read=None) -> dict:
-    """Return tctx with every "@private" list filled from the class's private file (the mint, before it signs).
-    Raises ManifestError when the file is missing, unreadable or malformed: no token is better than a token whose
-    list is a bare string (the gate refuses a non-list too)."""
-    need = [(r, k) for r, k in PRIVATE_ROUTE_KEYS if isinstance(tctx.get(r), dict) and tctx[r].get(k) == PRIVATE_LIST]
-    if not need:
-        return tctx
-    path = private_hosts_path(job_class)
-    try:
-        text = read(path) if read else open(path, encoding="utf-8").read()
-    except OSError as e:
-        raise ManifestError(f"{job_class}: private host list unreadable ({e.strerror or e})") from None
-    hosts = parse_private_hosts(text)
-    out = {r: dict(v) if isinstance(v, dict) else v for r, v in tctx.items()}
-    for r, k in need:
-        out[r][k] = list(hosts)
-    return out
 
 
 def _strlist(d: dict, key: str, where: str, pattern: re.Pattern | None = None, default=()) -> list[str]:
@@ -300,7 +174,6 @@ class Manifest:
     consumes_queue: bool
     submits_to: list[str]
     routes: dict[str, dict]
-    adapters: list[str]
     requests_per_minute: int
     max_connections: int
     llm_tokens_per_hour: int
@@ -309,21 +182,24 @@ class Manifest:
     stop_post: list[str] = field(default_factory=list)   # ExecStopPost= of the main unit
     forward: dict = field(default_factory=dict)   # long-running services: name -> {"to", "allow", "name"} (sandbox.forward)
     service: dict | None = None   # long-running services: a long-running class ([service]): restart_sec, heartbeat_sec, start limits
-    ext: dict = field(default_factory=dict)   # plugin name -> what the plugin parsed (common/registry.py extensions)
-    path_changed: list[str] = field(default_factory=list)   # a plugin: files whose change starts the class (.path)
-    # the Claude classes: routes the class's TEST unit (i17-job-<class>-test.service) does NOT get in its token (the mint
-    # drops them): a TEST that must never post (a news job's Telegram line) cannot, whatever its code does
+    path_changed: list[str] = field(default_factory=list)
     test_without: list[str] = field(default_factory=list)
-    # the Claude classes: the helper a .path unit starts while a file waits in /srv/queue/<class> (schedule.queue_trigger)
+    test_rows: dict[str, list[str]] = field(default_factory=dict)
     queue_trigger: str = ""
+    queue_start: str = ""
     # a helper systemd starts after EVERY run of the main unit (OnSuccess= and OnFailure=). The helper is its own unit,
     # so the mint gives it its own token; an ExecStopPost= behind the bridge gets none (the mint is asked only while a
     # unit is starting) and fails every run with 78/CONFIG.
     after_run: str = ""
     # [sandbox.hardening_opt_out] name -> reason; names from HARDENING_OPT_OUTS (generate.EXTRA_HARDENING)
     hardening_opt_out: dict = field(default_factory=dict)
+    agent: dict | None = None   # [agent]: headless model runner for a one-shot job
+    rotating_credential: str = ""   # [credentials] rotating in site.toml, not a grant in the manifest
     source: str = ""
     raw: dict = field(default_factory=dict, repr=False)
+    source_text: str = field(default="", repr=False)
+    code_roots: list[str] = field(default_factory=list)   # release-relative files and directories
+    private_code: str = ""   # the class's configured private part, if a code root uses it
 
     # ---- derived names
     @property
@@ -367,7 +243,7 @@ class Manifest:
 
     @property
     def path_unit(self) -> str | None:
-        return f"{_v('PREFIX')}-job-{self.job_class}.path" if self.path_changed else None
+        return f"{_v('PREFIX')}-job-{self.job_class}.path" if self.path_changed or self.queue_start else None
 
     @property
     def after_run_unit(self) -> str | None:
@@ -376,20 +252,16 @@ class Manifest:
 
     @property
     def queue_path_unit(self) -> str | None:
-        """i17-job-<class>-<helper>.path for schedule.queue_trigger."""
-        return f"{_v('PREFIX')}-job-{self.job_class}-{self.queue_trigger}.path" if self.queue_trigger else None
+        """The path unit for schedule.queue_trigger, which starts the main command or a helper."""
+        if not self.queue_trigger:
+            return None
+        return self.queue_target_unit.removesuffix(".service") + ".path"
 
     @property
-    def claude_settings(self) -> str:
-        """The job settings file this class's claude -p loads."""
-        if self.routes.get("anthropic", {}).get("edit_tool"):
-            return _v('CLAUDE_SETTINGS_EDIT')
-        return _v('CLAUDE_SETTINGS')
-
-    @property
-    def claude(self) -> bool:
-        """A Claude class: it has the anthropic route and its own sealed setup-token."""
-        return "anthropic" in self.routes
+    def queue_target_unit(self) -> str:
+        if self.queue_trigger == "@main":
+            return self.unit
+        return f"{_v('PREFIX')}-job-{self.job_class}-{self.queue_trigger}.service"
 
     @property
     def sub(self) -> str:
@@ -409,23 +281,16 @@ class Manifest:
 
     @property
     def home_dir(self) -> str:
-        from common import registry
-        for e in registry.extensions():
-            h = e.home_dir(self) if hasattr(e, "home_dir") else None
-            if h:
-                return h
         return f"/var/lib/{self.job_class}/home"
 
     @property
     def scope(self) -> list[str]:
-        return sorted(list(self.routes) + self.adapters)
+        return sorted(self.routes)
 
     def tctx(self) -> dict:
-        """The per-route parameters carried in the token. The gate builds requests only from these."""
-        out: dict[str, Any] = {}
-        for name, r in self.routes.items():
-            out[name] = dict(r)
-        return out
+        """Per-door row selection and opaque adapter parameters for a normal run."""
+        return {name: {"rows": r.get("rows"), "params": {k: v for k, v in r.items() if k != "rows"}}
+                for name, r in self.routes.items()}
 
     @property
     def test_unit(self) -> str:
@@ -439,142 +304,46 @@ class Manifest:
 
     def tctx_for(self, unit: str) -> dict:
         t = self.tctx()
-        if unit == self.test_unit and self.test_without:
-            return {k: v for k, v in t.items() if k not in self.test_without}
+        if unit == self.test_unit:
+            for name in self.test_without:
+                del t[name]
+            for name, rows in self.test_rows.items():
+                t[name]["rows"] = rows
         return t
 
 
+def door_context(manifest: Manifest, unit: str, catalog: dict[str, doors.Door]) -> dict:
+    """Bind the unit's grant to current installed door rows, or refuse the manifest."""
+    context = manifest.tctx_for(unit)
+    for name, grant in context.items():
+        door = catalog.get(name)
+        if door is None:
+            raise ManifestError(f"{manifest.job_class}: door {name!r} is not installed")
+        try:
+            selected = door.allowed_rows(manifest.job_class, grant["rows"])
+        except doors.DoorError as exc:
+            raise ManifestError(f"{manifest.job_class}: {exc}") from exc
+        if not selected:
+            raise ManifestError(f"{manifest.job_class}: no allowed rows for door {name!r}")
+        grant["rows"] = [row.id for row in selected]
+    return context
+
+
 def _route(name: str, d: dict, where: str) -> dict:
+    if not doors.NAME_RE.fullmatch(name):
+        raise ManifestError(f"{where}: invalid door name")
     if not isinstance(d, dict):
         raise ManifestError(f"{where}: expected a table")
-    if name == "telegram":
-        _check_keys(d, {"chat_id", "topic", "max_bytes", "verbs", "content", "words", "link_hosts", "topics", "replies",
-                        "reactions"}, where)
-        chat = _req(d, "chat_id", str, where)
-        if not TOPIC_ID_RE.fullmatch(chat):
-            raise ManifestError(f"{where}.chat_id: numeric chat id expected")
-        topic = _opt(d, "topic", int, 0, where)
-        verbs = _strlist(d, "verbs", where, default=("sendMessage",))
-        for v in verbs:
-            if v not in ("sendMessage", "sendDocument"):
-                raise ManifestError(f"{where}.verbs: {v} is not allowed (sendMessage, sendDocument only)")
-        content = _opt(d, "content", str, "restricted", where)
-        if content not in ("restricted", "text"):
-            raise ManifestError(f"{where}.content: restricted or text")
-        # long-running services: other topics of the same chat the class may name per message, and replies to a message
-        # (reply_parameters, sent even when that message is gone). Replies need content "text" and sendMessage only.
-        topics = d.get("topics", [])
-        if not isinstance(topics, list) or not all(isinstance(t, int) and not isinstance(t, bool) and 0 < t < 10**9
-                                                   for t in topics) or len(set(topics)) != len(topics):
-            raise ManifestError(f"{where}.topics: a list of distinct topic ids")
-        if len(topics) > 32:
-            raise ManifestError(f"{where}.topics: at most 32")
-        replies = _opt(d, "replies", bool, False, where)
-        if replies and verbs != ["sendMessage"]:
-            raise ManifestError(f"{where}.replies: only with verbs = [\"sendMessage\"]")
-        # the Claude classes: the bot's own reaction on a message of the class's chat, from a fixed short list
-        reactions = d.get("reactions", [])
-        if not isinstance(reactions, list) or not all(isinstance(e, str) for e in reactions) \
-                or len(set(reactions)) != len(reactions):
-            raise ManifestError(f"{where}.reactions: a list of distinct emoji")
-        for e in reactions:
-            if e not in TELEGRAM_REACTIONS:
-                raise ManifestError(f"{where}.reactions: {e!r} is not one of the allowed reactions")
-        return {
-            "chat_id": chat, "topic": topic, "verbs": verbs,
-            "max_bytes": min(_opt(d, "max_bytes", int, 4000, where), 4096 if verbs == ["sendMessage"] else 10_000_000),
-            "content": content,
-            "words": _strlist(d, "words", where, WORD_RE),
-            "link_hosts": _strlist(d, "link_hosts", where, HOST_RE),
-            **({"topics": sorted(topics)} if topics else {}),
-            **({"replies": True} if replies else {}),
-            **({"reactions": list(reactions)} if reactions else {}),
-        }
-    if name == "anthropic":
-        _check_keys(d, {"betas", "max_bytes", "models", "server_tools", "search_domains", "edit_tool"}, where)
-        betas = _strlist(d, "betas", where, re.compile(r"^@?[a-z0-9-]{3,64}$"), default=DEFAULT_ANTHROPIC_BETAS)
-        out_b: list[str] = []
-        for x in betas:
-            if x == "@claude-code":
-                out_b += [b for b in _v('CLAUDE_CODE_BETAS') if b not in out_b]
-            elif x.startswith("@"):
-                raise ManifestError(f"{where}.betas: unknown macro {x} (only @claude-code)")
-            elif x in WEB_SEARCH_BETAS and not d.get("server_tools"):
-                raise ManifestError(f"{where}.betas: {x} needs a web search server tool granted")
-            elif x not in out_b:
-                out_b.append(x)
-        server_tools = _strlist(d, "server_tools", where, SERVER_TOOL_RE)
-        # the Claude classes: a class granted web search names the exact domains it may search; the gate refuses a web search
-        # tool whose allowed_domains is missing, empty or names anything else (the model's reach on the web)
-        # "@private": the list lives in /etc/i17/private/<class>.hosts (root:i17-mint 0640), not in
-        # the world-readable manifest; only the mint reads it, when it signs a token (resolve_private below)
-        if d.get("search_domains") == PRIVATE_LIST:
-            domains = PRIVATE_LIST
-        else:
-            domains = _strlist(d, "search_domains", where, HOST_RE)
-            for x in domains:
-                if shared_parent(x):
-                    raise ManifestError(f"{where}.search_domains: {x} is a shared-hosting parent or public suffix "
-                                        "(web search covers every subdomain)")
-        if server_tools and not domains:
-            raise ManifestError(f"{where}.search_domains: a web search grant needs the exact domains it may search")
-        if domains and not server_tools:
-            raise ManifestError(f"{where}.search_domains: only with a web search server tool granted")
-        if domains != PRIVATE_LIST and len(domains) > 64:
-            raise ManifestError(f"{where}.search_domains: at most 64")
-        out = {
-            "betas": out_b,
-            "max_bytes": _opt(d, "max_bytes", int, 8_000_000, where),
-            "models": _strlist(d, "models", where, re.compile(r"^[a-z0-9.\-\[\]]{3,64}$")),
-            "server_tools": server_tools,
-        }
-        if domains:
-            out["search_domains"] = domains
-        if _opt(d, "edit_tool", bool, False, where):
-            out["edit_tool"] = True
-        return out
-    if name == "fetch":
-        _check_keys(d, {"hosts", "max_bytes"}, where)
-        hosts = PRIVATE_LIST if d.get("hosts") == PRIVATE_LIST else _strlist(d, "hosts", where, HOST_RE)
-        if not hosts:
-            raise ManifestError(f"{where}.hosts: at least one exact host")
-        mb = _opt(d, "max_bytes", int, 2_000_000, where)
-        if not 1 <= mb <= FETCH_MAX_BYTES:
-            raise ManifestError(f"{where}.max_bytes: 1..{FETCH_MAX_BYTES} (the fetch shim's hard cap)")
-        return {"hosts": hosts, "max_bytes": mb}
-    if name == "mcp":
-        _check_keys(d, {"servers"}, where)
-        servers = d.get("servers", {})
-        if not isinstance(servers, dict):
-            raise ManifestError(f"{where}.servers: table of server -> tools")
-        from common import mcp_servers as ms
-        out = {}
-        if not servers:
-            raise ManifestError(f"{where}.servers: at least one server")
-        for s, tools in servers.items():
-            if not re.fullmatch(r"^[a-z0-9-]{1,40}$", s):
-                raise ManifestError(f"{where}.servers: bad server name {s!r}")
-            if s not in ms.MCP_SERVERS:
-                raise ManifestError(f"{where}.servers: unknown server {s!r} (known: {', '.join(sorted(ms.MCP_SERVERS))})")
-            out[s] = _strlist({"t": tools}, "t", f"{where}.servers.{s}", re.compile(r"^[A-Za-z0-9_.-]{1,64}$"))
-            if not out[s]:
-                raise ManifestError(f"{where}.servers.{s}: at least one tool")
-            for t in out[s]:
-                if t not in ms.MCP_SERVERS[s]["read_tools"] and t not in ms.MCP_SERVERS[s].get("create_tools", {}):
-                    raise ManifestError(f"{where}.servers.{s}: {t} is not one of its read tools (nor create-only)")
-        return {"servers": out}
-    from common import registry
-    g = registry.gateway_route(name)
-    if g is not None:
-        # a gateway route of the site package: its own parameter schema
-        return g.params(d, where)
-    spec = registry.adapter(name)
-    if spec is not None and spec.kind == "route":
-        # an adapter route of the site package: its own parameter schema (the adapter refuses unknown keys itself)
-        if not isinstance(d, dict):
-            raise ManifestError(f"{where}: expected a table")
-        return spec.params(d, where)
-    raise ManifestError(f"{where}: unknown route {name}")
+    out = dict(d)
+    if "rows" in out:
+        out["rows"] = _strlist(out, "rows", where, tiers.ID_RE)
+        if not out["rows"]:
+            raise ManifestError(f"{where}.rows: expected a nonempty list")
+    try:
+        json.dumps(out, allow_nan=False)
+    except (TypeError, ValueError) as exc:
+        raise ManifestError(f"{where}: door params must be representable in a JSON pass") from exc
+    return out
 
 
 def _timer_fields(d: dict, where: str) -> dict:
@@ -612,9 +381,9 @@ def _span_seconds(span: str) -> float:
 
 TOP_KEYS = {"schema", "class", "uid", "description", "command", "helpers", "enabled", "schedule", "token",
             "sandbox", "io", "routes", "adapters", "quota", "credentials", "environment", "stop_post", "service",
-            "after_run"}
+            "after_run", "agent"}
 SANDBOX_KEYS = {"private_network", "ip_address_allow", "bind_read_only", "bind_read_write", "runtime_max_sec",
-                "read_everything", "idle_priority", "forward", "hardening_opt_out"}
+                "read_everything", "idle_priority", "forward", "hardening_opt_out", "code_roots", "private_code"}
 # The default hardening a manifest may drop, each only with a reason ([sandbox.hardening_opt_out]); the generator's
 # base list (generate.HARDENING) can never be dropped. Kept equal to generate.EXTRA_HARDENING (a test).
 HARDENING_OPT_OUTS = ("PrivateIPC", "MemoryDenyWriteExecute", "SystemCallFilterPrivileged", "SystemCallFilterResources",
@@ -753,7 +522,7 @@ def _under_code_prefix(path: str) -> bool:
 
 
 def _check_framework_code(argv, where: str) -> None:
-    """A read_everything class runs only root-owned framework code, in one of two exact shapes:
+    """A class with a privileged capability runs root-owned framework code in one of two shapes:
     [<python>, "-I", <script under the framework tree>, args...] or [<executable under the framework tree>, args...].
     The script is the program Python runs, never a later argument: -c, -m and other options before it are refused,
     and a path with "..", "." or a link out of the tree is refused."""
@@ -762,11 +531,132 @@ def _check_framework_code(argv, where: str) -> None:
     prefix = _v('READ_EVERYTHING_CODE_PREFIX')
     if argv[0] == _v('PY'):
         if len(argv) < 3 or argv[1] != "-I" or not _under_code_prefix(argv[2]):
-            raise ManifestError(f"{where}: a read_everything class runs [{_v('PY')}, -I, <script under {prefix}>, ...] "
+            raise ManifestError(f"{where}: expected [{_v('PY')}, -I, <script under {prefix}>, ...] "
                                 f"(root-owned framework code), not {argv[:3]}")
     elif not _under_code_prefix(argv[0]):
-        raise ManifestError(f"{where}: a read_everything class runs {_v('PY')} or framework code under {prefix} only, "
-                            f"not {argv[0]}")
+        raise ManifestError(f"{where}: expected root-owned framework code under {prefix}, not {argv[0]}")
+
+
+def _agent(d, w: str, *, binds_ro, rms, publishes) -> dict:
+    where = f"{w}.agent"
+    if not isinstance(d, dict):
+        raise ManifestError(f"{where}: expected a table")
+    engine = _req(d, "engine", str, where)
+    if engine == "deterministic":
+        _check_keys(d, {"engine"}, where)
+        return {"engine": engine}
+    if engine == "hermes":
+        # Existing site-specific engine configuration is metadata; the manifest's command owns execution.
+        _check_keys(d, {"engine", "python", "profile", "model", "dispatch_users"}, where)
+        return dict(d)
+    _check_keys(d, {"engine", "brief", "time_limit_sec", "model", "notify"}, where)
+    if engine not in ("claude", "codex"):
+        raise ManifestError(f"{where}.engine: expected claude, codex, hermes or deterministic")
+    brief = _req(d, "brief", str, where)
+    if not ABS_PATH_RE.fullmatch(brief) or brief.startswith("//") or os.path.normpath(brief) != brief:
+        raise ManifestError(f"{where}.brief: use an absolute, normalized file path")
+    bound = any(brief == b.rstrip("/") or brief.startswith(b.rstrip("/") + "/") for b in binds_ro)
+    under_home = brief == _v('AGENT_HOME') or brief.startswith(_v('AGENT_HOME') + "/")
+    if not bound and (under_home or not (brief.startswith("/usr/local/") or _under_code_prefix(brief))):
+        raise ManifestError(f"{where}.brief: put the file under the framework tree, /usr/local, or a "
+                            "sandbox.bind_read_only path (operator home requires a read-only bind)")
+    limit = _req(d, "time_limit_sec", int, where)
+    if limit < 60 or limit + 120 > rms:
+        raise ManifestError(f"{where}.time_limit_sec: at least 60 and at least 120 below sandbox.runtime_max_sec")
+    model = _opt(d, "model", str, "", where)
+    if model and not re.fullmatch(r"[A-Za-z0-9._:-]{1,64}", model):
+        raise ManifestError(f"{where}.model: use 1–64 letters, digits, or . _ : - (or leave empty)")
+    notify = _opt(d, "notify", bool, False, where)
+    if not publishes:
+        raise ManifestError(f"{where}: set io.publishes = true for the report")
+    return {"engine": engine, "brief": brief, "time_limit_sec": limit, "model": model, "notify": notify}
+
+
+def _within(path: str, root: str) -> bool:
+    return path == root or path.startswith(root + "/")
+
+
+def _release_path(value: str, where: str, roots: list[str], store: str, run: str, private_store: str) -> str | None:
+    if not value.startswith("/"):
+        return None
+    # Check both spellings so //, /./ and .. cannot bypass the release path rules.
+    normal = os.path.normpath("/" + value.lstrip("/"))
+    if not any(_within(p, base) for p in (value, normal) for base in (store, private_store)):
+        return normal
+    if normal != value:
+        raise ManifestError(f"{where}: release path {value!r} is not normalized")
+    if not _within(value, run):
+        raise ManifestError(f"{where}: use the stable release path {run}, not a store path")
+    rel = value[len(run) + 1:]
+    if not CODE_ROOT_RE.fullmatch(rel) or not any(_within(rel, root) for root in roots):
+        raise ManifestError(f"{where}: {value!r} is not a path inside sandbox.code_roots")
+    return normal
+
+
+def _check_release_paths(m: Manifest, w: str, custom_unit: bool) -> None:
+    s = config.site()
+    layout = paths.table(s)
+    store, run, private_store = (layout[key] for key in ("JOBS_STORE", "JOBS_RUN", "JOBS_PRIVATE_STORE"))
+    enabled = s.v("jobs_store", "enabled")
+    if m.code_roots:
+        if not enabled:
+            raise ManifestError(f"{w}.sandbox.code_roots: requires [jobs_store] enabled = true")
+        if m.read_everything or custom_unit:
+            raise ManifestError(f"{w}.sandbox.code_roots: requires a standard job sandbox without read_everything")
+        if "test" not in m.helpers:
+            raise ManifestError(f"{w}.sandbox.code_roots: requires an explicit helpers.test command")
+        private_parts = s.v("jobs_store", "private_parts")
+        if m.private_code and (m.private_code != m.job_class or m.private_code not in m.code_roots or
+                               m.private_code not in private_parts):
+            raise ManifestError(f"{w}.sandbox.private_code: expected this class's configured private code root")
+        if any(root.split("/", 1)[0] in private_parts and root.split("/", 1)[0] != m.private_code
+               for root in m.code_roots):
+            raise ManifestError(f"{w}.sandbox.code_roots: private roots require sandbox.private_code")
+    elif m.private_code:
+        raise ManifestError(f"{w}.sandbox.private_code: requires sandbox.code_roots")
+
+    home = s.operator_home.rstrip("/")
+    legacy = ()
+    if m.code_roots:
+        legacy = (home + "/jobs", *(p.rstrip("/") for p in s.v("operator", "job_code_dirs") if p.rstrip("/") != home))
+    for bind in (*m.bind_read_only, *m.bind_read_write):
+        path = bind.rstrip("/")
+        if any(_within(path, base) or (enabled and _within(base, path)) for base in (store, private_store)):
+            raise ManifestError(f"{w}.sandbox: {bind}: the release store is bound by the generator, never by a manifest")
+        if any(_within(path, base) or _within(base, path) for base in legacy):
+            raise ManifestError(f"{w}.sandbox: {bind}: a job with code_roots cannot bind legacy job code")
+
+    commands = [("command", m.command), *((f"helpers.{name}", argv) for name, argv in m.helpers.items())]
+    if m.stop_post:
+        commands.append(("stop_post", m.stop_post))
+    for field, argv in commands:
+        where = f"{w}.{field}"
+        for value in argv:
+            normal = _release_path(value, where, m.code_roots, store, run, private_store)
+            if normal is not None and any(_within(normal, base) for base in legacy):
+                raise ManifestError(f"{where}: {value}: a job with code_roots cannot use legacy job code")
+        if m.code_roots and any(a.startswith("/") and _within(os.path.normpath("/" + a.lstrip("/")), home)
+                                for a in entry_point(argv)):
+            raise ManifestError(f"{where}: a job with code_roots cannot run code from the operator's home")
+    if m.agent and "brief" in m.agent:
+        where = f"{w}.agent.brief"
+        brief = m.agent["brief"]
+        _release_path(brief, where, m.code_roots, store, run, private_store)
+        if any(_within(brief, base) for base in legacy):
+            raise ManifestError(f"{where}: a job with code_roots cannot use legacy job code")
+    current = layout["JOBS_CURRENT"] + "/"
+    for key, value in m.environment.items():
+        where = f"{w}.environment.{key}"
+        if value.startswith(current):
+            rel = value[len(current):]
+            if not enabled or custom_unit:
+                raise ManifestError(f"{where}: release data requires an enabled jobs store and a standard job sandbox")
+            if "test" not in m.helpers:
+                raise ManifestError(f"{where}: release data requires an explicit helpers.test command")
+            if not CODE_ROOT_RE.fullmatch(rel) or rel.partition("/")[0] in s.v("jobs_store", "private_parts"):
+                raise ManifestError(f"{where}: expected a normalized public release data path")
+        else:
+            _release_path(value, where, m.code_roots, store, run, private_store)
 
 
 # helper names that would collide with a unit the framework makes itself: <prefix>-job-<class>-shell.service is the
@@ -776,11 +666,11 @@ RESERVED_HELPERS = frozenset({"shell"})
 
 def parse(data: dict, source: str = "") -> Manifest:
     w = source or "manifest"
-    _no_control_chars(data, w)
-    from common import registry
-    exts = registry.extensions()
-    _check_keys(data, TOP_KEYS.union(*[set(getattr(e, "manifest_keys", ())) for e in exts]), w)
-    if data.get("schema") != 1:
+    _check_keys(data, TOP_KEYS, w)
+    for key, value in data.items():
+        if key != "routes":
+            _no_control_chars(value, f"{w}.{key}")
+    if type(data.get("schema")) is not int or data["schema"] != 1:
         raise ManifestError(f"{w}: schema = 1 required")
     cls = _req(data, "class", str, w)
     if not CLASS_RE.fullmatch(cls):
@@ -813,9 +703,8 @@ def parse(data: dict, source: str = "") -> Manifest:
     if not isinstance(sched, dict):
         raise ManifestError(f"{w}.schedule: expected a table")
     _check_keys(sched, {"on_calendar", "persistent", "accuracy_sec", "on_boot_sec", "on_unit_active_sec", "helpers",
-                        "path_changed", "queue_trigger"}, f"{w}.schedule")
-    # the Claude classes: a helper started by a .path unit whenever a file waits in the class's OWN queue (e.g. a helper
-    # that handles a chat service's reaction events); checked against io.consumes_queue below
+                        "path_changed", "queue_trigger", "queue_start"}, f"{w}.schedule")
+    # A helper can start when a finished entry arrives in the class's own queue.
     queue_trigger = _opt(sched, "queue_trigger", str, "", f"{w}.schedule")
     path_changed = _strlist(sched, "path_changed", f"{w}.schedule", ABS_PATH_RE)
     if len(path_changed) > 4:
@@ -823,7 +712,10 @@ def parse(data: dict, source: str = "") -> Manifest:
     for p in path_changed:
         if os.path.normpath(p) != p or not p.startswith(PATH_TRIGGER_PREFIX) or p.count("/") < 4:
             raise ManifestError(f"{w}.schedule.path_changed: {p} is not a file under {PATH_TRIGGER_PREFIX}<class>/")
-    sched = {k: v for k, v in sched.items() if k not in ("path_changed", "queue_trigger")}
+    queue_start = _opt(sched, "queue_start", str, "", f"{w}.schedule")
+    if queue_start and (queue_start not in QUEUE_START_GLOBS or path_changed or queue_trigger == "@main"):
+        raise ManifestError(f"{w}.schedule.queue_start: use uuid or json without another main path trigger")
+    sched = {k: v for k, v in sched.items() if k not in ("path_changed", "queue_trigger", "queue_start")}
     tf = _timer_fields(sched, f"{w}.schedule")
     on_cal, persistent, accuracy = tf["on_calendar"], tf["persistent"], tf["accuracy_sec"]
     hs_in = sched.get("helpers", {})
@@ -845,8 +737,11 @@ def parse(data: dict, source: str = "") -> Manifest:
         helper_schedules[hname] = htf
 
     tok = data.get("token", {})
-    _check_keys(tok, {"ttl_seconds", "max_lifetime_seconds", "test_without"}, f"{w}.token")
-    test_without = _strlist(tok, "test_without", f"{w}.token", default=())
+    _check_keys(tok, {"ttl_seconds", "max_lifetime_seconds", "test_without", "test_rows"}, f"{w}.token")
+    test_without = _strlist(tok, "test_without", f"{w}.token", doors.NAME_RE)
+    test_rows = tok.get("test_rows", {})
+    if not isinstance(test_rows, dict):
+        raise ManifestError(f"{w}.token.test_rows: expected a table")
     ttl = _opt(tok, "ttl_seconds", int, 900, f"{w}.token")
     if not 60 <= ttl <= 3600:
         raise ManifestError(f"{w}.token.ttl_seconds: 60-3600")
@@ -855,7 +750,11 @@ def parse(data: dict, source: str = "") -> Manifest:
         raise ManifestError(f"{w}.token.max_lifetime_seconds: ttl..86400")
 
     sb = data.get("sandbox", {})
-    _check_keys(sb, SANDBOX_KEYS.union(*[set(getattr(e, "sandbox_keys", ())) for e in exts]), f"{w}.sandbox")
+    _check_keys(sb, SANDBOX_KEYS, f"{w}.sandbox")
+    code_roots = _strlist(sb, "code_roots", f"{w}.sandbox", CODE_ROOT_RE)
+    private_code = _opt(sb, "private_code", str, "", f"{w}.sandbox")
+    if len(code_roots) > CODE_ROOTS_MAX:
+        raise ManifestError(f"{w}.sandbox.code_roots: at most {CODE_ROOTS_MAX} paths")
     opt_in = sb.get("hardening_opt_out", {})
     if not isinstance(opt_in, dict):
         raise ManifestError(f"{w}.sandbox.hardening_opt_out: a table of name = \"reason\"")
@@ -935,33 +834,48 @@ def parse(data: dict, source: str = "") -> Manifest:
         raise ManifestError(f"{w}.routes: expected a table")
     routes = {}
     for name, d in routes_in.items():
-        if name not in registry.routes():
-            raise ManifestError(f"{w}.routes: unknown route {name!r} (known: {', '.join(registry.routes())})")
         routes[name] = _route(name, d, f"{w}.routes.{name}")
-    adapters = _strlist(data, "adapters", w)
-    for a in adapters:
-        if a in registry.route_adapters():
-            raise ManifestError(f"{w}.adapters: {a} is a built route now: name it as [routes.{a}] with its verbs")
-        if a not in registry.stub_adapters():
-            raise ManifestError(f"{w}.adapters: unknown adapter {a!r}")
+    agent = None
+    if "agent" in data:
+        if not private_network or forward:
+            raise ManifestError(f"{w}.sandbox: [agent] needs private_network = true and no forwarders")
+        agent = _agent(data["agent"], w, binds_ro=binds_ro, rms=rms, publishes=publishes)
+        if agent["engine"] == "deterministic":
+            if "test" not in helpers or not on_cal:
+                raise ManifestError(f"{w}.agent: deterministic jobs need a calendar and a TEST helper")
+        if agent["engine"] != "hermes" and (queue_trigger or any(k in data for k in ("service", "stop_post", "after_run"))):
+            raise ManifestError(f"{w}.agent: one-shot jobs cannot have a service, stop hook or queue helper trigger")
+    adapters = _strlist(data, "adapters", w, doors.NAME_RE)
+    if adapters:
+        raise ManifestError(f"{w}.adapters: declare each installed adapter as a [routes.<door>] grant")
 
     q = data.get("quota", {})
     _check_keys(q, {"requests_per_minute", "max_connections", "llm_tokens_per_hour"}, f"{w}.quota")
     creds = data.get("credentials", {})
     _check_keys(creds, {"raw"}, f"{w}.credentials")
     raw = _strlist(creds, "raw", f"{w}.credentials")
+    rotation = config.site().v("credentials", "rotating")
+    rotating = ""
     for c in raw:
         if c not in _v('RAW_CREDENTIALS'):
             raise ManifestError(f"{w}.credentials.raw: {c!r} is not in [credentials] raw of site.toml")
+        if c in rotation:
+            if rotation[c] != cls:
+                raise ManifestError(f"{w}.credentials.raw: {c!r} is a rotating credential of class {rotation[c]} only")
+            if rotating:
+                raise ManifestError(f"{w}.credentials.raw: at most one rotating credential per class")
+            rotating = c
+    if rotating:
+        for what, argv in [("command", command)] + [(f"helpers.{h}", c) for h, c in helpers.items()]:
+            _check_framework_code(argv, f"{w}.{what}")
+        if data.get("stop_post"):
+            raise ManifestError(f"{w}.stop_post: not allowed with a rotating credential")
     if read_everything:
-        # the design: only job-backup, never on the job network, only with its own restic credential,
-        # and only running root-owned framework code (helpers too).
+        # Privileged readers must be explicitly named and run only root-owned framework code.
         if cls not in _v('READ_EVERYTHING_CLASSES'):
             raise ManifestError(f"{w}.sandbox.read_everything: only class(es) {', '.join(_v('READ_EVERYTHING_CLASSES'))}")
         if private_network:
-            raise ManifestError(f"{w}.sandbox.read_everything: needs private_network = false (restic server)")
-        if "restic" not in raw:
-            raise ManifestError(f"{w}.sandbox.read_everything: needs credentials.raw = [\"restic\"]")
+            raise ManifestError(f"{w}.sandbox.read_everything: needs private_network = false")
         if binds_ro or binds_rw:
             raise ManifestError(f"{w}.sandbox.read_everything: no binds (it reads in place, read-only)")
         # every command the unit runs with CAP_DAC_READ_SEARCH: the main command, the helpers and ExecStopPost=
@@ -969,12 +883,6 @@ def parse(data: dict, source: str = "") -> Manifest:
         for what, argv in [("command", list(command))] + [(f"helpers.{h}", c) for h, c in helpers.items()] + \
                 ([("stop_post", stop_post_in)] if stop_post_in else []):
             _check_framework_code(argv, f"{w}.{what}")
-    # a class that reaches Anthropic carries its OWN setup-token (pass-through: the gateway never
-    # adds one), and a class with a setup-token has no use for it without the route.
-    if "anthropic" in routes and "claude-token" not in raw:
-        raise ManifestError(f"{w}: routes.anthropic needs credentials.raw = [\"claude-token\"] (the class's own setup-token)")
-    if "claude-token" in raw and "anthropic" not in routes:
-        raise ManifestError(f"{w}: credentials.raw claude-token without routes.anthropic")
     stop_post = data.get("stop_post", [])
     if stop_post:
         if not isinstance(stop_post, list) or not all(isinstance(c, str) for c in stop_post) \
@@ -992,22 +900,10 @@ def parse(data: dict, source: str = "") -> Manifest:
         if after_run == queue_trigger:
             raise ManifestError(f"{w}.after_run: helper {after_run} is the queue trigger")
     service = _service(data.get("service"), w)
+    if rotating and service and service["ingress"]:
+        raise ManifestError(f"{w}.service.ingress: not allowed with the private rotating directory")
     if path_changed and service is not None:
         raise ManifestError(f"{w}.schedule.path_changed: not for a [service] class")
-    # plugins of the site package (e.g. a full-screen browser class kind): each parses its own tables and refuses what its kind
-    # cannot hold; `parts` says which capabilities the manifest asks for
-    ext: dict = {}
-    ctx = {"data": data, "cls": cls, "uid": uid, "command": command, "helpers": helpers, "sandbox": sb,
-           "private_network": private_network, "where": w, "parts": {
-               "routes": routes, "adapters": adapters, "raw": raw, "forward": forward,
-               "schedule": on_cal or tf["on_boot_sec"] or path_changed or helper_schedules, "service": service,
-               "binds": binds_ro or binds_rw, "stop_post": stop_post,
-               "io": reads_pub or submits or publishes or io.get("consumes_queue") or journal_units or unit_results}}
-    for e in exts:
-        v = e.parse(ctx)
-        if v is not None:
-            ext[e.name] = v
-    exclusive = [e.name for e in exts if e.name in ext and getattr(e, "class_kind", False)]
     if (forward or (service and service["ingress"])) and not private_network:
         raise ManifestError(f"{w}: forwarders and ingress are for PrivateNetwork classes")
     if service is not None:
@@ -1026,32 +922,46 @@ def parse(data: dict, source: str = "") -> Manifest:
         if not re.fullmatch(r"^[A-Z][A-Z0-9_]{0,63}$", k):
             raise ManifestError(f"{w}.environment: bad name {k}")
         ep = config.site().env_prefix
-        if k in (f"{ep}_HEARTBEAT", f"{ep}_GW", f"{ep}_GATE_SOCKET", f"{ep}_INGRESS_DIR") or k.startswith(f"{ep}_FORWARD_") or k in ("HOME", "PATH", "LD_PRELOAD", "LD_LIBRARY_PATH", "PYTHONPATH", "CLAUDE_CONFIG_DIR",
-                 "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "NODE_OPTIONS") or k.startswith("XDG_"):
+        if (k in (f"{ep}_HEARTBEAT", f"{ep}_GW", f"{ep}_GATE_SOCKET", f"{ep}_INGRESS_DIR")
+                or k.startswith((f"{ep}_FORWARD_", "XDG_"))
+                or k in ("HOME", "PATH", "LD_PRELOAD", "LD_LIBRARY_PATH", "PYTHONPATH", "NODE_OPTIONS")):
             raise ManifestError(f"{w}.environment: {k} is set by the generator or forbidden")
+        if rotating and (k == f"{ep}_ROTATING_DIR" or k.startswith("LD_") or
+                         k in ("GLIBC_TUNABLES", "GCONV_PATH", "LOCPATH", "INVOCATION_ID")):
+            raise ManifestError(f"{w}.environment: {k} is reserved for a class with a root stop hook")
+        if agent and (k.startswith(f"{ep}_AGENT_") or k in {
+            f"{ep}_{suffix}" for suffix in ("CLASS", "PUB_DIR")
+        } or k == "STATE_DIRECTORY"):
+            raise ManifestError(f"{w}.environment: {k} is set by the agent job unit")
 
-    for rname in test_without:
-        if rname not in routes:
-            raise ManifestError(f"{w}.token.test_without: {rname} is not a route of this class")
+    if (test_without or test_rows) and "test" not in helpers:
+        raise ManifestError(f"{w}.token: TEST narrowing requires helpers.test")
+    for name in test_without:
+        if name not in routes:
+            raise ManifestError(f"{w}.token.test_without: {name} is not a door of this class")
+    for name in test_rows:
+        if name not in routes or name in test_without:
+            raise ManifestError(f"{w}.token.test_rows: {name} is not in the TEST grant")
+        selected = _strlist(test_rows, name, f"{w}.token.test_rows", tiers.ID_RE)
+        ceiling = routes[name].get("rows")
+        if not selected or (ceiling is not None and not set(selected) <= set(ceiling)):
+            raise ManifestError(f"{w}.token.test_rows.{name}: must narrow the run grant")
     if queue_trigger:
-        if queue_trigger not in helpers or queue_trigger == "test":
-            raise ManifestError(f"{w}.schedule.queue_trigger: {queue_trigger!r} is not a helper of this class (nor test)")
+        if queue_trigger != "@main" and (queue_trigger not in helpers or queue_trigger == "test"):
+            raise ManifestError(f"{w}.schedule.queue_trigger: expected '@main' or a helper other than test")
+        if queue_trigger == "@main" and path_changed:
+            raise ManifestError(f"{w}.schedule: queue_trigger = '@main' and path_changed use the same path unit")
         if queue_trigger in helper_schedules:
             raise ManifestError(f"{w}.schedule.queue_trigger: helper {queue_trigger} also has a timer")
         if not _opt(io, "consumes_queue", bool, False, f"{w}.io"):
             raise ManifestError(f"{w}.schedule.queue_trigger: needs io.consumes_queue = true (its own queue)")
-        if service is not None or exclusive:
-            raise ManifestError(f"{w}.schedule.queue_trigger: not for a [service] or [{(exclusive or ['service'])[0]}] class")
-    if "anthropic" in routes and "MemoryDenyWriteExecute" not in hardening_opt_out:
-        # measured: Claude Code maps writable+executable memory at startup (its JIT); the unit would kill it.
-        # Said here, not silently dropped, so the opt-out is visible in the manifest and in --check.
-        raise ManifestError(f"{w}: routes.anthropic runs Claude Code (a JIT runtime): add [sandbox.hardening_opt_out] "
-                            f"MemoryDenyWriteExecute = \"<reason>\"")
+        if service is not None:
+            raise ManifestError(f"{w}.schedule.queue_trigger: not for a [service] class")
+    if queue_start and (service is not None or not io.get("consumes_queue") or not (on_cal or tf["on_boot_sec"])):
+        raise ManifestError(f"{w}.schedule.queue_start: needs a one-shot queue consumer with a fallback timer")
     if "IPAddressDeny" in hardening_opt_out and not private_network:
         raise ManifestError(f"{w}.sandbox.hardening_opt_out.IPAddressDeny: only PrivateNetwork classes get the "
                             f"loopback-only rule (this class keeps its ip_address_allow list)")
-    if "anthropic" in routes and routes["anthropic"].get("edit_tool") and cls not in _v('EDIT_TOOL_CLASSES'):
-        raise ManifestError(f"{w}.routes.anthropic.edit_tool: only class(es) {', '.join(_v('EDIT_TOOL_CLASSES'))}")
     m = Manifest(
         job_class=cls, uid=uid, description=_opt(data, "description", str, "", w), command=list(command),
         helpers=helpers, on_calendar=on_cal, persistent=persistent, accuracy_sec=accuracy,
@@ -1062,25 +972,18 @@ def parse(data: dict, source: str = "") -> Manifest:
         bind_read_only=binds_ro, bind_read_write=binds_rw, reads_pub=reads_pub,
         publishes=publishes, pub_readers=pub_readers, journal_units=journal_units, unit_results=unit_results,
         consumes_queue=_opt(io, "consumes_queue", bool, False, f"{w}.io"), submits_to=submits, routes=routes,
-        adapters=adapters, requests_per_minute=_opt(q, "requests_per_minute", int, 30, f"{w}.quota"),
+        requests_per_minute=_opt(q, "requests_per_minute", int, 30, f"{w}.quota"),
         max_connections=_opt(q, "max_connections", int, 4, f"{w}.quota"),
         llm_tokens_per_hour=_opt(q, "llm_tokens_per_hour", int, 0, f"{w}.quota"), raw_credentials=raw,
         environment=dict(env), stop_post=list(stop_post), service=service, forward=forward, source=source, raw=data,
-        ext=ext, path_changed=path_changed, test_without=list(test_without),
-        queue_trigger=queue_trigger, after_run=after_run, hardening_opt_out=hardening_opt_out,
+        path_changed=path_changed, test_without=test_without, test_rows=test_rows,
+        queue_trigger=queue_trigger, queue_start=queue_start, after_run=after_run,
+        hardening_opt_out=hardening_opt_out, agent=agent, code_roots=code_roots, private_code=private_code,
+        rotating_credential=rotating,
     )
-    if not own_unit(m):
-        _check_entry_points(m, w)
+    _check_release_paths(m, w, False)
+    _check_entry_points(m, w)
     return m
-
-
-def own_unit(m: "Manifest") -> bool:
-    """A class whose plugin writes its whole unit with its own short hardening list and no mount namespace (an
-    always-on display; plugin.Plugin.own_unit)."""
-    if not m.ext:
-        return False
-    from common import registry
-    return any(getattr(e, "own_unit", False) for e in registry.extensions() if e.name in m.ext)
 
 
 INTERPRETER_RE = re.compile(r"^(python[0-9.]*|bash|sh|dash|zsh|node|nodejs|bun|deno|perl|ruby|env)$")
@@ -1121,14 +1024,20 @@ def _check_entry_points(m: "Manifest", w: str) -> None:
                             f"(with a test flag) so it proves that entry point runs under the unit's hardening")
 
 
-def load(path: str) -> Manifest:
+def load(path: str, *, named: bool = True) -> Manifest:
     with open(path, "rb") as f:
-        data = tomllib.load(f)
-    m = parse(data, source=path)
+        text = f.read().decode("utf-8")
+    m = parse(tomllib.loads(text), source=str(path))
     base = os.path.basename(path)
-    if base.endswith(".toml") and base not in ("job.toml", f"{m.job_class}.toml"):
+    if named and base.endswith(".toml") and base not in ("job.toml", f"{m.job_class}.toml"):
         raise ManifestError(f"{path}: file name must be job.toml or {m.job_class}.toml")
+    m.source_text = text
     return m
+
+
+def installed_manifest(m: Manifest) -> str:
+    """Publish exactly the bytes already parsed and validated for this install."""
+    return m.source_text
 
 
 def load_dir(path: str) -> dict[str, Manifest]:

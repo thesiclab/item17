@@ -1,0 +1,39 @@
+# Doors
+
+A door connects allowed callers to one fixed service. Its root-owned policy file is named `<door>.json` in the installed doors directory. Item 17 accepts only version 2.
+
+```json
+{
+  "v": 2,
+  "door": "reports",
+  "service": "Reports API",
+  "account": "report-reader",
+  "upstream": "https://reports.example.invalid",
+  "auth": {"type": "bearer", "credential": "report-reader"},
+  "users": ["session", "jobs"],
+  "rows": [
+    {"id": "reports-read", "methods": ["GET"], "path": {"prefix": "/reports"}, "tier": "free"},
+    {"id": "reports-delete", "methods": ["DELETE"], "path": {"exact": "/report"}, "tier": "touch", "users": ["session"]}
+  ],
+  "test": {"method": "GET", "path": "/reports", "expect": 200}
+}
+```
+
+This example uses a reserved domain. Replace the destination and review the rows for your own service before installation.
+
+- `upstream` is a fixed `https://host[:port]` origin or `unix:/run/<directory>/<name>.sock`. A caller cannot set it.
+- `auth.type` is `none`, `bearer` (the Authorization header), `header` (set `header` and optionally `prefix`), or `query` (set `param`). For authenticated doors, `credential` names a seal; it is never the credential value. OAuth, refresh, and request-content checks belong in a local adapter behind a Unix socket, not in the door file.
+- `users` can name `session` (the configured operator), `jobs` (installed classes whose manifests grant this door), or `job:<class>` (a named class with a grant). A row can narrow that audience.
+- Every row needs a stable `<door>-…` ID, an explicit list of HTTP methods, one `path.exact` or `path.prefix`, and a `free`, `window`, or `touch` [tier](approve.md). Prefixes match whole path segments: `/reports` matches `/reports/monthly`, not `/reports-old`. A request with no permitted row is denied.
+- `test` is an optional safe read for enrollment and class TEST. It describes the expected HTTP status, not an extra grant.
+
+Review the policy and provision any referenced seal. From the configured operator's login, install or revoke the door with:
+
+```sh
+sudo /usr/local/lib/trailcam-fw/tools/item17-native door add reports.json --operator "$(id -un)"
+sudo /usr/local/lib/trailcam-fw/tools/item17-native door remove reports --operator "$(id -un)"
+```
+
+An allowed operator can call the installed door with `item17-door reports GET /reports`.
+
+A version 1 declaration does not become a version 2 door by changing its version number: review the fixed destination, credential placement, callers, and each method/path/tier before adding a new definition.

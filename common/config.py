@@ -21,6 +21,7 @@ import copy
 import ipaddress
 import os
 import re
+import stat
 import threading
 import tomllib
 from typing import Any
@@ -30,15 +31,16 @@ SITE_POINTER = os.path.join(FW_ROOT, "SITE")
 ENV = "ITEM17_SITE"
 SCHEMA_VERSION = 1
 
+UNIT_CREDENTIAL_BYTES = 1 << 20  # systemd's aggregate plaintext budget per unit
+RUN_TOKEN_BYTES = 32 << 10  # reserve for a fresh token, not just this invocation's token
+
 PREFIX_RE = re.compile(r"^[a-z][a-z0-9]{0,14}$")
 NAME_RE = re.compile(r"^[a-z][a-z0-9-]{0,30}[a-z0-9]$|^[a-z]$")
 USER_RE = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
 CRED_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
 WORD_RE = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,40}$")
 TZ_RE = re.compile(r"^$|^[A-Za-z0-9_+-]+(/[A-Za-z0-9_+-]+){0,2}$")
-HHMM_RE = re.compile(r"^([01][0-9]|2[0-3]):[0-5][0-9]$")
 UNIT_GLOB_RE = re.compile(r"^[A-Za-z0-9@._:*-]{1,128}$")
-HOSTPORT_RE = re.compile(r"^[A-Za-z0-9.-]{1,253}:[0-9]{1,5}$")
 ABS_RE = re.compile(r"^/[A-Za-z0-9._/@+*-]*$")   # "*": a glob in protected_paths
 
 
@@ -81,70 +83,52 @@ SCHEMA: dict[str, dict[str, tuple[str, Any]]] = {
         "bin": ("path", "/usr/bin/python3"),
     },
     "gateway": {
-        "agentgateway": ("path", "/usr/local/lib/<prefix>-agw/current/agentgateway"),
+        "agentgateway": ("path", "/usr/local/lib/<prefix>-fw/agentgateway/agentgateway"),
         "bridge_port": ("port", 8088),
     },
     "ports": {
         "agw": ("port", 15100),
-        "telegram_shim": ("port", 15110),
-        "adapt": ("port", 15120),
-        "fetch_shim": ("port", 15130),
-        # adapters and loopback MCP servers of a site add entries here (validated as ports)
     },
     "network": {
         "ingress_cidrs": ("cidrlist", ["127.0.0.1/32"]),
         "lan_cidrs": ("cidrlist", []),
     },
-    "fetch": {
-        "user_agent": ("ua", "item17/0.1"),   # never "fetch": some sites answer 403 to it
-    },
     "classes": {
         "read_everything": ("wordlist", []),
         # host paths (beyond the fixed list) a read_everything class must never see; /root is always added
         "read_everything_hidden": ("pathlist", []),
-        # classes allowed routes.anthropic.edit_tool (the Edit-allowing job settings)
-        "edit_tool": ("wordlist", []),
         # class -> the name of its own queue (/srv/queue/<name>, group q-<name>) when it is not the class name: a class
         # that took over a queue its writers already submit to (for example the operator's own queue)
         "queue_names": ("wordtable", {}),
         # class -> state folders outside /var/lib it owns and binds, which the operator's session also writes
         "state_binds": ("pathtable", {}),
     },
-    "claude": {
-        "bin": ("path", "/usr/local/lib/<prefix>-claude/current/claude"),
-        "betas": ("strlist", []),
-    },
-    "alert": {
-        "sender": ("sender", "journal"),
-        "telegram": ("table", {}),
-    },
-    "probe": {
-        "schedule": ("hhmm", "05:30"),
-        "telegram": ("table", {}),
-    },
     "credentials": {
         "raw": ("credtable", {}),               # name -> what it is; a list of names is accepted too
+        "rotating": ("table", {}),             # raw credential name -> the class that can re-seal it
     },
-    "secret_guard": {
-        "wrappers": ("wordlist", []),
-        "allow": ("table", {}),
+    "approve": {
+        "rp_id": ("str", ""),                   # WebAuthn relying party (host name); empty: no service
+        "tiers": ("path", "/etc/<prefix>/approve/tiers.json"),  # the tier list every door and the gate read
+        "window_s": ("int", 28800),             # how long one touch opens the window
+        "grant_life_s": ("int", 7200),          # how long a touch's single-use grant waits for its door
+        "request_life_s": ("int", 7200),        # how long a parked request waits for a touch
+        "max_pending": ("int", 50),             # waiting requests at most
+        "signer_users": ("wordlist", []),       # system users that may deliver a proof (a touch service); root always
+        "web_user": ("str", ""),
+        "listen": ("str", ""),                  # the approval page's own private IPv4 address (port 443); empty: no page
+        "operator_devices": ("table", {}),
+        "cert_tool": ("path", "/usr/bin/tailscale"),
     },
-    "backup": {                                 # the backup class (examples/classes/backup): restic to a rest-server
-        "restic": ("path", "/usr/local/lib/<prefix>-restic/restic"),
-        "repository": ("str", ""),              # "rest:https://<host>:<port>/<path>/"; empty = the class refuses to run
-        "rest_user": ("str", ""),
-        "cacert": ("path", ""),                 # the rest-server's certificate (pinned), root-owned
-        "host": ("str", ""),                    # restic --host; empty = [operator] host_label
-        "excludes_owner": ("str", ""),          # the user whose excludes file is honoured; empty = [operator] user
+    "jobs_store": {
+        "enabled": ("bool", False),
+        "private_parts": ("wordlist", []),
     },
-    "site_package": {
-        "path": ("path", ""),
-        "entry_points": ("table", {}),
+    "sas": {
+        "default_minutes": ("int", 60),
+        "max_minutes": ("int", 240),
     },
 }
-FREE_SECTIONS = ("adapters", "mcp")   # adapters.<name>: the adapter validates; mcp.servers.<name>: checked below
-MCP_KEYS = {"url", "host", "tls", "path", "credential", "read_tools", "create_tools"}
-REQUIRED_PORTS = ("agw", "telegram_shim", "adapt", "fetch_shim")
 
 
 def _expand(p: str, home: str) -> str:
@@ -159,19 +143,15 @@ def _check(kind: str, v: Any, where: str) -> Any:
     def bad(why: str):
         raise SiteError(f"{where}: {why}")
 
-    if kind == "ua":
-        if not isinstance(v, str) or not re.fullmatch(r"[ -~]{1,80}", v) or "fetch" in v.lower():
-            bad("1-80 printable characters, without the word fetch (some sites refuse such agents)")
+    if kind == "bool":
+        if not isinstance(v, bool):
+            bad("must be a boolean")
         return v
-    if kind in ("str", "tz", "hhmm", "sender", "name", "prefix", "user", "word", "path"):
+    if kind in ("str", "tz", "name", "prefix", "user", "word", "path"):
         if not isinstance(v, str):
             bad("must be a string")
         if kind == "tz" and not TZ_RE.fullmatch(v):
             bad("not a time zone name")
-        if kind == "hhmm" and not HHMM_RE.fullmatch(v):
-            bad("must be HH:MM")
-        if kind == "sender" and v not in ("journal", "telegram"):
-            bad('must be "journal" or "telegram"')
         if kind == "name" and not NAME_RE.fullmatch(v):
             bad("must be lower-case letters, digits and dashes")
         if kind == "prefix" and not PREFIX_RE.fullmatch(v):
@@ -223,12 +203,12 @@ def _check(kind: str, v: Any, where: str) -> Any:
                     bad(f"{k}: a list of absolute paths")
         return copy.deepcopy(v)
     if kind == "credtable":
-        if isinstance(v, list):
-            v = {x: "" for x in v}
+        if isinstance(v, list) and all(isinstance(x, str) for x in v):
+            v = dict.fromkeys(v, "")
         if not isinstance(v, dict):
             bad("must be a table or a list of names")
         for k, d in v.items():
-            if not CRED_RE.fullmatch(k) or not isinstance(d, str):
+            if not CRED_RE.fullmatch(k) or k in {".", "..", "run-token"} or not isinstance(d, str):
                 bad(f"{k!r}: a credential name with a string description")
         return dict(v)
     raise AssertionError(kind)
@@ -237,10 +217,10 @@ def _check(kind: str, v: Any, where: str) -> Any:
 def parse(doc: dict, source: str = "site.toml") -> "Site":
     if not isinstance(doc, dict):
         raise SiteError(f"{source}: not a table")
-    if doc.get("schema") != SCHEMA_VERSION:
+    if type(doc.get("schema")) is not int or doc["schema"] != SCHEMA_VERSION:
         raise SiteError(f"{source}: schema must be {SCHEMA_VERSION}")
     for k in doc:
-        if k != "schema" and k not in SCHEMA and k not in FREE_SECTIONS:
+        if k != "schema" and k not in SCHEMA:
             raise SiteError(f"{source}: unknown section [{k}]")
     raw_site = doc.get("site")
     if not isinstance(raw_site, dict) or "name" not in raw_site:
@@ -255,9 +235,6 @@ def parse(doc: dict, source: str = "site.toml") -> "Site":
         vals: dict[str, Any] = {}
         for k, v in given.items():
             if k not in keys:
-                if sec == "ports":
-                    vals[k] = _check("port", v, f"{source}: ports.{k}")
-                    continue
                 raise SiteError(f"{source}: unknown key {sec}.{k}")
             vals[k] = _check(keys[k][0], v, f"{source}: {sec}.{k}")
         for k, (kind, default) in keys.items():
@@ -266,103 +243,42 @@ def parse(doc: dict, source: str = "site.toml") -> "Site":
                     default = default.replace("<prefix>", prefix)
                 vals[k] = copy.deepcopy(default)
         out[sec] = vals
+    creds = out["credentials"]
+    for name, owner in creds["rotating"].items():
+        where = f"{source}: credentials.rotating"
+        if name not in creds["raw"] or name in (".", "..", "run-token"):
+            raise SiteError(f"{where}: use a name from credentials.raw, not a reserved name")
+        if not isinstance(owner, str) or len(owner) < 3 or not NAME_RE.fullmatch(owner):
+            raise SiteError(f"{where}: each credential must name a job class")
     s = out["site"]
     if not (0 < s["job_uid_min"] <= s["job_uid_max"] < 2 ** 31) or s["job_uid_min"] < 1000:
         raise SiteError(f"{source}: site.job_uid_min..job_uid_max must be a range at or above 1000")
-    # the alert and probe chat targets: install-core writes them into alert.json and the probe class, so a missing or
-    # malformed chat id is a one-line error here, not a traceback (or broken JSON) later
-    if out["alert"]["sender"] == "telegram":
-        _telegram_target(out["alert"]["telegram"], f"{source}: alert.telegram", 'with sender = "telegram"')
-    if out["probe"]["telegram"]:
-        _telegram_target(out["probe"]["telegram"], f"{source}: probe.telegram", "when given")
     op = out["operator"]
+    if op["user"] == "root" or op["user"].startswith("job-"):
+        raise SiteError(f"{source}: operator.user must be a non-job, non-root login")
+    if "home" not in doc.get("operator", {}):
+        op["home"] = f"/home/{op['user']}"
     home = op["home"]
-    if not home.startswith("/"):
-        raise SiteError(f"{source}: operator.home must be absolute")
-    for k in ("protected_paths", "protected_parents", "job_code_dirs", "secret_paths", "forbidden_bind_paths"):
-        op[k] = [_expand(p, home) for p in op[k]]
+    if not home.startswith("/") or home.startswith("//") or os.path.normpath(home) != home or home == "/":
+        raise SiteError(f"{source}: operator.home must be a normalized absolute directory below /")
+    for key in ("protected_paths", "protected_parents", "job_code_dirs", "secret_paths", "forbidden_bind_paths"):
+        op[key] = [_expand(p, home) for p in op[key]]
     if op["host_label"] is None:
         op["host_label"] = s["name"]
-    for p in REQUIRED_PORTS:
-        out["ports"].setdefault(p, SCHEMA["ports"][p][1])
-    mcp = doc.get("mcp", {})
-    if not isinstance(mcp, dict) or set(mcp) - {"servers"}:
-        raise SiteError(f"{source}: [mcp] holds only [mcp.servers.<name>]")
-    servers = {}
-    for name, spec in (mcp.get("servers") or {}).items():
-        servers[name] = _mcp_server(name, spec, source, out["network"]["lan_cidrs"])
-    out["mcp"] = {"servers": servers}
-    adapters = doc.get("adapters", {})
-    if not isinstance(adapters, dict) or not all(isinstance(v, dict) for v in adapters.values()):
-        raise SiteError(f"{source}: [adapters.<name>] must be tables")
-    out["adapters"] = copy.deepcopy(adapters)
+    approve = out["approve"]
+    if approve["tiers"] != f"/etc/{prefix}/approve/tiers.json":
+        raise SiteError(f"{source}: approve.tiers must be inside the native approval configuration")
+    if any(approve[key] <= 0 for key in ("window_s", "grant_life_s", "request_life_s", "max_pending")):
+        raise SiteError(f"{source}: approval lifetimes and queue limit must be positive")
+    sas = out["sas"]
+    if not 1 <= sas["default_minutes"] <= sas["max_minutes"] <= 1440:
+        raise SiteError(f"{source}: invalid Sas lease duration")
+    private_parts = out["jobs_store"]["private_parts"]
+    if len(set(private_parts)) != len(private_parts) or not all(NAME_RE.fullmatch(x) for x in private_parts):
+        raise SiteError(f"{source}: jobs_store.private_parts must contain distinct class names")
+    if out["ports"]["agw"] == out["gateway"]["bridge_port"]:
+        raise SiteError(f"{source}: gateway and bridge cannot share a port")
     return Site(out, source)
-
-
-def _telegram_target(t: dict, where: str, when: str) -> None:
-    extra = set(t) - {"chat_id", "topic", "credential"}
-    if extra:
-        raise SiteError(f"{where}: unknown key(s) {', '.join(sorted(extra))}")
-    chat = t.get("chat_id")
-    if isinstance(chat, bool) or not isinstance(chat, (str, int)) or not re.fullmatch(r"-?[0-9]{1,20}", str(chat)):
-        raise SiteError(f"{where}.chat_id: a numeric chat id is required {when} (e.g. \"-1001234567890\")")
-    topic = t.get("topic", 0)
-    if isinstance(topic, bool) or not isinstance(topic, int) or topic < 0:
-        raise SiteError(f"{where}.topic: a topic id (an integer, 0 for none)")
-    cred = t.get("credential")
-    if cred is not None and (not isinstance(cred, str) or not CRED_RE.fullmatch(cred)):
-        raise SiteError(f"{where}.credential: a credential name")
-
-
-def _mcp_server(name: str, spec: Any, source: str, lan_cidrs: list[str]) -> dict:
-    w = f"{source}: mcp.servers.{name}"
-    if not WORD_RE.fullmatch(name) or not isinstance(spec, dict):
-        raise SiteError(f"{w}: a short lower-case name with a table")
-    extra = set(spec) - MCP_KEYS
-    if extra:
-        raise SiteError(f"{w}: unknown key(s) {', '.join(sorted(extra))}")
-    if "url" in spec:
-        m = re.fullmatch(r"(https?)://([A-Za-z0-9.-]+(?::[0-9]{1,5})?)(/[A-Za-z0-9._/-]*)?", str(spec["url"]))
-        if not m:
-            raise SiteError(f"{w}.url: an http(s) URL")
-        scheme, hostport, path = m.group(1), m.group(2), m.group(3) or "/"
-        host = hostport.rsplit(":", 1)[0]
-        if ":" not in hostport:
-            hostport += ":443" if scheme == "https" else ":80"
-        tls = scheme == "https"
-    else:
-        hostport, tls, path = spec.get("host"), spec.get("tls", True), spec.get("path", "/mcp")
-        if not isinstance(hostport, str) or not HOSTPORT_RE.fullmatch(hostport) or not isinstance(tls, bool):
-            raise SiteError(f"{w}: give url, or host (host:port) with tls")
-        host = hostport.rsplit(":", 1)[0]
-    if not tls and not _plain_http_ok(host, lan_cidrs):
-        raise SiteError(f"{w}: plain http only to loopback or a [network] lan_cidrs address")
-    cred = spec.get("credential")
-    if cred is not None and (not isinstance(cred, str) or not CRED_RE.fullmatch(cred)):
-        raise SiteError(f"{w}.credential: a credential name")
-    tools = spec.get("read_tools", [])
-    if not isinstance(tools, list) or not all(isinstance(t, str) and WORD_RE.fullmatch(t) for t in tools):
-        raise SiteError(f"{w}.read_tools: a list of tool names")
-    create = spec.get("create_tools", {})
-    if not isinstance(create, dict):
-        raise SiteError(f"{w}.create_tools: a table tool -> {{forbid, allow}}")
-    ct = {}
-    for t, rule in create.items():
-        if not isinstance(rule, dict) or set(rule) - {"forbid", "allow"}:
-            raise SiteError(f"{w}.create_tools.{t}: a table with forbid and allow lists")
-        ct[t] = {"forbid": tuple(rule.get("forbid", ())), "allow": tuple(rule.get("allow", ()))}
-    out = {"host": hostport, "tls": tls, "path": path, "cred": cred, "read_tools": tuple(tools)}
-    if ct:
-        out["create_tools"] = ct
-    return out
-
-
-def _plain_http_ok(host: str, lan_cidrs: list[str]) -> bool:
-    try:
-        ip = ipaddress.ip_address(host)
-    except ValueError:
-        return host == "localhost"
-    return ip.is_loopback or any(ip in ipaddress.ip_network(c) for c in lan_cidrs)
 
 
 class Site:
@@ -408,10 +324,6 @@ class Site:
     @property
     def fw_lib(self) -> str:
         return f"/usr/local/lib/{self.prefix}-fw"
-
-    @property
-    def site_lib(self) -> str:
-        return f"/usr/local/lib/{self.prefix}-site"
 
     @property
     def uid_min(self) -> int:
@@ -467,6 +379,45 @@ def load(path: str) -> Site:
     except tomllib.TOMLDecodeError as e:
         raise SiteError(f"{path}: {e}") from None
     return parse(doc, path)
+
+
+def read_trusted(path: str | os.PathLike[str]) -> str:
+    """Read site text owned by the effective user through trusted directories."""
+    source = os.fspath(path)
+    absolute = source if os.path.isabs(source) else os.path.join(os.getcwd(), source)
+    parts = [p for p in absolute.split("/") if p and p != "."]
+    if ".." in parts or not parts or source.endswith(("/", "/.")):
+        raise SiteError(f"untrusted site path: {source}")
+    owner = os.geteuid()
+    dir_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    try:
+        parent = os.open("/", dir_flags)
+        try:
+            for i, part in enumerate(parts):
+                st = os.fstat(parent)
+                if st.st_uid not in (0, owner) or st.st_mode & 0o022:
+                    raise SiteError(f"untrusted site directory: {source}")
+                if i == len(parts) - 1:
+                    fd = os.open(part, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+                    break
+                child = os.open(part, dir_flags, dir_fd=parent)
+                os.close(parent)
+                parent = child
+        finally:
+            os.close(parent)
+        with os.fdopen(fd, "rb") as f:
+            st = os.fstat(f.fileno())
+            if not stat.S_ISREG(st.st_mode) or st.st_uid != owner or st.st_mode & 0o022:
+                raise SiteError(f"untrusted site file: {source}")
+            return f.read().decode("utf-8")
+    except OSError as e:
+        raise SiteError(f"untrusted site path {source}: {e.strerror}") from None
+    except UnicodeDecodeError as e:
+        raise SiteError(f"{source}: {e}") from None
+
+
+def load_trusted(path: str | os.PathLike[str]) -> Site:
+    return loads(read_trusted(path), os.fspath(path))
 
 
 def loads(text: str, source: str = "<string>") -> Site:

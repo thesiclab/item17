@@ -1,7 +1,6 @@
-# @PREFIX@-gate: Unix socket front, uid binding, fixed verbs. Talks only to
-# agentgateway on 127.0.0.1:15100 (and the local resolver for the fetch route's DNS check).
+# @PREFIX@-gate: UID-bound door checks in front of the local gateway.
 [Unit]
-Description=@PREFIX_TITLE@ gate (uid-bound fixed verbs in front of agentgateway)
+Description=@PREFIX_TITLE@ gate (UID-bound door checks)
 After=@PREFIX@-mint.service @PREFIX@-agw.service
 Wants=@PREFIX@-agw.service
 

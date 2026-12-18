@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: Apache-2.0
+[Unit]
+Description=@PREFIX_TITLE@ Sas Mode lease
+Wants=@PREFIX@-sas-elevate.service
+
+[Service]
+Type=notify
+NotifyAccess=main
+RuntimeDirectoryMode=0755
+ExecStart=@PY@ -IB @FW_LIB@/sasmode/service.py serve
+# "+": teardown kills the Sas run scopes through cgroup.kill, which ProtectControlGroups= would make read-only
+ExecStopPost=+@PY@ -IB @FW_LIB@/sasmode/service.py teardown
+WatchdogSec=24h5min
+WatchdogSignal=SIGKILL
+UMask=0077
+LimitCORE=0
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectClock=yes
+@CORE:sas_service@

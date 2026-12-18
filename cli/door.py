@@ -1,0 +1,170 @@
+"""Enroll one reviewed door and its named seal; undo on a failed render or test."""
+from __future__ import annotations
+
+import contextlib
+import os
+import shlex
+import subprocess
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+
+from common import doors, paths
+from install import native_runtime
+from manifest import schema
+
+ENV = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C"}
+SECRET_MAX = 64 * 1024
+
+
+class Host:
+    def __init__(self, site, root: str = ""):
+        self.site = site
+        self.root = root
+
+    def seal(self, name: str, value: bytes) -> None:
+        path = Path(doors.cred_dir(self.root), name)
+        if self.root:
+            # A simulation represents the seal with its filename only, never a copy of the input secret.
+            with path.open("xb") as f:
+                f.write(b"simulated encrypted seal\n")
+            path.chmod(0o600)
+            return
+        tpm = subprocess.run(["systemd-creds", "has-tpm2"], env=ENV, capture_output=True).returncode == 0
+        key = "host+tpm2" if tpm else "host"
+        subprocess.run(["systemd-creds", "encrypt", f"--with-key={key}", f"--name={name}", "-", str(path)],
+                       input=value, env=ENV, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+        path.chmod(0o600)
+
+    def render(self, *, leaving: tuple[str, ...] = ()) -> None:
+        native_runtime.render_installed(self.root, leaving=leaving)
+        if not self.root:
+            p = self.site.prefix
+            for command in (["systemctl", "daemon-reload"],
+                            ["systemctl", "restart", f"{p}-agw.service", f"{p}-gate.service"],
+                            [self.site.python, "-IB", f"{self.site.fw_lib}/install/native_runtime.py", "test"]):
+                subprocess.run(command, env=ENV, check=True)
+
+    def call(self, door: doors.Door) -> int:
+        test = door.test
+        proc = subprocess.run(["runuser", "-u", self.site.operator, "--", f"{self.site.fw_lib}/tools/item17-door",
+                               door.name, test["method"], test["path"]], cwd="/", env=ENV,
+                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=60)
+        status = proc.stderr.splitlines()[0].split() if proc.stderr else []
+        return int(status[1]) if len(status) == 2 and status[0] == b"HTTP" and status[1].isdigit() else 0
+
+
+class Pipeline:
+    def __init__(self, host: Host, state: str):
+        self.host = host
+        self.site = host.site
+        self.root = host.root
+        self.state = Path(self.root + state)
+
+    def catalog(self) -> dict[str, doors.Door]:
+        return doors.load_dir(doors.doors_dir(self.root), trusted=not self.root)
+
+    def _definition(self, name: str) -> Path:
+        return Path(doors.doors_dir(self.root), name + ".json")
+
+    def _seal(self, name: str) -> Path:
+        return Path(doors.cred_dir(self.root), name)
+
+    def check_add(self, door: doors.Door) -> bool:
+        if door.name in self.catalog():
+            raise ValueError(f"door {door.name} already exists")
+        credential = door.auth.credential
+        return credential is not None and not self._seal(credential).exists()
+
+    def check_remove(self, name: str) -> doors.Door:
+        door = self.catalog().get(name)
+        if door is None:
+            raise ValueError(f"door {name} is not installed")
+        for manifest in schema.load_dir(self.root + paths.MANIFEST_DIR).values():
+            if name in manifest.routes:
+                raise ValueError(f"door {name} is granted to class {manifest.job_class}; remove the class first")
+        return door
+
+    def plan(self, door: doors.Door, new_seal: bool) -> None:
+        print(f"Add door {door.name}: {door.service} ({door.account}), {door.upstream}")
+        for row in door.rows:
+            print(f"  {row.id}: {', '.join(row.methods)} {row.exact or row.prefix} [{row.tier}]")
+        if new_seal:
+            print(f"Seal the credential as {door.auth.credential}; render and reload the gateway.")
+        elif door.auth.credential:
+            print(f"Use the existing seal {door.auth.credential}; render and reload the gateway.")
+        else:
+            print("No credential; render and reload the gateway.")
+        if door.test:
+            print(f"TEST {door.test['method']} {door.test['path']} (expect {door.test['expect']}).")
+
+    def _undo(self, door: doors.Door) -> Path:
+        tag = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%f")
+        out = self.state / f"undo-door-add-{door.name}-{tag}.sh"
+        tool = f"{self.site.fw_lib}/tools/item17-native"
+        argv = [tool, "door", "remove", door.name, "--operator", self.site.operator]
+        if self.root:
+            argv[0] = self.root + tool
+            argv += ["--simulate", "--root", self.root]
+        with open(out, "x", opener=lambda path, flags: os.open(path, flags, 0o700)) as f:
+            f.write(f"#!/bin/bash\nset -euo pipefail\ncd {shlex.quote(self.root + self.site.fw_lib)}\nexec {shlex.join(argv)}\n")
+        return out
+
+    def add(self, door: doors.Door, value: bytes | None, *, confirmed_new_seal: bool) -> None:
+        if confirmed_new_seal and not self.root and not value:
+            raise ValueError("empty credential; no change made")
+        door = doors.parse({**door.doc, "enrollment_id": uuid.uuid4().hex}, installed=True)
+        path = self._definition(door.name)
+        undo = self._undo(door)
+        print(f"Undo (from a root terminal): bash {undo}")
+        try:
+            if confirmed_new_seal:
+                self.host.seal(door.auth.credential, value or b"")
+            with path.open("xb") as f:
+                f.write(doors.dumps(door))
+            self.host.render()
+            self._test(door)
+        except (OSError, ValueError, subprocess.SubprocessError, schema.ManifestError):
+            path.unlink(missing_ok=True)
+            leaving = (door.auth.credential,) if confirmed_new_seal else ()
+            try:
+                self.host.render(leaving=leaving)
+            finally:
+                if confirmed_new_seal:
+                    self._seal(door.auth.credential).unlink(missing_ok=True)
+            raise
+        print(f"Installed door {door.name}.")
+
+    def _test(self, door: doors.Door) -> None:
+        if not door.test:
+            return
+        test = door.test
+        if not any(row.matches(test["method"], test["path"].partition("?")[0])
+                   for row in door.allowed_rows(None)):
+            print("Door TEST is job-only; run it as the authorized class's helpers.test, not as the operator.")
+            return
+        if self.root:
+            print("SIM (not run): door TEST over the live pipe")
+            return
+        actual = self.host.call(door)
+        if actual != test["expect"]:
+            raise ValueError(f"door TEST returned HTTP {actual}; expected {test['expect']}")
+        print(f"PASS: door TEST returned HTTP {actual}.")
+
+    def remove(self, door: doors.Door) -> None:
+        catalog = self.catalog()
+        credential = door.auth.credential
+        departing = bool(credential and not any(d.name != door.name and d.auth.credential == credential
+                                                for d in catalog.values()))
+        path = self._definition(door.name)
+        path.unlink()
+        try:
+            self.host.render(leaving=(credential,) if departing else ())
+        except (OSError, ValueError, subprocess.SubprocessError, schema.ManifestError):
+            with path.open("xb") as f:
+                f.write(doors.dumps(door))
+            self.host.render()
+            raise
+        if departing:
+            self._seal(credential).unlink()
+        print(f"Removed door {door.name}.")

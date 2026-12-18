@@ -11,6 +11,8 @@ import re
 import select
 import socket
 import struct
+import sys
+import time
 from dataclasses import dataclass
 
 SO_PEERCRED = getattr(socket, "SO_PEERCRED", 17)
@@ -118,6 +120,15 @@ class PeerInspector:
         with open(f"/proc/{pid}/cgroup") as f:
             return f.read()
 
+    def terminal(self, pid: int) -> tuple[int, int, int, int]:
+        """Return the session ID, controlling terminal, group and tty foreground group."""
+        with open(f"/proc/{pid}/stat", "rb") as stream:
+            fields = stream.read().rsplit(b")", 1)[-1].split()
+        try:
+            return int(fields[3]), int(fields[4]), int(fields[2]), int(fields[5])
+        except (ValueError, IndexError):
+            raise OSError("cannot read peer terminal identity") from None
+
     def exe(self, pid: int) -> str | None:
         try:
             return os.readlink(f"/proc/{pid}/exe")
@@ -162,3 +173,36 @@ class PeerInspector:
 def peer_uid(sock: socket.socket) -> int:
     raw = sock.getsockopt(socket.SOL_SOCKET, SO_PEERCRED, struct.calcsize("3i"))
     return struct.unpack("3i", raw)[1]
+
+
+def _proc_addr(host: str, port: int) -> str:
+    """An address as /proc/net/tcp prints it: the IPv4 bytes in host order as hex, then the port as hex."""
+    packed = socket.inet_aton(host)
+    return f"{int.from_bytes(packed, sys.byteorder):08X}:{port:04X}"
+
+
+def accepting_uid(sock: socket.socket, table: str = "/proc/self/net/tcp", wait: float = 2.0) -> int | None:
+    """The owner uid of the socket at the other end of this connected loopback TCP socket, from the kernel's table
+    of sockets in this network namespace. Once the listening process has accepted the connection the kernel shows the
+    accepting process's uid. Before accept, what it shows depends on the kernel: some show uid 0 (the queued socket has
+    no owner yet), others already show the uid that owns the listening socket. Either way a queued connection never
+    shows a uid other than root or the listener's owner, so a squatter cannot pass for another user by not accepting.
+    This waits (up to `wait` seconds) while the entry shows 0 and returns the first non-zero uid; it returns 0 when
+    the entry still shows 0 at the deadline, None when the connection is not in the table at all. The caller compares
+    the result to the one uid it trusts (Gate._send: agw_uid), which is never 0, so 0 and None are both refusals."""
+    lhost, lport = sock.getsockname()[:2]
+    rhost, rport = sock.getpeername()[:2]
+    want_local, want_rem = _proc_addr(rhost, rport), _proc_addr(lhost, lport)
+    deadline = time.monotonic() + wait
+    seen = None
+    while True:
+        with open(table) as f:
+            next(f, None)
+            for line in f:
+                c = line.split()
+                if len(c) > 7 and c[1] == want_local and c[2] == want_rem:
+                    seen = int(c[7])
+                    break
+        if seen or time.monotonic() >= deadline:
+            return seen
+        time.sleep(0.002)
