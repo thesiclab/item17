@@ -17,7 +17,6 @@ from contextlib import ExitStack
 from common import approve_canon as canon
 
 DESK_PREFIX = b"item17-approve-desk/v1\n"
-SAS_DESK_PREFIX = b"item17-sas-desk/v1\n"
 FIDO_TOKEN = "/usr/bin/fido2-token"
 FIDO_ASSERT = "/usr/bin/fido2-assert"
 OPENSSL = "/usr/bin/openssl"
@@ -41,11 +40,6 @@ def client_data(challenge: bytes, origin: str) -> bytes:
 def desk_message(credential_id_raw: bytes, authenticator_data: bytes, client_data_json: bytes) -> bytes:
     signed = authenticator_data + hashlib.sha256(client_data_json).digest()
     return DESK_PREFIX + hashlib.sha256(credential_id_raw).digest() + hashlib.sha256(signed).digest()
-
-
-def prf_message(credential_id: bytes, authdata: bytes, client_data_json: bytes, factor: bytes) -> bytes:
-    """The desk signature covers a digest, never the factor itself."""
-    return SAS_DESK_PREFIX + desk_message(credential_id, authdata, client_data_json) + hashlib.sha256(factor).digest()
 
 
 def _capture(run, argv, data, timeout, overflow):
@@ -171,65 +165,6 @@ def get_assertion(device: str, rp_id: str, client_data_hash: bytes, credential_i
     if not sig:
         raise DeskError("bad_output")
     return ad, sig
-
-
-def get_prf_assertion(device: str, rp_id: str, client_data_hash: bytes, credential_id_raw: bytes,
-                      timeout_s: int = 30, run=subprocess.run, *, executable: str | None = None
-                      ) -> tuple[bytes, bytes, bytes]:
-    """Evaluate hmac-secret on the presence-only desk key. The plaintext result stays in the pipes and memory."""
-    from common import approve_verify as av
-    from sasmode.factors import hmac_secret_salt
-
-    if not isinstance(device, str) or not _DEVICE.fullmatch(os.fsencode(device)):
-        raise DeskError("no_device")
-    rp = rp_id.encode("ascii")
-    if not rp or any(c in rp for c in (b"\0", b"\n", b"\r")) or len(client_data_hash) != 32 or not credential_id_raw:
-        raise DeskError("bad_output")
-    h = base64.b64encode(client_data_hash)
-    data = b"\n".join((h, rp, base64.b64encode(credential_id_raw), base64.b64encode(hmac_secret_salt()), b""))
-    # Omit uv and pin options; some keys reject explicit false and the PRF secret depends on UV.
-    out = _tool([executable or FIDO_ASSERT, "-G", "-h", "-t", "up=true", device], data, timeout_s, run,
-                assertion=True, confidential=True)
-    lines = out.removesuffix(b"\n").split(b"\n")
-    if len(lines) != 5 or lines[:2] != [h, rp]:
-        raise DeskError("bad_output")
-    try:
-        ad, signature, factor = (base64.b64decode(line, validate=True) for line in lines[2:])
-        # libfido2 returns a definite-length CBOR byte string. Keep the signed extension bytes intact.
-        if len(ad) < 2 or ad[0] != 0x58 or ad[1] != len(ad) - 2:
-            raise DeskError("bad_output")
-        ad = ad[2:]
-        flags, _ = av.check_authenticator_data(ad, rp_id, require_uv=False, require_hmac_secret=True)
-    except (ValueError, av.Refused):
-        raise DeskError("bad_output") from None
-    if flags & (av.FLAG_UV | av.FLAG_BE) or not signature or len(factor) != 32:
-        raise DeskError("bad_output")
-    return ad, signature, factor
-
-
-def sas_proof(challenge: bytes, rp_id: str, origin: str, credential_id: str, key_path: str, *,
-              timeout_s: int = 30, run=subprocess.run) -> dict:
-    try:
-        cid = canon.b64u_decode(credential_id)
-    except canon.CanonError:
-        raise DeskError("bad_output") from None
-    if len(challenge) != 32 or not 1 <= len(cid) <= 767:
-        raise DeskError("bad_output")
-    cdj = client_data(challenge, origin)
-    digest = hashlib.sha256(cdj).digest()
-    for device in list_devices(run):
-        try:
-            ad, sig, factor = get_prf_assertion(device, rp_id, digest, cid, timeout_s, run)
-        except DeskError as e:
-            if e.reason == "no_credential":
-                continue
-            raise
-        desk_sig = desk_sign(prf_message(cid, ad, cdj, factor), key_path, run)
-        enc = canon.b64u_encode
-        return {"kind": "desk", "assertion": {"credential_id": credential_id, "authenticator_data": enc(ad),
-                "client_data_json": enc(cdj), "signature": enc(sig), "user_handle": None},
-                "prf": enc(factor), "desk_sig": enc(desk_sig)}
-    raise DeskError("no_credential")
 
 
 def desk_sign(message: bytes, key_path: str, run=subprocess.run) -> bytes:

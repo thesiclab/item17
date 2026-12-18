@@ -1,11 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The scopes Sas Mode values run in, and the root step that ends them with the lease.
-
-`item17 vault get --exec` (adapt/sas_exec.py) runs its command in a transient scope of the operator's user
-manager named <prefix>-sas-run-<uuid>.scope. Teardown kills every such scope's whole cgroup through
-cgroup.kill, so no process holding a value outlives the lease. The operator's other scopes and processes
-(its interactive session) are never touched.
-"""
+"""Identify and stop transient command scopes tied to a Sas lease."""
 from __future__ import annotations
 
 import os

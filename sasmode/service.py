@@ -16,14 +16,12 @@ if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from adapt import approve_operator_wire as wire  # noqa: E402
-from common import approve_canon as canon  # noqa: E402
 from common import config, paths  # noqa: E402
 from sasmode import access, runscope, status  # noqa: E402
 from sasmode.lease import DEFAULT_MINUTES, Policy, Terms  # noqa: E402
 
 HEARTBEAT_S = 5
 _START_LOCK = threading.Lock()
-_transition = 0  # serializes dispatch/stop without holding a lock while a provider starts
 
 
 def policy():
@@ -70,17 +68,10 @@ def _systemctl(*args: str, timeout: int = 30) -> None:
     subprocess.run(["/usr/bin/systemctl", *args], check=True, timeout=timeout)
 
 
-def start(activation_id=None, envelope=None, factor=None, *, session=None, still_current=None, commit_guard=None,
-          minutes=None) -> None:
+def start(*, minutes=None) -> None:
     _require_root()
     settings = policy()
     minutes = settings.check(settings.default_minutes if minutes is None else minutes)
-    if config.site().v("sas", "vault_provider"):
-        from sasmode.vault_lease import start_vault
-
-        start_vault(activation_id, envelope, factor, session=session, still_current=still_current,
-                    commit_guard=commit_guard, minutes=minutes)
-        return
     with _START_LOCK:
         if status.operator_status()["on"]:
             raise RuntimeError("Sas Mode is already on")
@@ -108,9 +99,7 @@ def start(activation_id=None, envelope=None, factor=None, *, session=None, still
 
 def stop() -> None:
     _require_root()
-    global _transition
     with _START_LOCK:
-        _transition += 1
         _systemctl("stop", paths.SAS_UNIT)
 
 
@@ -127,14 +116,12 @@ def ready() -> None:
     _notify(b"READY=1")
 
 
-def renew(terms, *, session=None, factor=None, factor_id=None) -> dict:
+def renew(terms: Terms) -> dict:
     _require_root()
     policy().check(terms.minutes)
     with _START_LOCK:
         return wire.exchange(paths.SAS_APPROVAL_SOCKET, {"v": 1, "op": "renew",
-                             "body": {"terms": terms.fields(), "session": list(session) if session else None,
-                                      "factor_id": factor_id,
-                                      "factor": canon.b64u_encode(factor) if factor is not None else None}}, timeout=45)
+                             "body": {"terms": terms.fields()}}, timeout=45)
 
 class Lease:
     """The published deadline and hard-stop timer for one generation."""
@@ -175,7 +162,7 @@ def _clear(now, boot_id, generation, path=None) -> None:
         raise
 
 
-def _control(conn, lease: Lease, broker=None) -> bool:
+def _control(conn, lease: Lease) -> bool:
     """Return True to end the lease, even if the Off acknowledgement cannot be sent."""
     if wire.peer_uid(conn) != 0:
         return False
@@ -185,14 +172,12 @@ def _control(conn, lease: Lease, broker=None) -> bool:
         return False
     off = req == {"v": 1, "op": "off", "body": {}}
     if off:
-        if broker is not None:
-            broker.off()
         lease.clear()
         reply = {"v": 1, "ok": True}
     elif req == {"v": 1, "op": "status", "body": {}}:
         reply = {"v": 1, "ok": True, **status.operator_status(clock=lease.clock, path=lease.path)}
     elif req.get("op") == "renew":
-        reply = _renew(req, lease, broker)
+        reply = _renew(req, lease)
     else:
         reply = {"v": 1, "ok": False, "reason": "bad_shape"}
     try:
@@ -203,20 +188,16 @@ def _control(conn, lease: Lease, broker=None) -> bool:
     return off
 
 
-def _renew(req, lease, broker):
+def _renew(req, lease):
     try:
         if req.keys() != {"v", "op", "body"} or type(req["v"]) is not int or req["v"] != 1:
             raise ValueError("invalid renewal version")
         body = req["body"]
-        if not isinstance(body, dict) or body.keys() != {"terms", "session", "factor_id", "factor"}:
+        if not isinstance(body, dict) or body.keys() != {"terms"}:
             raise ValueError("invalid renewal body")
         terms = Terms.parse(body["terms"])
         policy().check(terms.minutes)
-        session = body["session"]
-        if (terms.purpose != "renew" or ((broker is None) != (session is None))
-                or (session is not None and (not isinstance(session, list) or len(session) != 3
-                    or not isinstance(session[0], str) or type(session[1]) is not int or type(session[2]) is not int))
-                or (broker is None and (body["factor_id"] is not None or body["factor"] is not None))):
+        if terms.purpose != "renew":
             raise ValueError("invalid renewal terms")
     except ValueError:
         return {"v": 1, "ok": False, "reason": "bad_shape"}
@@ -224,24 +205,7 @@ def _renew(req, lease, broker):
     if terms.generation != lease.generation or now >= lease.deadline:
         return {"v": 1, "ok": False, "reason": "sas_off"}
     deadline = now + terms.minutes * 60 * status.NS
-    if broker is None:
-        lease.arm(deadline)
-    else:
-        from sasmode.broker import LeaseRefused
-        from sasmode.ceremony import Registry
-
-        if not isinstance(body["factor"], str) or len(body["factor"]) != 43:
-            return {"v": 1, "ok": False, "reason": "not_eligible"}
-        registry = Registry()
-        try:
-            registry.device_envelope(body["factor_id"]).unwrap(registry.tpm(), canon.b64u_decode(body["factor"]))
-        except (ValueError, OSError, subprocess.SubprocessError):
-            return {"v": 1, "ok": False, "reason": "not_eligible"}
-
-        try:
-            broker.renew_deadline(tuple(session), deadline, lambda: lease.arm(deadline))
-        except LeaseRefused:
-            return {"v": 1, "ok": False, "reason": "not_eligible"}
+    lease.arm(deadline)
     if lease.clock() >= lease.deadline:
         raise OSError("Sas Mode expired while renewing")
     lease.deadline = deadline
@@ -253,15 +217,6 @@ def _renew(req, lease, broker):
 def serve() -> None:
     _require_root()
     os.umask(0o077)
-    if config.site().v("sas", "vault_provider"):
-        from sasmode.vault_lease import serve_vault
-
-        try:
-            serve_vault()
-        except Exception:
-            # Provider and control exceptions must not disclose their payloads.
-            raise RuntimeError("Sas Mode vault service failed closed") from None
-        return
     path = paths.SAS_APPROVAL_SOCKET
     directory = status.root_directory(Path(path).parent)
     try:
@@ -318,16 +273,10 @@ def serve() -> None:
 
 def teardown() -> None:
     _require_root()
-    if config.site().v("sas", "vault_provider"):
-        from sasmode.vault_lease import teardown_vault
-
-        teardown_vault()
-        return
     try:
         _clear(status.boottime_ns(), status.boot_id(), secrets.randbits(64))
     finally:
         try:
-            # No command started with a vault value (`item17 vault get --exec`) outlives the lease.
             runscope.kill_run_scopes(access.site_operator_uid())
         finally:
             # Don't wait inside ExecStopPost: systemd may already have queued the

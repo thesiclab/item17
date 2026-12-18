@@ -1,6 +1,4 @@
-"""The approval service's one Unix socket (adapt/approve_gate.py serve): the kernel-named peer uid decides who may
-ask what, and park, window, touch, cancel and tier loosening work end to end over it with the test credential (a
-software authenticator). No TCP port is opened. common/door.py is the door's client, used here as a door would."""
+"""Peer roles and signed approvals exercised over the real Unix socket."""
 
 from __future__ import annotations
 
@@ -12,11 +10,10 @@ import time
 import unittest
 from unittest import mock
 
-from adapt import approve_gate as ag
+from adapt import approve_gate as ag, approve_operator_wire as wire, door_wire
 from common import approve_canon as canon
-from common import door, paths
-from common import tiers
-from tests.test_approve_gate import Base, park_msg
+from common import paths
+from tests.test_approve_gate import Base, decide_msg
 
 ME = os.geteuid()
 
@@ -73,49 +70,14 @@ class Socket(Base):
         self.g.operator_uid = ME
         self.assertEqual(self.ask("reviews")["reviews"], [])
         self.refused("not_eligible", self.ask("begin", {"request": "q20300102120000-00000000"}))   # signer only
-        with mock.patch.object(ag.sas_access, "skip_touch", return_value=False):
-            self.refused("not_eligible", self.line(canon.canonical(park_msg(["github-issue"])) + b"\n"))
+        self.refused("bad_shape", self.line(canon.canonical(decide_msg("reports-create")) + b"\n"))
         self.g.signer_uids = frozenset({ME})
         self.refused("not_eligible", self.ask("begin", {"request": "q20300102120000-00000000"}))    # no such
         self.g.signer_uids, self.g.door_uids = frozenset({0}), frozenset({ME})
         self.g.operator_uid = ME + 1
-        self.assertEqual(self.line(canon.canonical(park_msg(["github-read"])) + b"\n"),
-                         {"v": 1, "verdict": "run", "tier": "free"})
+        self.assertEqual(self.line(canon.canonical(decide_msg("reports-read")) + b"\n"),
+                         {"v": 1, "ok": True, "verdict": "allow"})
         self.refused("bad_shape", self.ask("reviews"))                     # a door speaks the door protocol only
-
-    def test_only_the_verified_operator_can_get_sas_touch_run_from_the_door_socket(self):
-        self.g.operator_uid = ME
-        allowed = True
-
-        def skip(conn, *, operator_uid):
-            self.assertEqual((ag._peer_uid(conn), operator_uid), (ME, ME))
-            return allowed
-
-        with self.role("operator"), mock.patch.object(ag.sas_access, "skip_touch", side_effect=skip), \
-                mock.patch.object(paths, "APPROVE_SOCKET", self.path, create=True):
-            def ask(actions):
-                return door.park("github", actions, "ab" * 32, ["open an issue"])
-
-            self.assertEqual(ask(["github-issue"])["verdict"], "run")
-            for actions in (["github-issue", "github-pr-merge"], ["github-pr-merge"], ["github-issue", "missing"],
-                            ["missing"], ["github-read"], ["headless-claude"], ["github-issue", "headless-claude"]):
-                with self.subTest(actions=actions), self.assertRaises(door.ParkRefused) as refusal:
-                    ask(actions)
-                self.assertEqual(refusal.exception.reason, "not_eligible")
-            msg = park_msg(["github-issue"]) | {"uid": ME, "pid": os.getpid()}
-            self.refused("bad_shape", self.line(canon.canonical(msg) + b"\n"))
-            self.refused("not_eligible", self.g.handle_line(canon.canonical(park_msg(["github-issue"])) + b"\n", ME))
-            allowed = False
-            with self.assertRaises(door.ParkRefused):
-                ask(["github-issue"])
-        self.assertEqual(self.g.requests, {})
-
-        self.g.operator_uid = ME + 1
-        msg = canon.canonical(park_msg(["github-issue"])) + b"\n"
-        with self.role("signer"), mock.patch.object(ag.sas_access, "skip_touch", return_value=True):
-            self.refused("bad_shape", self.line(msg))
-        with self.role("door"), mock.patch.object(ag.sas_access, "skip_touch", return_value=True):
-            self.assertEqual(self.line(msg)["verdict"], "park")
 
     def test_oversized_and_broken_lines(self):
         with self.role("operator"):
@@ -124,27 +86,29 @@ class Socket(Base):
             self.refused("bad_shape", self.line(b'{"v":1,"op":"reviews"}\n'))
             self.refused("not_eligible", self.ask("nope"))
         with self.role("door"):
-            self.refused("too_big", self.line(b"x" * (door.LINE_MAX + 10) + b"\n"))
+            self.refused("too_big", self.line(b"x" * (ag.LINE_MAX + 10) + b"\n"))
 
-    def test_park_touch_use_over_the_socket_with_the_door_client(self):
-        with self.role("door"), mock.patch.object(paths, "APPROVE_SOCKET", self.path, create=True):
-            h = door.args_sha256("github", "issue-create", {"repo": "example/repo", "title": "x"})
-            a = door.park("github", ["github-issue"], h, door.summary(["open an issue on example/repo"]))
-            self.assertEqual((a["verdict"], a["tier"]), ("park", "touch"))
-            self.assertEqual(door.status(a["request"]), {"v": 1, "state": "parked"})
-        with self.role("operator"):
-            card, = self.ask("reviews")["reviews"]
-            self.assertEqual((card["id"], card["tier"]), (a["request"], "touch"))
-        with self.role("signer"):
-            rec = canon.parse(canon.b64u_decode(self.ask("begin", {"request": a["request"]})["record_b64u"]))
-            self.assertEqual(self.ask("finish", {"request": a["request"],
-                                                 "assertion": self.w.key.assert_record(rec)})["state"], "sending")
-        with self.role("door"), mock.patch.object(paths, "APPROVE_SOCKET", self.path, create=True):
-            self.assertEqual(door.status(a["request"]), {"v": 1, "state": "granted"})
-            self.assertEqual(door.use(a["request"], h), {"v": 1, "ok": True})
-            with self.assertRaises(door.ParkRefused) as cm:
-                door.use(a["request"], h)
-            self.assertEqual(cm.exception.reason, "grant_used")
+    def test_touch_and_one_shot_retry_over_the_socket(self):
+        row, caller, digest = ("reports-create", "touch"), "session:operator", "ab" * 32
+        with mock.patch.object(paths, "APPROVE_SOCKET", self.path, create=True), \
+                mock.patch.object(wire, "peer_uid", return_value=0):
+            with self.role("door"):
+                result = door_wire.decide(row, caller, digest)
+                self.assertEqual(result["verdict"], "needs_touch")
+                rid = result["request"]
+            with self.role("operator"):
+                card, = self.ask("reviews")["reviews"]
+                self.assertEqual((card["id"], card["tier"]), (rid, "touch"))
+            with self.role("signer"):
+                rec = canon.parse(canon.b64u_decode(self.ask("begin", {"request": rid})["record_b64u"]))
+                self.assertEqual(self.ask("finish", {"request": rid,
+                    "assertion": self.w.key.assert_record(rec)})["state"], "sending")
+            with self.role("door"):
+                with self.assertRaises(door_wire.ProtocolError):
+                    door_wire.decide(row, caller, "cd" * 32, approval=rid)
+                self.assertEqual(door_wire.decide(row, caller, digest, approval=rid), {"verdict": "allow"})
+                with self.assertRaises(door_wire.ProtocolError):
+                    door_wire.decide(row, caller, digest, approval=rid)
 
     def test_window_and_lock_up_over_the_socket(self):
         with self.role("operator"):
@@ -153,34 +117,20 @@ class Socket(Base):
             rec = canon.parse(canon.b64u_decode(self.ask("begin", {"request": rid})["record_b64u"]))
             self.ask("finish", {"request": rid, "assertion": self.w.key.assert_record(rec)})
         with self.role("door"):
-            self.assertEqual(self.line(canon.canonical(park_msg(["headless-claude"])) + b"\n")["verdict"], "run")
+            self.assertEqual(self.line(canon.canonical(decide_msg("reports-window")) + b"\n")["verdict"], "allow")
         with self.role("operator"):
             self.assertIsNotNone(self.ask("state")["window"])
             self.assertTrue(self.ask("lock_up")["ok"])
             self.assertIsNone(self.ask("state")["window"])
         with self.role("door"):
-            self.assertEqual(self.line(canon.canonical(park_msg(["headless-claude"])) + b"\n")["verdict"], "park")
+            self.assertEqual(self.line(canon.canonical(decide_msg("reports-window")) + b"\n")["verdict"], "needs_window")
 
     def test_cancel_needs_no_key(self):
         with self.role("door"):
-            rid = self.line(canon.canonical(park_msg(["github-issue"])) + b"\n")["request"]
+            rid = self.line(canon.canonical(decide_msg("reports-create")) + b"\n")["request"]
         with self.role("operator"):
             self.assertEqual(self.ask("cancel", {"request": rid})["state"], "refused")
-        with self.role("door"):
-            self.assertEqual(self.line(canon.canonical({"v": 1, "op": "status", "request": rid}) + b"\n"),
-                             {"v": 1, "state": "refused"})
-
-    def test_tier_loosen_takes_a_touch_tighten_is_free(self):
-        with self.role("operator"):
-            rid = self.ask("tier/begin", {"v": 2, "row": "github-issue", "from": "touch", "to": "window"})["request"]
-        with self.role("signer"):
-            rec = canon.parse(canon.b64u_decode(self.ask("begin", {"request": rid})["record_b64u"]))
-            self.ask("finish", {"request": rid, "assertion": self.w.key.assert_record(rec)})
-        self.assertEqual(tiers.row(tiers.read(self.w.paths.tiers, ME), "github-issue")["tier"], "window")
-        with self.role("operator"):
-            self.assertTrue(self.ask("tier/begin", {"v": 2, "row": "github-issue", "from": "window",
-                                                    "to": "touch"})["ok"])
-        self.assertEqual(tiers.row(tiers.read(self.w.paths.tiers, ME), "github-issue")["tier"], "touch")
+            self.assertEqual(self.ask("status", {"request": rid})["state"], "refused")
 
     def test_an_unknown_peer_gets_no_worker(self):
         with mock.patch.object(ag.Gate, "role", lambda gate, uid: None):

@@ -8,7 +8,6 @@ var APPROVE_PREFIX = "item17-approve/v2\n";
 var BATCH_PREFIX = "item17-approve-batch/v1\n";
 var DENY_PREFIX = "item17-deny/v1\n";
 var ENROLL_PREFIX = "item17-approve-enroll/v1\n";
-var PUSH_PREFIX = "item17-approve-push/v1\n";
 var REQUEST_RE = /^q[0-9]{14}-[0-9a-f]{8}$/;
 var TOKEN_RE = /^[A-Za-z0-9_-]{22}$/;
 var LABEL_RE = /^[a-z0-9-]{1,32}$/;
@@ -55,21 +54,10 @@ function sha256(bytes) {
   return crypto.subtle.digest("SHA-256", bytes).then(function (d) { return new Uint8Array(d); });
 }
 
-// Canonical JSON as the service writes it: keys sorted by code point, no spaces, integers only (the push opt-in).
-function canonical(x) {
-  if (x === null || typeof x === "boolean" || typeof x === "number") return JSON.stringify(x);
-  if (typeof x === "string") return JSON.stringify(x);
-  if (Array.isArray(x)) return "[" + x.map(canonical).join(",") + "]";
-  return "{" + Object.keys(x).sort().map(function (k) { return JSON.stringify(k) + ":" + canonical(x[k]); })
-    .join(",") + "}";
-}
-
-// The record's challenge is computed over the exact bytes the service sent: the page never re-encodes a record.
 function recordChallenge(recordB64u) { return sha256(concat([utf8(APPROVE_PREFIX), b64uDecode(recordB64u)])); }
 function denyChallenge(recordB64u) { return sha256(concat([utf8(DENY_PREFIX), b64uDecode(recordB64u)])); }
 function batchChallenge(challenges) { return sha256(concat([utf8(BATCH_PREFIX)].concat(challenges))); }
 function enrollChallenge(token) { return sha256(utf8(ENROLL_PREFIX + token)); }
-function pushChallenge(fields) { return sha256(utf8(PUSH_PREFIX + canonical(fields))); }
 
 function parseRecord(recordB64u) { return JSON.parse(new TextDecoder().decode(b64uDecode(recordB64u))); }
 
@@ -96,8 +84,6 @@ function describe(rec) {
     lines.push("Arguments SHA-256: " + s.args_sha256);
   } else if (rec.kind === "window-open") {
     lines.push("Open the approval window for " + Math.round(s.window_s / 3600) + " hours");
-  } else if (rec.kind === "tier-change") {
-    lines.push("Loosen " + s.row + ": " + s.from + " to " + s.to);
   } else if (rec.kind === "key-add") {
     lines.push("Add key " + s.label + ", fingerprint " + String(s.spki_sha256).slice(0, 8));
   } else if (rec.kind === "key-remove") {
@@ -329,11 +315,10 @@ Page.prototype.signBatch = function (button, recs) {
 
 Page.prototype.showHome = function () {
   var self = this, m = this.clear();
-  var waiting = this.el("section"), win = this.el("section"), keys = this.el("section"), tiers = this.el("section"),
-      phone = this.el("section");
-  [waiting, win, keys, tiers, phone].forEach(function (s) { m.appendChild(s); });
-  return Promise.all([this.homeWaiting(waiting), this.homeWindow(win), this.homeKeys(keys), this.homeTiers(tiers),
-                      this.homePhone(phone)]).catch(function (e) { self.status("The page failed: " + e.message, "bad"); });
+  var waiting = this.el("section"), win = this.el("section"), keys = this.el("section"), tiers = this.el("section");
+  [waiting, win, keys, tiers].forEach(function (s) { m.appendChild(s); });
+  return Promise.all([this.homeWaiting(waiting), this.homeWindow(win), this.homeKeys(keys), this.homeTiers(tiers)])
+    .catch(function (e) { self.status("The page failed: " + e.message, "bad"); });
 };
 
 Page.prototype.homeWaiting = function (sec) {
@@ -462,75 +447,14 @@ Page.prototype.homeTiers = function (sec) {
     if (!a.rows) return sec.appendChild(self.el("p", "Not available: " + self.refusal(a), "bad"));
     var t = self.el("table");
     a.rows.forEach(function (r) {
-      var tr = self.el("tr"), what = self.el("td"), pick = self.el("td"), sel = self.el("select");
+      var tr = self.el("tr"), what = self.el("td");
       what.appendChild(self.el("div", r.action));
       what.appendChild(self.el("div", r.what, "who"));
-      ["free", "window", "touch"].forEach(function (x) {
-        var o = self.el("option", x);
-        o.value = x;
-        o.selected = x === r.tier;
-        sel.appendChild(o);
-      });
-      sel.disabled = !!r.fixed;
-      sel.addEventListener("change", function () {
-        sel.disabled = true;
-        self.api("/api/tier/begin", {v: 2, row: r.id, from: r.tier, to: sel.value}).then(function (c) {
-          if (c.request) return self.env.location.assign("/r/" + c.request);
-          sel.disabled = false;
-          if (c.ok === true) { r.tier = sel.value; return self.status(c.line || "Changed.", "ok"); }
-          sel.value = r.tier;
-          self.status("Not changed: " + self.refusal(c) + ".", "bad");
-        });
-      });
-      pick.appendChild(sel);
       tr.appendChild(what);
-      tr.appendChild(pick);
+      tr.appendChild(self.el("td", r.tier));
       t.appendChild(tr);
     });
     sec.appendChild(t);
-  });
-};
-
-// ---- phone alerts (the opt-in is signed with this phone's own passkey)
-
-Page.prototype.homePhone = function (sec) {
-  var self = this, nav = this.env.navigator;
-  return this.api("/api/push/key").then(function (k) {
-    if (!k.vapid_public || !nav.serviceWorker || !self.env.PushManager) return;   // not set up here: no opt-in
-    sec.appendChild(self.el("h2", "Phone alerts"));
-    sec.appendChild(self.el("p", "When something waits for a touch, " + self.host + " rings this phone. " +
-                                 "The alert carries nothing: the page shows what waits."));
-    sec.appendChild(self.button("Turn on", function (b) { self.pushOn(b, k.vapid_public); }));
-  });
-};
-
-Page.prototype.pushOn = function (button, vapid) {
-  var self = this, nav = this.env.navigator, sub, token;
-  button.disabled = true;
-  return this.env.Notification.requestPermission().then(function (p) {
-    if (p !== "granted") throw new Error("notifications not allowed");
-    return nav.serviceWorker.ready;
-  }).then(function (reg) {
-    return reg.pushManager.subscribe({userVisibleOnly: true, applicationServerKey: b64uDecode(vapid)});
-  }).then(function (s) {
-    sub = s.toJSON();
-    var body = {endpoint: sub.endpoint, p256dh: sub.keys.p256dh, auth: sub.keys.auth};
-    return self.api("/api/push/begin", body);
-  }).then(function (a) {
-    if (!a.token) throw new Error(self.refusal(a));
-    token = a.token;
-    return Promise.all([pushChallenge({endpoint: sub.endpoint, token: token, p256dh: sub.keys.p256dh,
-                                       auth: sub.keys.auth}), self.api("/api/approvers")]);
-  }).then(function (both) {
-    return self.getAssertion(both[0], allowList(both[1].approvers));
-  }).then(function (cred) {
-    return self.api("/api/push/finish", {token: token, assertion: assertionBody(cred)});
-  }).then(function (a) {
-    if (a.ok !== true) throw new Error(self.refusal(a));
-    self.status("Phone alerts are on.", "ok");
-  }).catch(function (e) {
-    button.disabled = false;
-    self.status("Phone alerts not turned on: " + (e && (e.message || e.name)) + ".", "bad");
   });
 };
 
@@ -568,11 +492,11 @@ function boot(env) {
 
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {APPROVE_PREFIX: APPROVE_PREFIX, BATCH_PREFIX: BATCH_PREFIX, DENY_PREFIX: DENY_PREFIX,
-                    PUSH_PREFIX: PUSH_PREFIX, ENROLL_PREFIX: ENROLL_PREFIX, Page: Page, boot: boot,
-                    b64uEncode: b64uEncode, b64uDecode: b64uDecode, canonical: canonical, describe: describe,
+                    ENROLL_PREFIX: ENROLL_PREFIX, Page: Page, boot: boot,
+                    b64uEncode: b64uEncode, b64uDecode: b64uDecode, describe: describe,
                     batchIds: batchIds, allowList: allowList, recordChallenge: recordChallenge,
                     denyChallenge: denyChallenge, batchChallenge: batchChallenge, enrollChallenge: enrollChallenge,
-                    pushChallenge: pushChallenge, noAnswerText: noAnswerText};
+                    noAnswerText: noAnswerText};
 } else if (typeof window !== "undefined") {
   window.addEventListener("DOMContentLoaded", function () { boot(window); });
 }
