@@ -46,8 +46,9 @@
       <p>With Trailcam:</p>
       <div class="cmd panel"><pre tabindex="0"><code id="cmd-add">trailcam item17 door add door.json</code></pre><button type="button" data-copy="cmd-add" hidden>Copy</button></div>
       <p>Standalone:</p>
-      <div class="cmd panel"><pre tabindex="0"><code id="cmd-add-native">sudo /usr/local/lib/trailcam-fw/tools/item17-native door add door.json --operator "$(id -un)"</code></pre><button type="button" data-copy="cmd-add-native" hidden>Copy</button></div>
-      <p>Try the safe request in the template’s README. Jobs need both permission in the door and a matching <a href="https://github.com/thesiclab/item17/blob/main/docs/agent-jobs.md">manifest grant</a>. To remove the door, use <code>trailcam item17 door remove &lt;name&gt;</code> or use <code>door remove &lt;name&gt;</code> in the standalone command with the same <code>--operator</code> option. Read the plan before confirming: removing a door also removes its seal if no other door uses it.</p>
+      <div class="cmd panel"><pre tabindex="0"><code id="cmd-add-native">sudo bash -c 'cd /usr/local/lib/trailcam-fw &amp;&amp; exec tools/item17-native door add \
+  "$1" --operator "$2"' bash "$(realpath door.json)" "$(id -un)"</code></pre><button type="button" data-copy="cmd-add-native" hidden>Copy</button></div>
+      <p>Try the safe request in the template’s README. Jobs need both permission in the door and a matching <a href="https://github.com/thesiclab/item17/blob/main/docs/agent-jobs.md">manifest grant</a>. To remove the door, use <code>trailcam item17 door remove &lt;name&gt;</code>. For standalone, change <code>door add</code> to <code>door remove</code> and pass the door name instead of <code>"$(realpath door.json)"</code>. Read the plan before confirming: removing a door also removes its seal if no other door uses it.</p>
     </section>
 
     <section class="detail-section" aria-labelledby="write-title">
