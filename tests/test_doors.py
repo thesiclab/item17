@@ -20,6 +20,7 @@ from common.httpmini import Request
 from gate import verbs
 from gate.server import Gate
 from gate.verbs import Reject
+from manifest import schema
 from manifest.schema import ManifestIndex
 from mint.server import Mint, Refused
 from tests.helpers import quiet_log
@@ -91,6 +92,26 @@ class DoorFile(unittest.TestCase):
         self.assertEqual(gh.rows_for("PUT", "/repos/o/r/pulls/7/merge"), ["github-write", "github-merge"])
         self.assertEqual([r["tier"] for r in gh.tier_rows()], ["free", "touch", "touch"])
         tiers.add_rows({"v": 1, "rows": []}, gh.tier_rows() + ow.tier_rows(), now=1)   # valid tier rows
+
+    def test_manifest_accepts_inventory_names_without_granting_job_scope(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(doors, "doors_dir", return_value=tmp):
+            generic = doors.generic("inventory", "api.example.com", "/health")
+            Path(tmp, "inventory.json").write_bytes(doors.dumps(generic))
+            legacy = {"v": 1, "door": "catalog", "service": "Catalog", "account": "reporter",
+                      "routes": ["job-catalog-list"], "creds": [], "rows": [], "users": ["jobs"],
+                      "probe": {"access": "read only"}}
+            Path(tmp, "catalog.json").write_text(json.dumps(legacy))
+            Path(tmp, "unregistered.json").write_text("{}")
+            data = {"schema": 1, "class": "reporter", "uid": config.site().uid_min,
+                    "command": ["/usr/bin/true"],
+                    "routes": {"inventory": {}, "catalog": {"verbs": ["list"]}, "job-catalog-list": {}}}
+            m = schema.parse(data)
+            self.assertEqual(m.scope, [])
+            self.assertEqual(gen.generate({m.job_class: m}, doors={"inventory": generic})["routes"][0]["name"],
+                             "door-inventory")
+            for name in ("unregistered", "job-catalog", "wallet-subs"):
+                with self.subTest(name=name), self.assertRaisesRegex(schema.ManifestError, "unknown route|only the wallet"):
+                    schema.parse(dict(data, routes={name: {}}))
 
     def test_refused_descriptions(self):
         def bad(**over):

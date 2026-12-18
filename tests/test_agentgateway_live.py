@@ -3,7 +3,7 @@
 Fake JWKS (fresh Ed25519 key), fake credential files, a fake upstream on 127.0.0.1 that echoes what
 it received. Proves: valid JWT passes and the upstream sees the file credential but not the token;
 absent / bad signature / expired / wrong aud / route not in scope / class not granted are refused;
-the anthropic route forwards Authorization and anthropic-beta unchanged and adds no credential;
+Anthropic uses either gateway-owned auth or unchanged pass-through, with separate subject grants;
 fetch enforces the tctx host list and goes to the static fetch shim; per-class rate limit.
 """
 
@@ -29,7 +29,8 @@ BIN = os.path.join(ROOT, "vendor", "agentgateway-v1.7.0", "agentgateway-linux-am
 HAVE_BIN = os.path.isfile(BIN) and os.access(BIN, os.X_OK)
 SKIP_MSG = f"agentgateway binary not found at {BIN}; run tools/fetch-agentgateway.sh"
 
-FAKE_CREDS = {"telegram-bot-token": "111:FAKE-tg", "tracker-mcp-acme": "FAKE-tracker"}
+FAKE_CREDS = {"telegram-bot-token": "111:FAKE-tg", "tracker-mcp-acme": "FAKE-tracker",
+              "claude-token": "FAKE-managed-anthropic"}
 
 
 def free_port() -> int:
@@ -140,6 +141,11 @@ class TestAgentgatewayLive(unittest.TestCase):
         ups["fetch"] = {"host": uh, "tls": False}  # stands in for adapt/fetch_shim.py
         from tests.test_agentgateway_gen import with_document_class
         cls.manifests = with_document_class(example_index().by_class)   # "notes" may sendDocument, scores may not
+        from manifest import schema
+        digest = cls.manifests["digest"]
+        m = schema.parse({k: v for k, v in digest.raw.items() if k != "credentials"} |
+                         {"class": "managed-report", "uid": digest.uid + 78})
+        cls.manifests[m.job_class] = m
         cfg = gen.generate(cls.manifests, port=free_port(), jwks_path=jwks, creds_dir=creds,
                            readiness="unix:" + os.path.join(cls.tmp, "ready.sock"), upstreams=ups)
         cls.agw = Agw(cfg, cls.tmp)
@@ -255,6 +261,16 @@ class TestAgentgatewayLive(unittest.TestCase):
         self.assertNotIn("x-tbx-token", h)
         for v in FAKE_CREDS.values():
             self.assertNotIn(v, json.dumps(h))
+
+    def test_anthropic_managed_auth_uses_gateway_credential_for_only_its_classes(self):
+        path = "/anthropic/_gateway/v1/messages"
+        st, body = req(self.port, path + "?beta=true", headers={"x-tbx-token": self.tok("managed-report")})
+        self.assertEqual(st, 200, body)
+        self.assertEqual(body["path"], "/v1/messages?beta=true")
+        self.assertEqual(body["headers"]["authorization"], "Bearer " + FAKE_CREDS["claude-token"])
+        for cls, wrong_path in (("digest", path), ("managed-report", "/anthropic/v1/messages")):
+            st, _ = req(self.port, wrong_path, headers={"x-tbx-token": self.tok(cls)})
+            self.assertEqual(st, 403)
 
     def test_anthropic_count_tokens_and_other_paths(self):
         hdr = {"x-tbx-token": self.tok("digest"), "Authorization": "Bearer x"}

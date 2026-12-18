@@ -41,12 +41,14 @@ Standard library only.
 
 from __future__ import annotations
 
+import errno
 import fnmatch
 import hashlib
 import ipaddress
 import json
 import os
 import re
+import stat
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
@@ -277,6 +279,52 @@ def door_names(root: str = "") -> list[str]:
     except OSError:
         return []
     return sorted(n[:-5] for n in names if n.endswith(".json") and NAME_RE.fullmatch(n[:-5]) and n[:-5] not in RESERVED)
+
+
+def registered_names() -> set[str]:
+    """Manifest-checker inventory, not permission to dispatch jobs to these doors."""
+    registered = set()
+    directory = doors_dir()
+    try:
+        files = os.listdir(directory)
+    except (FileNotFoundError, PermissionError):
+        return registered
+    for filename in files:
+        name = filename.removesuffix(".json")
+        if not filename.endswith(".json") or not NAME_RE.fullmatch(name):
+            continue
+        path = os.path.join(directory, filename)
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with os.fdopen(fd, "rb") as f:
+                st = os.fstat(f.fileno())
+                if not stat.S_ISREG(st.st_mode) or st.st_uid not in (0, os.geteuid()) or st.st_mode & 0o022:
+                    continue
+                data = f.read(FILE_MAX + 1)
+        except (FileNotFoundError, PermissionError):
+            continue
+        except OSError as e:
+            if e.errno == errno.ELOOP:
+                continue
+            raise
+        if len(data) > FILE_MAX:
+            continue
+        try:
+            doc = json.loads(data)
+            if not isinstance(doc, dict) or type(doc.get("v")) is not int or doc["v"] != VERSION or doc.get("door") != name:
+                continue
+            if {"service", "account", "routes", "creds", "rows", "users", "probe"} <= doc.keys():
+                # Older installed inventories list exact gateway route names; no upstream/auth is defined here.
+                routes = doc["routes"]
+                if isinstance(routes, list) and routes and all(isinstance(r, str) for r in routes):
+                    registered.add(name)
+                    registered.update(r for r in routes if NAME_RE.fullmatch(r))
+            else:
+                parse(doc, path)
+                registered.add(name)
+        except (ValueError, TypeError):
+            continue
+    return registered
 
 
 def load_door(name: str, root: str = "") -> Door:

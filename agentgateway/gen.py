@@ -4,8 +4,8 @@ Input: the installed manifests. Output: one standalone agentgateway v1.7.0 confi
 `gateways` + `routes` form), bound to 127.0.0.1 only, admin and stats off, readiness on a Unix socket.
 
 Every route:
-  - jwtAuth strict, token read from `x-i17-token` (no prefix; Authorization stays free for the
-    anthropic pass-through), issuer i17-mint/homebox, audience i17-gw, local jwks.file. agentgateway
+  - jwtAuth strict, token read from `x-i17-token` (no prefix; separate from upstream Authorization),
+    issuer i17-mint/homebox, audience i17-gw, local jwks.file. agentgateway
     removes the validated token before forwarding (preserveToken defaults to false; proven live).
   - authorization `require`: the route is in jwt.scope AND jwt.sub is one of the classes whose
     manifest grants the route (two independent checks: a token minted wrongly still fails here).
@@ -14,8 +14,8 @@ Every route:
     LLM token limits (`type: tokens`) are NOT generated: tested live on v1.7.0, they never charge on a
     plain HTTP route (3 of 3 requests with 2000 reported tokens passed a 10-token bucket); they need an
     `ai` backend, which would put agentgateway in charge of provider auth and break pass-through.
-  - backendAuth from files under the credentials dir (systemd LoadCredentialEncrypted=), except
-    anthropic, which gets NO backendAuth: Authorization and anthropic-beta pass through unchanged.
+  - backendAuth from files under the credentials dir (systemd LoadCredentialEncrypted=) where the
+    gateway holds the provider credential. Legacy Anthropic classes forward their own Authorization.
 
 Usage: python3 -m agentgateway.gen --manifests /etc/i17/jobs --out /etc/i17/agentgateway.yaml
 """
@@ -103,6 +103,7 @@ def __getattr__(name: str):
 # name their own (GatewayRoute.credentials)
 CRED_FILES = {
     "telegram": "telegram-bot-token",
+    "anthropic": "claude-token",
     "wallet-subs": "wallet",          # the wallet door's own sealed bearer (common/doors.py: a door's key is its name)
 }
 
@@ -260,13 +261,20 @@ def generate(
         routes.append({"name": name, "gateways": GATEWAY, "matches": matches, "policies": pol, "backends": [backend]})
 
     if "anthropic" in by_route:
+        from gate.verbs import ANTHROPIC_GATEWAY_PREFIX
+
         ms = by_route["anthropic"]
-        for p in ANTHROPIC_PATHS:
-            name = "anthropic-" + p.strip("/").replace("/", "-")
-            add(name, "anthropic", ms,
-                [{"path": {"exact": "/anthropic" + p}, "method": "POST"}],
-                _backend(ups["anthropic"]),  # NO backendAuth: pass-through only
-                rewrite={"path": {"full": p}})
+        for managed in (False, True):
+            users = [m for m in ms if m.anthropic_gateway_auth == managed]
+            if not users:
+                continue
+            prefix = ANTHROPIC_GATEWAY_PREFIX if managed else "/anthropic"
+            auth = _key_auth(creds_dir, "anthropic", "Authorization", "Bearer ") if managed else None
+            for p in ANTHROPIC_PATHS:
+                route_name = ("anthropic-gateway-" if managed else "anthropic-") + p.strip("/").replace("/", "-")
+                add(route_name, "anthropic", users,
+                    [{"path": {"exact": prefix + p}, "method": "POST"}], _backend(ups["anthropic"], auth),
+                    rewrite={"path": {"full": p}})
     if "telegram" in by_route:
         ms = by_route["telegram"]
         for verb in ("sendMessage", "sendDocument"):

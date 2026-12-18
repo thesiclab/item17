@@ -138,6 +138,54 @@ class JobsReleaseManifest(unittest.TestCase):
         with self.assertRaisesRegex(schema.ManifestError, "cannot run code from the operator's home"):
             schema.parse(manifest)
 
+    def test_release_job_can_bind_only_the_sites_exact_read_only_data_grant(self):
+        source = "/srv/jobs/data"
+        text = Path(TESTBOX_SITE).read_text(encoding="utf-8")
+        site = config.loads(text + '\n[classes.release_data_binds]\nreporter = ["/srv/jobs/data"]\n'
+                            '\n[jobs_store]\nenabled = true\n')
+        data = self.manifest()
+        with config.using(site):
+            data["sandbox"]["bind_read_only"] = [source]
+            unit = generate.service(schema.parse(data))
+            self.assertIn(source, read_binds(unit))
+            unsafe = dict(data["sandbox"], bind_read_only=[source + "/other"])
+            with self.assertRaisesRegex(schema.ManifestError, r"cannot bind legacy job code"):
+                schema.parse(dict(data, sandbox=unsafe))
+            unsafe = dict(data["sandbox"], bind_read_only=[], bind_read_write=[source])
+            with self.assertRaisesRegex(schema.ManifestError, "never writes the operator's home|must not be writable"):
+                schema.parse(dict(data, sandbox=unsafe))
+            data["helpers"]["retry"][2] = source + "/run.py"
+            with self.assertRaisesRegex(schema.ManifestError, "cannot use legacy job code"):
+                schema.parse(data)
+
+    def test_explicit_private_code_uses_only_the_class_configured_overlay(self):
+        data = self.manifest()
+        data["sandbox"].update(code_roots=["reports", "reporter"], private_code="reporter")
+        unit = generate.service(schema.parse(data))
+        self.assertIn(f"{paths.JOBS_PRIVATE_STORE}/reporter/current:{paths.JOBS_RUN}/reporter", read_binds(unit))
+        for name in ("collector", "reports"):
+            with self.subTest(name=name), self.assertRaisesRegex(schema.ManifestError, "configured private part"):
+                schema.parse(dict(data, sandbox=dict(data["sandbox"], private_code=name)))
+
+    def test_legacy_queue_start_preserves_the_path_filter_and_slow_timer(self):
+        data = self.manifest(code=False)
+        for kind, pattern in (("json", "*.json"), ("uuid", "[0-9a-f]???????-????-????-????-???????????[0-9a-f]")):
+            with self.subTest(kind=kind):
+                schedule = {"queue_start": kind, "on_boot_sec": "5min", "on_unit_active_sec": "15min"}
+                io = {"consumes_queue": True}
+                m = schema.parse(dict(data, schedule=schedule, io=io))
+                unit = generate.files_for(m)[f"/etc/systemd/system/{m.unit.removesuffix('.service')}.path"]
+                self.assertIn(f"PathExistsGlob=/srv/queue/reporter/{pattern}\n", unit)
+                self.assertIn(f"Unit={m.unit}\n", unit)
+                with self.assertRaisesRegex(schema.ManifestError, "own queue"):
+                    schema.parse(dict(data, schedule=schedule))
+                with self.assertRaisesRegex(schema.ManifestError, "not both"):
+                    schema.parse(dict(data, schedule=dict(schedule, queue_trigger="retry"), io=io))
+                with self.assertRaisesRegex(schema.ManifestError, "needs a calendar or boot timer"):
+                    schema.parse(dict(data, schedule={"queue_start": kind}, io=io))
+        with self.assertRaisesRegex(schema.ManifestError, "expected 'json' or 'uuid'"):
+            schema.parse(dict(data, schedule={"queue_start": "*"}))
+
     def test_private_overlay_requires_a_root_in_the_matching_part(self):
         manifest = self.manifest()
         for root in ("collector", "collector/scripts"):

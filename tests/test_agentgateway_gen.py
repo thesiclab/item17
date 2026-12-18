@@ -8,6 +8,10 @@ import tempfile
 import unittest
 
 from agentgateway import gen
+from common import config
+from common.httpmini import Request
+from gate import verbs
+from manifest import generate, schema
 from tests.helpers import EXAMPLES, ROOT, example_index
 
 
@@ -80,6 +84,38 @@ class TestGenerate(unittest.TestCase):
             self.assertNotIn("backendAuth", r["policies"])
             self.assertIn('"spiffe://tbx/job/digest"', r["policies"]["authorization"]["rules"][0]["require"])
             self.assertNotIn("scores", r["policies"]["authorization"]["rules"][0]["require"])
+
+    def test_anthropic_gateway_auth_is_separate_from_legacy_classes(self):
+        digest = self.ms["digest"]
+        data = dict(digest.raw, uid=config.site().uid_max)
+        data["class"] = "managed-report"
+        del data["credentials"]
+        managed = schema.parse(data)
+        m = gen.generate({digest.job_class: digest, managed.job_class: managed}, creds_dir="/run/c")
+        routes = {r["name"]: r for r in m["routes"]}
+        for verb in ("messages", "messages-count_tokens"):
+            legacy_route = routes[f"anthropic-v1-{verb}"]
+            managed_route = routes[f"anthropic-gateway-v1-{verb}"]
+            self.assertNotIn("backendAuth", legacy_route["backends"][0]["policies"])
+            self.assertEqual(managed_route["backends"][0]["policies"]["backendAuth"]["key"],
+                             {"value": {"file": "/run/c/claude-token"},
+                              "location": {"header": {"name": "Authorization", "prefix": "Bearer "}}})
+            rule = managed_route["policies"]["authorization"]["rules"][0]["require"]
+            self.assertIn('jwt.sub in ["spiffe://tbx/job/managed-report"]', rule)
+            self.assertIn("jwt.scope.matches", rule)
+        unit = generate.service(managed)
+        self.assertIn("SetCredential=claude-token:gateway-managed\n", unit)
+        self.assertNotIn("LoadCredentialEncrypted=claude-token:", unit)
+
+        headers = [("authorization", "Bearer caller-provided"), ("content-type", "application/json")]
+        request = Request("POST", "/anthropic/v1/messages", "HTTP/1.1", headers, b'{"model":"example"}')
+        up = verbs.anthropic(request, managed.tctx())
+        self.assertNotIn("authorization", dict(up.headers))
+        self.assertEqual(up.path, routes["anthropic-gateway-v1-messages"]["matches"][0]["path"]["exact"])
+        for path, body in (("/anthropic/_gateway/v1/messages", b"{}"),
+                           ("/anthropic/v1/messages", b'{"container":{}}')):
+            with self.subTest(path=path, body=body), self.assertRaises(verbs.Reject):
+                verbs.anthropic(Request("POST", path, "HTTP/1.1", headers, body), managed.tctx())
 
     def test_credentials_from_files(self):
         tg = self.routes["telegram-sendMessage"]["backends"][0]["policies"]["backendAuth"]["key"]

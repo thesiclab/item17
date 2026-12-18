@@ -114,6 +114,8 @@ SCHEMA: dict[str, dict[str, tuple[str, Any]]] = {
         "queue_names": ("wordtable", {}),
         # class -> state folders outside /var/lib it owns and binds, which the operator's session also writes
         "state_binds": ("pathtable", {}),
+        # Exact read-only legacy data paths a class using a pinned jobs-store release still needs.
+        "release_data_binds": ("pathtable", {}),
     },
     "claude": {
         "bin": ("path", "/usr/local/lib/<prefix>-claude/current/claude"),

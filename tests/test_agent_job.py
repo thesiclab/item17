@@ -90,6 +90,25 @@ class AgentManifest(unittest.TestCase):
             with self.subTest(change=change), self.assertRaisesRegex(schema.ManifestError, message):
                 schema.parse(dict(self.data, **change))
 
+    def test_deterministic_agent_runs_its_own_command_without_credentials_or_gateway(self):
+        command = ["/usr/bin/python3", "-I", "/usr/local/lib/example/report.py"]
+        data = {"schema": 1, "class": "local-report", "uid": self.site.uid_min,
+                "command": command, "helpers": {"test": command + ["--test"]},
+                "schedule": {"on_calendar": ["daily"]}, "io": {"submits_to": ["reports"]},
+                "agent": {"engine": "deterministic"}}
+        m = schema.parse(data)
+        for helper, expected in ((None, command), ("test", command + ["--test"])):
+            unit = generate.service(m, helper)
+            self.assertIn(f"ExecStart={' '.join(expected)}\n", unit)
+            self.assertIn("PrivateNetwork=yes\n", unit)
+            self.assertNotIn("LoadCredential", unit)
+            self.assertNotIn("gate.service", unit)
+        for changes in ({"routes": {"anthropic": {}}}, {"credentials": {"raw": ["claude-token"]}},
+                        {"sandbox": {"private_network": False, "ip_address_allow": ["localhost"]}},
+                        {"helpers": {}}):
+            with self.subTest(changes=changes), self.assertRaises(schema.ManifestError):
+                schema.parse(dict(data, **changes))
+
     def test_codex_requires_site_route_and_uses_site_binary(self):
         self.data["agent"].update(engine="codex", notify=False)
         anthropic = self.data["routes"].pop("anthropic")

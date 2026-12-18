@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from datetime import date, time
 from typing import Any
 
-from common import config, paths
+from common import config, doors, paths
 from heal.names import AGENT_CLASS as HEAL_AGENT_CLASS
 
 
@@ -323,13 +323,14 @@ class Manifest:
     test_without: list[str] = field(default_factory=list)
     # the Claude classes: the helper a .path unit starts while a file waits in /srv/queue/<class> (schedule.queue_trigger)
     queue_trigger: str = ""
+    queue_glob: str = "*.json"
     # a helper systemd starts after EVERY run of the main unit (OnSuccess= and OnFailure=). The helper is its own unit,
     # so the mint gives it its own token; an ExecStopPost= behind the bridge gets none (the mint is asked only while a
     # unit is starting) and fails every run with 78/CONFIG.
     after_run: str = ""
     # [sandbox.hardening_opt_out] name -> reason; names from HARDENING_OPT_OUTS (generate.EXTRA_HARDENING)
     hardening_opt_out: dict = field(default_factory=dict)
-    agent: dict | None = None   # [agent]: headless model runner for a one-shot job
+    agent: dict | None = None   # [agent]: headless model runner or local deterministic command
     rotating_credential: str = ""   # [credentials] rotating in site.toml, not a grant in the manifest
     source: str = ""
     raw: dict = field(default_factory=dict, repr=False)
@@ -452,11 +453,19 @@ class Manifest:
     def scope(self) -> list[str]:
         return sorted(list(self.routes) + self.adapters)
 
+    @property
+    def anthropic_gateway_auth(self) -> bool:
+        return "anthropic" in self.routes and "claude-token" not in self.raw_credentials
+
+    @property
+    def deterministic(self) -> bool:
+        return bool(self.agent and self.agent["engine"] == "deterministic")
+
     def tctx(self) -> dict:
         """The per-route parameters carried in the token. The gate builds requests only from these."""
-        out: dict[str, Any] = {}
-        for name, r in self.routes.items():
-            out[name] = dict(r)
+        out = {name: dict(r) for name, r in self.routes.items()}
+        if self.anthropic_gateway_auth:
+            out["anthropic"]["gateway_auth"] = True
         return out
 
     @property
@@ -660,7 +669,8 @@ TOP_KEYS = {"schema", "class", "uid", "description", "command", "helpers", "enab
             "sandbox", "io", "routes", "adapters", "quota", "credentials", "environment", "stop_post", "service",
             "after_run", "agent"}
 SANDBOX_KEYS = {"private_network", "ip_address_allow", "bind_read_only", "bind_read_write", "runtime_max_sec",
-                "read_everything", "idle_priority", "forward", "hardening_opt_out", "code_roots"}
+                "read_everything", "idle_priority", "forward", "hardening_opt_out", "code_roots", "private_code"}
+QUEUE_START_GLOBS = {"json": "*.json", "uuid": "[0-9a-f]???????-????-????-????-???????????[0-9a-f]"}
 # The default hardening a manifest may drop, each only with a reason ([sandbox.hardening_opt_out]); the generator's
 # base list (generate.HARDENING) can never be dropped. Kept equal to generate.EXTRA_HARDENING (a test).
 HARDENING_OPT_OUTS = ("PrivateIPC", "MemoryDenyWriteExecute", "SystemCallFilterPrivileged", "SystemCallFilterResources",
@@ -821,7 +831,7 @@ def _agent(d, w: str, *, command, binds_ro, rms, routes, publishes) -> dict:
     _check_keys(d, {"engine", "brief", "time_limit_sec", "model", "notify"}, where)
     engine = _req(d, "engine", str, where)
     if engine not in ("claude", "codex"):
-        raise ManifestError(f'{where}.engine: use "claude" or "codex"')
+        raise ManifestError(f'{where}.engine: use "claude", "codex" or "deterministic"')
     brief = _req(d, "brief", str, where)
     if not ABS_PATH_RE.fullmatch(brief) or brief.startswith("//") or os.path.normpath(brief) != brief:
         raise ManifestError(f"{where}.brief: use an absolute, normalized file path")
@@ -897,18 +907,21 @@ def _check_release_paths(m: Manifest, w: str, custom_unit: bool) -> None:
     legacy = ()
     if m.code_roots:
         legacy = (home + "/jobs", *(p.rstrip("/") for p in s.v("operator", "job_code_dirs") if p.rstrip("/") != home))
+    data_binds = s.v("classes", "release_data_binds").get(m.job_class, ())
     for bind in (*m.bind_read_only, *m.bind_read_write):
         path = bind.rstrip("/")
         if any(_within(path, base) or (enabled and _within(base, path)) for base in (store, private_store)):
             raise ManifestError(f"{w}.sandbox: {bind}: the release store is bound by the generator, never by a manifest")
         if any(_within(path, base) or _within(base, path) for base in legacy):
-            raise ManifestError(f"{w}.sandbox: {bind}: a job with code_roots cannot bind legacy job code")
+            if path not in data_binds or bind in m.bind_read_write:
+                raise ManifestError(f"{w}.sandbox: {bind}: a job with code_roots cannot bind legacy job code "
+                                    "except for exact read-only [classes] release_data_binds")
 
     commands = [("command", m.command), *((f"helpers.{name}", argv) for name, argv in m.helpers.items())]
     if m.stop_post:
         commands.append(("stop_post", m.stop_post))
-    for field, argv in commands:
-        where = f"{w}.{field}"
+    for name, argv in commands:
+        where = f"{w}.{name}"
         for value in argv:
             normal = _release_path(value, where, m.code_roots, store, run, private_store)
             if normal is not None and any(_within(normal, base) for base in legacy):
@@ -916,7 +929,7 @@ def _check_release_paths(m: Manifest, w: str, custom_unit: bool) -> None:
         if m.code_roots and any(a.startswith("/") and _within(os.path.normpath("/" + a.lstrip("/")), home)
                                 for a in entry_point(argv)):
             raise ManifestError(f"{where}: a job with code_roots cannot run code from the operator's home")
-    if m.agent:
+    if m.agent and not m.deterministic:
         where = f"{w}.agent.brief"
         brief = m.agent["brief"]
         _release_path(brief, where, m.code_roots, store, run, private_store)
@@ -981,19 +994,28 @@ def parse(data: dict, source: str = "") -> Manifest:
     if not isinstance(sched, dict):
         raise ManifestError(f"{w}.schedule: expected a table")
     _check_keys(sched, {"on_calendar", "persistent", "accuracy_sec", "on_boot_sec", "on_unit_active_sec", "helpers",
-                        "path_changed", "queue_trigger"}, f"{w}.schedule")
+                        "path_changed", "queue_trigger", "queue_start"}, f"{w}.schedule")
     # the Claude classes: a helper started by a .path unit whenever a file waits in the class's OWN queue (e.g. a helper
     # that handles a chat service's reaction events); checked against io.consumes_queue below
     queue_trigger = _opt(sched, "queue_trigger", str, "", f"{w}.schedule")
+    queue_start = _opt(sched, "queue_start", str, "", f"{w}.schedule")
+    if "queue_start" in sched:
+        if queue_start not in QUEUE_START_GLOBS:
+            raise ManifestError(f"{w}.schedule.queue_start: expected 'json' or 'uuid'")
+        if "queue_trigger" in sched:
+            raise ManifestError(f"{w}.schedule: use queue_start or queue_trigger, not both")
+        queue_trigger = "@main"
     path_changed = _strlist(sched, "path_changed", f"{w}.schedule", ABS_PATH_RE)
     if len(path_changed) > 4:
         raise ManifestError(f"{w}.schedule.path_changed: at most 4")
     for p in path_changed:
         if os.path.normpath(p) != p or not p.startswith(PATH_TRIGGER_PREFIX) or p.count("/") < 4:
             raise ManifestError(f"{w}.schedule.path_changed: {p} is not a file under {PATH_TRIGGER_PREFIX}<class>/")
-    sched = {k: v for k, v in sched.items() if k not in ("path_changed", "queue_trigger")}
+    sched = {k: v for k, v in sched.items() if k not in ("path_changed", "queue_trigger", "queue_start")}
     tf = _timer_fields(sched, f"{w}.schedule")
     on_cal, persistent, accuracy = tf["on_calendar"], tf["persistent"], tf["accuracy_sec"]
+    if queue_start and not (on_cal or tf["on_boot_sec"]):
+        raise ManifestError(f"{w}.schedule.queue_start: needs a calendar or boot timer")
     hs_in = sched.get("helpers", {})
     if not isinstance(hs_in, dict):
         raise ManifestError(f"{w}.schedule.helpers: table of helper name -> schedule")
@@ -1025,6 +1047,10 @@ def parse(data: dict, source: str = "") -> Manifest:
     sb = data.get("sandbox", {})
     _check_keys(sb, SANDBOX_KEYS.union(*[set(getattr(e, "sandbox_keys", ())) for e in exts]), f"{w}.sandbox")
     code_roots = _strlist(sb, "code_roots", f"{w}.sandbox", CODE_ROOT_RE)
+    private_code = _opt(sb, "private_code", str, "", f"{w}.sandbox")
+    if private_code and (private_code != cls or private_code not in code_roots
+                         or private_code not in config.site().v("jobs_store", "private_parts")):
+        raise ManifestError(f"{w}.sandbox.private_code: must be this class's configured private part and a code root")
     if len(code_roots) > CODE_ROOTS_MAX:
         raise ManifestError(f"{w}.sandbox.code_roots: at most {CODE_ROOTS_MAX} paths")
     opt_in = sb.get("hardening_opt_out", {})
@@ -1107,19 +1133,40 @@ def parse(data: dict, source: str = "") -> Manifest:
     if not isinstance(routes_in, dict):
         raise ManifestError(f"{w}.routes: expected a table")
     routes = {}
+    registered = registry.routes() if routes_in else ()
+    inventory = None
     for name, d in routes_in.items():
-        if name not in registry.routes():
-            raise ManifestError(f"{w}.routes: unknown route {name!r} (known: {', '.join(registry.routes())})")
         if name == "wallet-subs" and cls != "wallet-subs":
             raise ManifestError(f"{w}.routes.wallet-subs: only the wallet-subs job may use this route")
-        routes[name] = _route(name, d, f"{w}.routes.{name}")
+        if name in registered:
+            routes[name] = _route(name, d, f"{w}.routes.{name}")
+        else:
+            if inventory is None:
+                inventory = doors.registered_names()
+            if name not in inventory:
+                raise ManifestError(f"{w}.routes: unknown route {name!r} (not registered by the site or a door)")
+            if not isinstance(d, dict):
+                raise ManifestError(f"{w}.routes.{name}: expected a table")
+            # Inventory-only declarations stay in raw. They never enter job scopes or generated gateway routes.
     agent = None
-    if "agent" in data:
+    agent_in = data.get("agent")
+    if isinstance(agent_in, dict) and agent_in.get("engine") == "deterministic":
+        _check_keys(agent_in, {"engine"}, f"{w}.agent")
+        _check_keys(data, {"schema", "class", "uid", "description", "command", "helpers", "enabled",
+                           "schedule", "token", "sandbox", "io", "environment", "agent"}, w)
+        _check_keys(sb, {"runtime_max_sec", "bind_read_only"}, f"{w}.sandbox")
+        _check_keys(io, {"submits_to"}, f"{w}.io")
+        _check_keys(data.get("schedule", {}), {"on_calendar", "persistent", "accuracy_sec"}, f"{w}.schedule")
+        if not on_cal or helpers.keys() != {"test"}:
+            raise ManifestError(f"{w}.agent: deterministic jobs need a calendar and a TEST helper")
+        agent = {"engine": "deterministic"}
+    elif "agent" in data:
         for key in ("service", "stop_post", "after_run"):
             if key in data:
                 raise ManifestError(f"{w}.{key}: remove it for an [agent] one-shot job")
-        if "queue_trigger" in data.get("schedule", {}):
-            raise ManifestError(f"{w}.schedule.queue_trigger: remove it for an [agent] one-shot job")
+        for key in ("queue_trigger", "queue_start"):
+            if key in data.get("schedule", {}):
+                raise ManifestError(f"{w}.schedule.{key}: remove it for an [agent] one-shot job")
         if not private_network or forward:
             raise ManifestError(f"{w}.sandbox: [agent] needs private_network = true and no forwarders (gateway only)")
         agent = _agent(data["agent"], w, command=command, binds_ro=binds_ro, rms=rms, routes=routes,
@@ -1168,10 +1215,7 @@ def parse(data: dict, source: str = "") -> Manifest:
         for what, argv in [("command", list(command))] + [(f"helpers.{h}", c) for h, c in helpers.items()] + \
                 ([("stop_post", stop_post_in)] if stop_post_in else []):
             _check_framework_code(argv, f"{w}.{what}")
-    # a class that reaches Anthropic carries its OWN setup-token (pass-through: the gateway never
-    # adds one), and a class with a setup-token has no use for it without the route.
-    if "anthropic" in routes and "claude-token" not in raw:
-        raise ManifestError(f"{w}: routes.anthropic needs credentials.raw = [\"claude-token\"] (the class's own setup-token)")
+    # A legacy class-owned setup-token is only useful with access to Anthropic.
     if "claude-token" in raw and "anthropic" not in routes:
         raise ManifestError(f"{w}: credentials.raw claude-token without routes.anthropic")
     stop_post = data.get("stop_post", [])
@@ -1241,7 +1285,7 @@ def parse(data: dict, source: str = "") -> Manifest:
             raise ManifestError(f"{w}.environment: {k} is set by the agent job unit")
 
     for rname in test_without:
-        if rname not in routes:
+        if rname not in routes_in:
             raise ManifestError(f"{w}.token.test_without: {rname} is not a route of this class")
     if queue_trigger:
         if queue_trigger != "@main" and (queue_trigger not in helpers or queue_trigger == "test"):
@@ -1283,7 +1327,8 @@ def parse(data: dict, source: str = "") -> Manifest:
         llm_tokens_per_hour=_opt(q, "llm_tokens_per_hour", int, 0, f"{w}.quota"), raw_credentials=raw,
         environment=dict(env), stop_post=list(stop_post), service=service, forward=forward, source=source, raw=data,
         ext=ext, path_changed=path_changed, test_without=list(test_without),
-        queue_trigger=queue_trigger, after_run=after_run, hardening_opt_out=hardening_opt_out,
+        queue_trigger=queue_trigger, queue_glob=QUEUE_START_GLOBS.get(queue_start, "*.json"),
+        after_run=after_run, hardening_opt_out=hardening_opt_out,
         agent=agent, code_roots=code_roots,
         rotating_credential=rotating,
     )

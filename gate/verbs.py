@@ -294,7 +294,9 @@ CLIENT_TOOL_TYPES = {None, "custom"}
 # Server tools a class may be granted by name in its manifest (anthropic.server_tools, the Claude classes): web search only,
 # which Anthropic runs (no egress from the box). Fetch, code execution, MCP toolsets and the rest stay refused for all.
 GRANTABLE_SERVER_TOOL_RE = re.compile(r"^web_search_[0-9]{8}$")
-ANTHROPIC_FWD_HEADERS = ("authorization", "anthropic-version", "content-type", "accept", "user-agent", "x-app")
+ANTHROPIC_FWD_HEADERS = ("anthropic-version", "content-type", "accept", "user-agent", "x-app")
+# An internal gateway path, not admitted by the gate's Anthropic request validator.
+ANTHROPIC_GATEWAY_PREFIX = "/anthropic/_gateway"
 ANTHROPIC_RESP_HEADERS = ("content-type", "request-id", "retry-after", "anthropic-ratelimit-unified-status",
                           "anthropic-ratelimit-unified-reset", "x-should-retry")
 
@@ -348,8 +350,9 @@ def anthropic(req: Request, tctx: dict) -> Upstream:
         raise Reject(404, "anthropic: POST /v1/messages and /v1/messages/count_tokens only")
     if req.header("x-api-key") is not None:
         raise Reject(403, "anthropic: x-api-key is not carried (setup-token via Authorization only)")
-    if req.header("authorization") is None:
-        raise Reject(401, "anthropic: Authorization required (the gateway never adds one)")
+    gateway_auth = a.get("gateway_auth") is True
+    if not gateway_auth and req.header("authorization") is None:
+        raise Reject(401, "anthropic: Authorization required for class-owned credentials")
     obj = _json_body(req, int(a.get("max_bytes", 8_000_000)))
     if "mcp_servers" in obj:
         raise Reject(403, "anthropic: mcp_servers is not allowed")
@@ -375,14 +378,15 @@ def anthropic(req: Request, tctx: dict) -> Upstream:
     for b in betas:
         if b not in a.get("betas", []):
             raise Reject(403, f"anthropic: anthropic-beta {b!r} is not listed")
-    headers = []
+    headers = [] if gateway_auth else [("authorization", req.header("authorization"))]
     for h in ANTHROPIC_FWD_HEADERS:
         v = req.header(h)
         if v is not None:
             headers.append((h, v))  # unchanged
     if betas_hdr:
         headers.append(("anthropic-beta", ",".join(betas_hdr)))  # unchanged values, joined
-    return Upstream("anthropic", "POST", req.target, headers, req.body, stream=True,
+    target = ANTHROPIC_GATEWAY_PREFIX + req.target.removeprefix("/anthropic") if gateway_auth else req.target
+    return Upstream("anthropic", "POST", target, headers, req.body, stream=True,
                     response_cap=64 * 1024 * 1024,
                     response_headers=ANTHROPIC_RESP_HEADERS)
 
