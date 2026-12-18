@@ -9,7 +9,7 @@ Rule, all must hold:
   2. the peer pid is pinned (SO_PEERPIDFD; pidfd_open only if allowed) and still alive after we
      read its cgroup                                (pid reuse)
   3. the service component of the pid's cgroup == the unit in the address   (root elsewhere)
-  4. the unit belongs to an installed manifest or a GitHub unit grant  (unknown unit)
+  4. the unit belongs to an installed manifest       (unknown unit)
   5. neither this address nonce nor this executor pid has been served before (replay)
   6. the class's user exists, with the manifest's uid when it sets one
 
@@ -17,11 +17,9 @@ Socket 2, /run/i17-mint/refresh.sock: one JSON line in, one out.
   {"op": "refresh", "token": T}                                 -> {"token": T2}
   {"op": "narrow", "token": T, "scope": [...], "tctx": {...}, "ttl": N} -> {"token": T3}
   {"op": "issue"}                                               -> {"token": T}
-  {"op": "issue-github"}                                        -> {"token": T}
-The issue op is the operator's door pass (common/doors.py). The issue-github op gives a separate pass to a
-configured GitHub user. Both passes last five minutes and cannot be refreshed. Run tokens can be refreshed only
-by the uid that owns them and only if that uid and unit still belong to their class. A refresh carries the scope
-and tctx installed now, not the old token's copy; a narrowed manifest token must still fit the current grant.
+An operator session pass lasts five minutes and cannot be refreshed. Run tokens can be refreshed only
+by the uid that owns them and only if that uid and unit still belong to their class. A refresh carries the
+current installed grant; a narrowed token must still fit that grant.
 Tokens signed by the previous key (the JWKS holds the newest two) still refresh after a key rotation.
 """
 
@@ -37,16 +35,15 @@ import sys
 import threading
 import time
 from collections import OrderedDict
-from dataclasses import dataclass
 from typing import Callable
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from common import config, github_identities, tokens  # noqa: E402
+from common import config, doors, tokens  # noqa: E402
 from common.log import Log  # noqa: E402
 from common.peer import PeerError, PeerInspector, parse_systemd_address  # noqa: E402
 from common import paths  # noqa: E402
-from manifest.schema import ManifestError, ManifestIndex, resolve_private  # noqa: E402
+from manifest.schema import ManifestError, ManifestIndex  # noqa: E402
 
 CREDENTIAL_ID = "run-token"
 SESSION_TTL = 300      # a door pass: the session asks for a fresh one per call, it is never refreshed
@@ -97,25 +94,11 @@ def passwd_uid(user: str) -> int | None:
         return None
 
 
-def _passwd_user(uid: int) -> str | None:
-    try:
-        return pwd.getpwuid(uid).pw_name
-    except KeyError:
-        return None
-
-
-@dataclass(frozen=True)
-class _GitHubRun:
-    job_class: str
-    uid: int
-    grant: github_identities.UnitGrant
-
-
 class Mint:
     def __init__(
         self,
         signer: tokens.Signer,
-        index: ManifestIndex,
+        index: Callable[[], ManifestIndex],
         inspector: PeerInspector | None = None,
         invocation_id: Callable[[str], str | None] = systemctl_invocation_id,
         uid_of: Callable[[str], int | None] = passwd_uid,
@@ -124,8 +107,7 @@ class Mint:
         allow_pidfd_open_fallback: bool = False,
         expect_executor: str | None = None,
         keyset: tokens.KeySet | None = None,
-        github: github_identities.Identities | None = None,
-        user_of: Callable[[int], str | None] = _passwd_user,
+        catalog: Callable[[], dict] | None = None,
     ):
         self.signer = signer
         # verification keys: the newest signing key plus the previous one after a rotation (main passes both), so a
@@ -140,18 +122,7 @@ class Mint:
         self.allow_fallback = allow_pidfd_open_fallback
         self.expect_executor = expect_executor  # e.g. /usr/lib/systemd/systemd-executor (needs ptrace access; off by default)
         self.replay = ReplayCache(clock=clock)
-        self.github = github
-        self.user_of = user_of
-        self._github_units: dict[str, tuple[str, github_identities.UnitGrant]] = {}
-        if github is not None:
-            for cls in index.by_class:
-                if cls.startswith(github_identities.SESSION_CLASS_PREFIX):
-                    raise github_identities.IdentityError(f"manifest class {cls} uses the reserved GitHub user prefix")
-            for cls, grant in github.units.items():
-                if cls in index.by_class or index.for_unit(grant.unit) is not None:
-                    raise github_identities.IdentityError(
-                        f"GitHub grant {cls}/{grant.unit} collides with a manifest class or unit")
-                self._github_units[grant.unit] = (cls, grant)
+        self.catalog = catalog or (lambda: doors.load_dir(paths.DOORS_DIR))
 
     # ------------------------------------------------------------ credential socket
 
@@ -178,20 +149,12 @@ class Mint:
                 exe = self.inspector.exe(ident.pid)
                 if exe != self.expect_executor:
                     raise Refused(f"peer exe {exe!r} is not {self.expect_executor}")
-            github = self._github_units.get(claim.unit)
-            if github is not None:
-                cls, grant = github
-                uid = self.uid_of(grant.user)
-                if uid is None or uid <= 0 or self.user_of(uid) != grant.user:
-                    raise Refused(f"no non-root uid for GitHub service user {grant.user}")
-                m = _GitHubRun(cls, uid, grant)
-            else:
-                m = self.index.for_unit(claim.unit)
-                if m is None:
-                    raise Refused(f"no manifest for unit {claim.unit}")
-                real_uid = self.uid_of(m.user)
-                if real_uid != m.uid:
-                    raise Refused(f"user {m.user} has uid {real_uid}, manifest says {m.uid}")
+            m = self.index().for_unit(claim.unit)
+            if m is None:
+                raise Refused(f"no manifest for unit {claim.unit}")
+            real_uid = self.uid_of(m.user)
+            if m.uid <= 0 or real_uid != m.uid:
+                raise Refused(f"user {m.user} does not match the manifest uid")
             if not self.replay.check_and_add(f"n:{claim.nonce}", f"p:{claim.unit}:{ident.pid}"):
                 raise Refused(f"replay: nonce or executor pid {ident.pid} already served for {claim.unit}")
             return m, claim, ident
@@ -199,33 +162,19 @@ class Mint:
             self.inspector.close(ident.pidfd)
 
     def mint_for(self, m, unit: str) -> str:
-        txn = self.invocation_id(unit) or None
-        if isinstance(m, _GitHubRun):
-            req = tokens.MintRequest(
-                job_class=m.job_class, unit=unit, uid=m.uid, scope=[github_identities.SCOPE],
-                tctx={github_identities.SCOPE: m.grant.tctx}, txn=txn,
-            )
-        else:
-            req = tokens.MintRequest(
-                job_class=m.job_class, unit=unit, uid=m.uid, scope=m.scope_for(unit),
-                tctx=resolve_private(m.job_class, m.tctx_for(unit)), ttl=m.ttl,
-                txn=txn, max_lifetime=m.max_lifetime,
-            )
+        tctx, versions = tokens.job_grant(m, unit, self.catalog())
+        req = tokens.MintRequest(
+            job_class=m.job_class, unit=unit, uid=m.uid, scope=list(tctx), tctx=tctx, ttl=m.ttl,
+            txn=self.invocation_id(unit), max_lifetime=m.max_lifetime, door_versions=versions,
+        )
         return self.signer.sign(tokens.build_claims(req, now=int(self.clock())))
 
     def handle_credential(self, conn: socket.socket, addr) -> str | None:
         try:
             m, claim, ident = self.authorize(conn, addr)
-        except Refused as e:
-            self.log.event("refuse", socket="mint", reason=str(e))
-            return None
-        try:
             tok = self.mint_for(m, claim.unit)
-        except (ManifestError, tokens.TokenError) as e:
+        except (Refused, PeerError, OSError, ValueError, ManifestError, tokens.TokenError) as e:
             self.log.event("refuse", socket="mint", reason=str(e))
-            return None
-        if not isinstance(m, _GitHubRun) and m.rotating_credential and len(tok) > config.RUN_TOKEN_BYTES:
-            self.log.event("refuse", socket="mint", reason="rotating unit run-token exceeds its credential budget")
             return None
         self.log.event("mint", unit=claim.unit, cls=m.job_class, uid=m.uid, pid=ident.pid)
         return tok
@@ -235,60 +184,29 @@ class Mint:
     def issue_session(self, caller_uid: int, req: dict) -> dict:
         """{"op": "issue"} from the operator's own uid: a short pass for the operator's session, scoped to the doors
         installed now (common/doors.py). Nobody else gets one; a door's route admits only this identity."""
-        from common import doors
         if set(req) != {"op"}:
             raise Refused("bad issue request")
         operator = config.site().operator
-        if self.uid_of(operator) != caller_uid:
-            raise Refused(f"uid {caller_uid} is not the operator {operator}: no door pass")
-        names = doors.door_names()
-        if not names:
-            raise Refused("no door is installed")
+        if caller_uid <= 0 or self.uid_of(operator) != caller_uid:
+            raise Refused("caller is not the configured operator")
+        tctx, versions = {}, {}
+        for name, door in self.catalog().items():
+            entry = tokens.door_context(door, None, {"rows": None, "params": {}})
+            if entry["rows"]:
+                tctx[name] = entry
+                versions[name] = tokens.door_version(door)
+        if not tctx:
+            raise Refused("no door is installed for this session")
         claims = tokens.build_claims(tokens.MintRequest(
-            job_class=doors.session_class(operator), unit=doors.SESSION_UNIT, uid=caller_uid, scope=names, tctx={},
-            ttl=SESSION_TTL, max_lifetime=SESSION_TTL), now=int(self.clock()))
+            job_class=doors.session_class(operator), unit=doors.SESSION_UNIT, uid=caller_uid, scope=list(tctx),
+            tctx=tctx, ttl=SESSION_TTL, max_lifetime=SESSION_TTL, door_versions=versions), now=int(self.clock()))
         self.log.event("issue", cls=claims["sub"], uid=caller_uid, txn=claims["txn"])
         return {"token": self.signer.sign(claims), "exp": claims["exp"]}
-
-    def _issue_github(self, caller_uid: int, req: dict) -> dict:
-        if set(req) != {"op"}:
-            raise Refused("bad issue-github request")
-        if caller_uid <= 0 or self.github is None:
-            raise Refused("caller has no GitHub session grant")
-        user = self.user_of(caller_uid)
-        if user is None or user not in self.github.users:
-            raise Refused("caller has no GitHub session grant")
-        claims = tokens.build_claims(tokens.MintRequest(
-            job_class=github_identities.session_class(user), unit=github_identities.SESSION_UNIT,
-            uid=caller_uid, scope=[github_identities.SCOPE], tctx={}, ttl=SESSION_TTL, max_lifetime=SESSION_TTL,
-        ), now=int(self.clock()))
-        self.log.event("issue-github", cls=claims["sub"], uid=caller_uid, txn=claims["txn"])
-        return {"token": self.signer.sign(claims), "exp": claims["exp"]}
-
-    def _refresh_github(self, cls: str, grant: github_identities.UnitGrant, claims: dict, op: str) -> dict:
-        if op != "refresh" or "act" in claims:
-            raise Refused("a GitHub service token cannot be narrowed")
-        if claims["exp"] <= self.clock():
-            raise Refused("GitHub service token expired")
-        uid = claims["uid"]
-        if (uid <= 0 or self.uid_of(grant.user) != uid or self.user_of(uid) != grant.user
-                or claims.get("req_wl") != grant.unit or tokens.scopes(claims) != {github_identities.SCOPE}):
-            raise Refused("GitHub service grant no longer matches the token's unit, uid or scope")
-        try:
-            new = tokens.refreshed_claims(claims, now=int(self.clock()), ttl=tokens.DEFAULT_TTL,
-                                          tctx={github_identities.SCOPE: grant.tctx})
-            token = self.signer.sign(new)
-        except tokens.TokenError as e:
-            raise Refused(str(e))
-        self.log.event(op, cls=cls, uid=uid, txn=claims["txn"])
-        return {"token": token, "exp": new["exp"]}
 
     def handle_request(self, caller_uid: int, req: dict) -> dict:
         op = req.get("op")
         if op == "issue":
             return self.issue_session(caller_uid, req)
-        if op == "issue-github":
-            return self._issue_github(caller_uid, req)
         tok = req.get("token")
         if op not in ("refresh", "narrow") or not isinstance(tok, str):
             raise Refused("bad request")
@@ -298,20 +216,22 @@ class Mint:
             raise Refused(f"token: {e}")
         if claims["uid"] != caller_uid:
             raise Refused(f"caller uid {caller_uid} != token uid {claims['uid']}")
-        if claims.get("req_wl") == github_identities.SESSION_UNIT:
-            raise Refused("a GitHub session pass cannot be refreshed or narrowed")
+        unit = claims["req_wl"]
+        if unit == doors.SESSION_UNIT:
+            raise Refused("a session pass cannot be refreshed or narrowed")
         cls = tokens.job_class(claims)
-        if self.github is not None and (grant := self.github.units.get(cls)) is not None:
-            return self._refresh_github(cls, grant, claims, op)
-        m = self.index.by_class.get(cls)
-        if m is None or m.uid != claims["uid"]:
-            raise Refused("class no longer installed or uid changed")
+        m = self.index().for_unit(unit)
+        if m is None or m.job_class != cls or m.uid != caller_uid or self.uid_of(m.user) != caller_uid:
+            raise Refused("unit, class or uid no longer matches the installed job")
         now = int(self.clock())
         try:
+            tctx, versions = tokens.job_grant(m, unit, self.catalog())
+            if "act" in claims or op == "narrow":
+                tokens.check_narrowed_fits(claims, tctx, versions)
+                tctx, versions = claims["tctx"], claims["drev"]
             if op == "refresh":
-                scope, tctx = self.current_grant(m, claims)
-                new = tokens.refreshed_claims(claims, now=now, ttl=m.ttl, scope=scope, tctx=tctx,
-                                              max_lifetime=m.max_lifetime)
+                new = tokens.refreshed_claims(claims, now=now, ttl=m.ttl, scope=list(tctx), tctx=tctx,
+                                              max_lifetime=m.max_lifetime, door_versions=versions)
             else:
                 scope = req.get("scope")
                 if not isinstance(scope, list) or not all(isinstance(s, str) for s in scope):
@@ -328,24 +248,6 @@ class Mint:
             raise Refused(str(e))
         self.log.event(op, cls=m.job_class, uid=caller_uid, txn=claims.get("txn"))
         return {"token": token, "exp": new["exp"]}
-
-    def current_grant(self, m, claims: dict) -> tuple[list[str], dict]:
-        """The scope and tctx a refresh of this token carries: what the installed manifest grants the token's unit now.
-        A narrowed token keeps its own narrower values, but only while they still fit that grant."""
-        unit = claims.get("req_wl")
-        if not isinstance(unit, str) or self.index.for_unit(unit) is not m:
-            raise Refused(f"unit {unit!r} is no longer a unit of class {m.job_class}")
-        try:
-            scope, tctx = m.scope_for(unit), resolve_private(m.job_class, m.tctx_for(unit))
-        except ManifestError as e:
-            raise Refused(str(e))
-        if "act" not in claims:
-            return scope, tctx
-        try:
-            tokens.check_narrowed_fits(claims, scope, tctx)
-        except tokens.TokenError as e:
-            raise Refused(f"{e}; the class's grant changed, narrow again from a fresh token")
-        return sorted(tokens.scopes(claims)), claims.get("tctx", {})
 
     def serve_request_conn(self, conn: socket.socket, peer_uid: int | None = None) -> None:
         conn.settimeout(5)
@@ -364,7 +266,7 @@ class Mint:
             except ValueError:
                 raise Refused("bad json")
             resp = self.handle_request(uid, req)
-        except (Refused, tokens.TokenError) as e:
+        except (Refused, tokens.TokenError, ValueError, ManifestError) as e:
             self.log.event("refuse", socket="refresh", reason=str(e))
             resp = {"error": str(e)}
         except OSError:
@@ -493,6 +395,7 @@ def main(argv=None) -> int:
     s.add_argument("--key-dir", default=paths.MINT_KEY_DIR)
     s.add_argument("--jwks", default=paths.JWKS_PATH)
     s.add_argument("--manifests", default=paths.MANIFEST_DIR)
+    s.add_argument("--doors-dir", default=paths.DOORS_DIR)
     s.add_argument("--mint-socket", default=paths.MINT_SOCKET)
     s.add_argument("--refresh-socket", default=paths.REFRESH_SOCKET)
     s.add_argument("--allow-pidfd-open-fallback", action="store_true")
@@ -514,17 +417,13 @@ def main(argv=None) -> int:
     if a.cmd == "keygen":
         print(f"key {keys[-1]} written; JWKS {a.jwks} holds {min(2, len(loaded))} key(s)")
         return 0
-    index = ManifestIndex.from_dir(a.manifests)
     signer = tokens.Signer(loaded[-1])
-    # verify with the same keys the JWKS publishes (newest plus previous), sign with the newest
+    # Verify with both published keys, sign with the newest.
     verify_keys = tokens.KeySet({tokens.kid_for(k.public_key()): k.public_key() for k in loaded[-2:]})
-    try:
-        mint = Mint(signer, index, allow_pidfd_open_fallback=a.allow_pidfd_open_fallback, keyset=verify_keys,
-                    github=github_identities.load())
-    except github_identities.IdentityError as e:
-        print(str(e), file=sys.stderr)
-        return 2
-    mint.log.event("start", classes=len(index.by_class), units=len(index.by_unit), kid=mint.signer.kid)
+    mint = Mint(signer, lambda: ManifestIndex.from_dir(a.manifests),
+                allow_pidfd_open_fallback=a.allow_pidfd_open_fallback, keyset=verify_keys,
+                catalog=lambda: doors.load_dir(a.doors_dir))
+    mint.log.event("start", kid=mint.signer.kid)
     serve(mint, a.mint_socket, a.refresh_socket)
     return 0
 
