@@ -1,460 +1,210 @@
-"""Stage-1 exit criteria for the mint: non-root spoofed address; root from another
-cgroup; unknown unit; replay; pid reuse -- all REFUSED. Plus the happy path, refresh and narrow."""
+from __future__ import annotations
 
-import copy
-import dataclasses
-import json
 import os
 import socket
 import threading
 import unittest
 from contextlib import contextmanager
-from unittest.mock import patch
 
-from common import config, tokens
-from common.peer import PeerInspector, parse_systemd_address, unit_from_cgroup, PeerError
-from manifest.schema import ManifestIndex
-from mint.server import Mint, RefreshAdmission, Refused, _listen, serve
-from tests.helpers import FakeInspector, TmpDir, addr, example_index, quiet_log, signer, uid_of_examples
+from common import doors, tokens
+from common.peer import PeerError, PeerInspector, parse_systemd_address, unit_from_cgroup
+from manifest.schema import UID_MIN, ManifestIndex, parse
+from mint.server import Mint, Refused, RefreshAdmission, serve
+from tests.fakes import wait_for
+from tests.helpers import FakeInspector, TmpDir, addr, quiet_log, signer
 
 
-def make_mint(insp, **kw):
-    s = signer()
-    m = Mint(s, example_index(), inspector=insp, invocation_id=lambda u: "0123456789abcdef0123456789abcdef",
-             uid_of=uid_of_examples, log=quiet_log("mint"), **kw)
-    return m
+def reports_door(auth=None):
+    return doors.parse({
+        "v": 2, "door": "reports", "service": "Reports API", "account": "reader",
+        "upstream": "unix:/run/fixture/reports.sock", "auth": auth or {"type": "none"},
+        "users": ["session", "job:reporter"],
+        "rows": [
+            {"id": "reports-read", "methods": ["GET"], "path": {"prefix": "/reports"}, "tier": "free"},
+            {"id": "reports-publish", "methods": ["POST"], "path": {"exact": "/publish"}, "tier": "free"},
+            {"id": "reports-delete", "methods": ["POST"], "path": {"exact": "/report"}, "tier": "touch",
+             "users": ["session"]},
+        ],
+    })
+
+
+def reporter(*, rows=None, params=None, job_class="reporter", uid=UID_MIN):
+    grant = {"selection": {"collections": ["quarterly", "yearly"], "pinned": True}} if params is None else params.copy()
+    if rows is not None:
+        grant["rows"] = rows
+    return parse({"schema": 1, "class": job_class, "uid": uid, "command": ["/usr/bin/true"],
+                  "helpers": {"test": ["/usr/bin/true"]}, "routes": {"reports": grant},
+                  "token": {"test_rows": {"reports": ["reports-read"]}} if rows is None else {}})
+
+
+def as_executor(unit: str, **kwargs):
+    return FakeInspector(cgroup=f"0::/system.slice/{unit}\n", **kwargs)
 
 
 @contextmanager
-def _running_mint(mint, directory, admit=None):
-    mint_path, refresh_path = f"{directory}/m.sock", f"{directory}/r.sock"
-    ready, stop = threading.Event(), threading.Event()
-
-    def listen(path, mode):
-        listener = _listen(path, mode)
-        if path == refresh_path:
-            ready.set()  # serve opens this listener second; both can now accept connections.
-        return listener
-
-    worker = threading.Thread(target=serve, args=(mint, mint_path, refresh_path, stop, admit), daemon=True)
-    with patch("mint.server._listen", new=listen):
-        worker.start()
-        try:
-            if not ready.wait(3):
-                raise AssertionError("mint sockets did not start listening")
-            yield mint_path, refresh_path
-        finally:
-            stop.set()
-            worker.join(2)
+def running_mint(mint, directory):
+    stop = threading.Event()
+    a, b = f"{directory}/mint.sock", f"{directory}/refresh.sock"
+    worker = threading.Thread(target=serve, args=(mint, a, b, stop), daemon=True)
+    worker.start()
+    try:
+        if not wait_for(b):
+            raise AssertionError("mint did not listen")
+        yield a, b
+    finally:
+        stop.set()
+        worker.join(2)
 
 
-class TestAddressAndCgroup(unittest.TestCase):
-    def test_parse_address(self):
-        a = parse_systemd_address(addr())
-        self.assertEqual(a.unit, "tbx-job-scores.service")
-        self.assertEqual(a.credential, "run-token")
-
-    def test_bad_addresses(self):
-        for bad in [b"", b"/unit/x.service/run-token", b"\0abc/unit/../../etc.service/run-token",
-                    b"\0zz/unit/x.service/run-token", b"\0abc/unit/x.socket/run-token", "plainpath",
-                    b"\0abcd/unit/tbx-job-scores.service/run-token\n"]:
-            with self.assertRaises(PeerError, msg=bad):
-                parse_systemd_address(bad)
-
-    def test_cgroup_unit(self):
-        self.assertEqual(unit_from_cgroup("0::/system.slice/tbx-job-scores.service\n"), "tbx-job-scores.service")
-        self.assertEqual(unit_from_cgroup("0::/tbx.slice/operator-jobs.slice/tbx-job-scores.service\n"),
-                         "tbx-job-scores.service")
-        self.assertEqual(unit_from_cgroup("0::/system.slice/system-foo.slice/foo@a.service\n"), "foo@a.service")
-        self.assertIsNone(unit_from_cgroup("0::/user.slice/user-1500.slice/user@1500.service/tmux-spawn-x.scope\n"))
-        self.assertIsNone(unit_from_cgroup("0::/init.scope\n"))
-        self.assertIsNone(unit_from_cgroup("12:pids:/x\n"))
-
-
-class TestMintRefusals(unittest.TestCase):
-    """The five exit criteria."""
-
-    def assertRefused(self, mint, a, contains):
-        with self.assertRaises(Refused) as cm:
-            mint.authorize(None, a)
-        self.assertIn(contains, str(cm.exception))
-
-    def test_nonroot_spoofed_address_fake(self):
-        m = make_mint(FakeInspector(uid=20010))
-        self.assertRefused(m, addr(), "is not 0")
-        self.assertIsNone(m.handle_credential(None, addr(nonce="ff")))
-        self.assertEqual(m.log.events[-1]["ev"], "refuse")
-
-    def test_nonroot_spoofed_address_real_kernel(self):
-        """Real sockets: this process (uid != 0) binds a systemd-shaped abstract address and connects.
-        The kernel's SO_PEERCRED says our uid; the mint refuses and sends nothing."""
-        if os.getuid() == 0:
-            self.skipTest("must run unprivileged")
-        with TmpDir() as d:
-            mint = Mint(signer(), example_index(), inspector=PeerInspector(), invocation_id=lambda u: None,
-                        uid_of=uid_of_examples, log=quiet_log("mint"))
-            with _running_mint(mint, d) as (mint_path, _), socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as c:
-                c.settimeout(3)
-                c.bind(addr(nonce=os.urandom(8).hex()))
-                c.connect(mint_path)
-                got = c.recv(4096)
-            self.assertEqual(got, b"")
-            refusals = [e for e in mint.log.events if e["ev"] == "refuse"]
-            self.assertTrue(refusals and "is not 0" in refusals[-1]["reason"], mint.log.events)
-
-    def test_root_from_another_cgroup(self):
-        m = make_mint(FakeInspector(uid=0, cgroup="0::/system.slice/cron.service\n"))
-        self.assertRefused(m, addr(), "is in cron.service")
-
-    def test_root_from_a_scope(self):
-        m = make_mint(FakeInspector(uid=0, cgroup="0::/user.slice/user-0.slice/session-3.scope\n"))
-        self.assertRefused(m, addr(), "no service")
-
-    def test_root_in_other_job_naming_scores(self):
-        m = make_mint(FakeInspector(uid=0, cgroup="0::/system.slice/tbx-job-digest.service\n"))
-        self.assertRefused(m, addr(), "address names tbx-job-scores.service")
-
-    def test_unknown_unit(self):
-        unit = "tbx-job-nosuch.service"
-        m = make_mint(FakeInspector(uid=0, cgroup=f"0::/system.slice/{unit}\n"))
-        self.assertRefused(m, addr(unit=unit), "no manifest")
-
-    def test_replay_same_nonce(self):
-        m = make_mint(FakeInspector(uid=0))
-        self.assertIsNotNone(m.handle_credential(None, addr(nonce="aa11")))
-        m.inspector = FakeInspector(uid=0, pid=5555)
-        self.assertRefused(m, addr(nonce="aa11"), "replay")
-
-    def test_replay_same_executor_pid(self):
-        m = make_mint(FakeInspector(uid=0, pid=777))
-        self.assertIsNotNone(m.handle_credential(None, addr(nonce="bb11")))
-        m.inspector = FakeInspector(uid=0, pid=777)
-        self.assertRefused(m, addr(nonce="bb22"), "replay")
-
-    def test_pid_reuse_process_exits_during_check(self):
-        m = make_mint(FakeInspector(uid=0, exits_during_check=True))
-        self.assertRefused(m, addr(), "exited before the check finished")
-
-    def test_pid_reuse_pidfd_names_other_pid(self):
-        m = make_mint(FakeInspector(uid=0, pid=1000, fd_pid=2000))
-        self.assertRefused(m, addr(), "pidfd names pid 2000")
-
-    def test_no_pidfd(self):
-        self.assertRefused(make_mint(FakeInspector(uid=0, pidfd_source="none")), addr(), "cannot pin")
-
-    def test_pidfd_open_fallback_refused_by_default(self):
-        self.assertRefused(make_mint(FakeInspector(uid=0, pidfd_source="pidfd_open")), addr(), "cannot pin")
-        m = make_mint(FakeInspector(uid=0, pidfd_source="pidfd_open"), allow_pidfd_open_fallback=True)
-        self.assertIsNotNone(m.handle_credential(None, addr()))
-
-    def test_wrong_credential_id(self):
-        self.assertRefused(make_mint(FakeInspector(uid=0)), addr(cred="other"), "credential id")
-
-    def test_passwd_mismatch(self):
-        m = make_mint(FakeInspector(uid=0))
-        m.uid_of = lambda user: 1500
-        self.assertRefused(m, addr(), "has uid 1500")
-
-    def test_executor_check(self):
-        m = make_mint(FakeInspector(uid=0, exe="/usr/bin/bash"), expect_executor="/usr/lib/systemd/systemd-executor")
-        self.assertRefused(m, addr(), "is not /usr/lib/systemd/systemd-executor")
-
-    def test_pidfd_closed_on_refusal(self):
-        insp = FakeInspector(uid=5)
-        m = make_mint(insp)
-        m.handle_credential(None, addr())
-        self.assertEqual(insp.closed, [99])
-
-
-class TestMintHappy(unittest.TestCase):
-    def test_rotating_units_reserve_space_for_the_largest_issued_token(self):
-        for size, allowed in ((config.RUN_TOKEN_BYTES, True), (config.RUN_TOKEN_BYTES + 1, False)):
-            with self.subTest(size=size):
-                m = make_mint(FakeInspector(uid=0))
-                job = m.index.for_unit("tbx-job-scores.service")
-                with (patch.object(job, "rotating_credential", "sample"),
-                      patch.object(m, "mint_for", return_value="a" * size)):
-                    self.assertEqual(m.handle_credential(None, addr()) is not None, allowed)
-
-    def test_token_claims(self):
-        m = make_mint(FakeInspector(uid=0))
-        tok = m.handle_credential(None, addr())
-        c = tokens.verify(tok, m.keyset)
-        self.assertEqual(c["sub"], "spiffe://tbx/job/scores")
-        self.assertEqual(c["req_wl"], "tbx-job-scores.service")
-        self.assertEqual(c["txn"], "0123456789abcdef0123456789abcdef")
-        self.assertEqual(c["aud"], "tbx-gw")
-        self.assertEqual(c["iss"], "tbx-mint/tbx")
-        self.assertEqual(c["scope"], "fetch telegram")
-        self.assertEqual(c["uid"], 20010)
-        self.assertEqual(c["exp"] - c["iat"], 900)
-        self.assertEqual(c["tctx"]["telegram"]["topic"], 105)
-        self.assertEqual(c["tctx"]["fetch"]["hosts"], ["scores.example.com"])
-        import jwt as pyjwt
-        h = pyjwt.get_unverified_header(tok)
-        self.assertEqual((h["alg"], h["typ"]), ("EdDSA", "txntoken+jwt"))
-
-    def test_private_host_list(self):
-        """a "@private" list is filled from /etc/tbx/private/<class>.hosts into the token; no
-        readable file means no token (and a refuse line), never a token carrying the bare string."""
-        from unittest import mock
-        m = make_mint(FakeInspector(uid=0))
-        man = m.index.by_class["scores"]
-        man.routes["fetch"] = dict(man.routes["fetch"], hosts="@private")
-        with TmpDir() as d, mock.patch.dict(os.environ, {"TBX_PRIVATE_DIR": d}):   # the test hook (<PREFIX>_PRIVATE_DIR)
-            self.assertIsNone(m.handle_credential(None, addr(nonce="a1")))
-            self.assertEqual(m.log.events[-1]["ev"], "refuse")
-            self.assertIn("private host list", m.log.events[-1]["reason"])
-            with open(os.path.join(d, "scores.hosts"), "w") as f:
-                f.write("scores.example.com\n")
-            m2 = make_mint(FakeInspector(uid=0))          # a fresh mint: the first one remembers that executor pid
-            man2 = m2.index.by_class["scores"]
-            man2.routes["fetch"] = dict(man2.routes["fetch"], hosts="@private")
-            c = tokens.verify(m2.handle_credential(None, addr(nonce="a2")), m2.keyset)
-            self.assertEqual(c["tctx"]["fetch"]["hosts"], ["scores.example.com"])
-        self.assertEqual(man2.routes["fetch"]["hosts"], "@private")
-
-    def test_test_unit_loses_test_without_routes(self):
-        """a class's TEST unit gets no token for the routes in token.test_without (the news job's
-        Telegram line); its other units keep them."""
-        import dataclasses
-        m = make_mint(FakeInspector(uid=0))
-        man = dataclasses.replace(m.index.by_class["scores"], test_without=["telegram"])
-        test = tokens.verify(m.mint_for(man, "tbx-job-scores-test.service"), m.keyset)
-        main = tokens.verify(m.mint_for(man, "tbx-job-scores.service"), m.keyset)
-        self.assertEqual(test["scope"], "fetch")
-        self.assertNotIn("telegram", test["tctx"])
-        self.assertEqual(main["scope"], "fetch telegram")
-        self.assertIn("telegram", main["tctx"])
-
-    def test_manifest_ttl_override(self):
-        insp = FakeInspector(uid=0, cgroup="0::/system.slice/tbx-job-gw-probe.service\n")
-        m = make_mint(insp)
-        c = tokens.verify(m.handle_credential(None, addr(unit="tbx-job-gw-probe.service")), m.keyset)
-        self.assertEqual(c["exp"] - c["iat"], 300)
-
-    def test_random_txn_when_no_invocation(self):
-        m = make_mint(FakeInspector(uid=0))
-        m.invocation_id = lambda u: None
-        c = tokens.verify(m.handle_credential(None, addr()), m.keyset)
-        self.assertEqual(len(c["txn"]), 32)
-
-    def test_templated_slice(self):
-        m = make_mint(FakeInspector(uid=0, cgroup="0::/tbx.slice/operator-jobs.slice/tbx-job-scores.service\n"))
-        self.assertIsNotNone(m.handle_credential(None, addr()))
-
-    def test_end_to_end_socket_delivery(self):
-        """systemd reads until EOF: the token arrives whole over a real socket (inspector faked to root)."""
-        with TmpDir() as d:
-            mint = make_mint(FakeInspector(uid=0))
-            with _running_mint(mint, d) as (mint_path, refresh_path):
-                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as c:
-                    c.settimeout(3)
-                    c.bind(addr(nonce=os.urandom(8).hex()))
-                    c.connect(mint_path)
-                    with c.makefile("rb") as stream:
-                        buf = stream.read()
-                self.assertEqual(oct(os.stat(mint_path).st_mode & 0o777), "0o600")
-                self.assertEqual(oct(os.stat(refresh_path).st_mode & 0o777), "0o666")
-            self.assertEqual(tokens.verify(buf.decode(), mint.keyset)["uid"], 20010)
-
-
-class TestRefreshNarrow(unittest.TestCase):
+class TestMint(unittest.TestCase):
     def setUp(self):
-        self.now = [1_800_000_000.0]
-        self.m = make_mint(FakeInspector(uid=0), clock=lambda: self.now[0])
-        self.tok = self.m.handle_credential(None, addr())
-        self.c = tokens.verify(self.tok, self.m.keyset, now=self.now[0])
+        self.job = reporter()
+        self.door = reports_door()
+        self.catalog = {self.door.name: self.door}
+        self.installed = {self.job.job_class: self.job}
+        self.clock = 1_800_000_000
+        self.mint = Mint(signer(), lambda: ManifestIndex(self.installed), as_executor(self.job.unit),
+                         invocation_id=lambda _: "ab" * 16, uid_of=lambda _: self.job.uid, log=quiet_log(),
+                         clock=lambda: self.clock, catalog=lambda: self.catalog)
 
-    def test_refresh_same_uid(self):
-        self.now[0] += 600
-        r = self.m.handle_request(20010, {"op": "refresh", "token": self.tok})
-        c2 = tokens.verify(r["token"], self.m.keyset, now=self.now[0])
-        self.assertEqual(c2["txn"], self.c["txn"])
-        self.assertEqual(c2["scope"], self.c["scope"])
-        self.assertGreater(c2["exp"], self.c["exp"])
-        self.assertNotEqual(c2["jti"], self.c["jti"])
+    def claims(self, token):
+        return tokens.verify(token, self.mint.keyset, now=self.clock)
 
-    def _reinstall(self, **changes):
-        """The index as the mint sees it after install-class rewrote class scores with `changes` and restarted it."""
-        ms = dict(self.m.index.by_class)
-        ms["scores"] = dataclasses.replace(ms["scores"], **changes)
-        self.m.index = ManifestIndex(ms)
+    def runpass(self, unit=None):
+        unit = unit or self.job.unit
+        self.mint.inspector = as_executor(unit)
+        token = self.mint.handle_credential(None, addr(unit))
+        self.assertIsNotNone(token, self.mint.log.events)
+        return token
 
-    def test_refresh_follows_a_narrowed_manifest(self):
-        """A withdrawn host and a withdrawn route are gone from the next refresh, not at the end of the 8 h chain."""
-        routes = copy.deepcopy(self.m.index.by_class["scores"].routes)
-        routes["fetch"]["hosts"] = ["api.example.org"]
-        del routes["telegram"]
-        self._reinstall(routes=routes)
-        self.now[0] += 600
-        c2 = tokens.verify(self.m.handle_request(20010, {"op": "refresh", "token": self.tok})["token"],
-                           self.m.keyset, now=self.now[0])
-        self.assertEqual(c2["scope"], "fetch")
-        self.assertEqual(set(c2["tctx"]), {"fetch"})
-        self.assertEqual(c2["tctx"]["fetch"]["hosts"], ["api.example.org"])
-        self.assertEqual(c2["txn"], self.c["txn"])
-        self.assertEqual(c2["rat"], self.c["rat"])
+    def test_executor_identity_replay_and_pinned_pid(self):
+        unit = self.job.unit
+        for inspector, address, why in (
+            (as_executor(unit, uid=20001), addr(unit), "is not 0"),
+            (as_executor("other.service"), addr(unit), "is in other.service"),
+            (as_executor("unknown.service"), addr("unknown.service"), "no manifest"),
+            (as_executor(unit, fd_pid=1), addr(unit), "pidfd names pid"),
+            (as_executor(unit, exits_during_check=True), addr(unit), "exited before"),
+            (as_executor(unit, pidfd_source="pidfd_open"), addr(unit), "cannot pin"),
+            (as_executor(unit), addr(unit, cred="wrong"), "credential id"),
+        ):
+            with self.subTest(why=why):
+                self.mint.inspector = inspector
+                self.assertIsNone(self.mint.handle_credential(None, address))
+                self.assertIn(why, self.mint.log.events[-1]["reason"])
+                if why != "credential id":
+                    self.assertEqual(inspector.closed, [99])
+        self.runpass()
+        for pid, nonce in ((9000, "1a2b3c4d5e6f7a8b"), (4242, "b1a2")):
+            self.mint.inspector = as_executor(unit, pid=pid)
+            self.assertIsNone(self.mint.handle_credential(None, addr(unit, nonce=nonce)))
+            self.assertIn("replay", self.mint.log.events[-1]["reason"])
 
-    def test_refresh_never_extends_a_shortened_chain(self):
-        self._reinstall(max_lifetime=1200)
-        self.now[0] += 800
-        r2 = self.m.handle_request(20010, {"op": "refresh", "token": self.tok})["token"]
-        c2 = tokens.verify(r2, self.m.keyset, now=self.now[0])
-        self.assertEqual(c2["exp"], self.c["rat"] + 1200)
-        self.now[0] = self.c["rat"] + 1202     # inside the verify leeway of c2, past the shortened chain
-        with self.assertRaisesRegex(Refused, "maximum lifetime"):
-            self.m.handle_request(20010, {"op": "refresh", "token": r2})
+    def test_systemd_address_and_nested_cgroup(self):
+        unit = self.job.unit
+        self.assertEqual(parse_systemd_address(addr(unit)).unit, unit)
+        self.assertEqual(unit_from_cgroup(f"0::/system.slice/work.slice/{unit}\n"), unit)
+        self.assertIsNone(unit_from_cgroup("0::/user.slice/user@1500.service/session-1.scope\n"))
+        for address in (f"/unit/{unit}/run-token", b"\0abc/unit/../../etc.service/run-token", b"\0zzz/unit/x.service/run-token"):
+            with self.assertRaises(PeerError):
+                parse_systemd_address(address)
 
-    def test_refresh_of_narrowed_token_checks_the_current_grant(self):
-        r = self.m.handle_request(20010, {"op": "narrow", "token": self.tok, "scope": ["fetch"]})
-        # still inside the grant: refreshes and stays narrow
-        c = tokens.verify(self.m.handle_request(20010, {"op": "refresh", "token": r["token"]})["token"],
-                          self.m.keyset, now=self.now[0])
-        self.assertEqual(c["scope"], "fetch")
-        self.assertIn("act", c)
-        routes = copy.deepcopy(self.m.index.by_class["scores"].routes)
-        routes["fetch"]["hosts"] = ["api.example.org"]
-        self._reinstall(routes=routes)
-        with self.assertRaisesRegex(Refused, "grant changed"):
-            self.m.handle_request(20010, {"op": "refresh", "token": r["token"]})
+    def test_job_and_test_passes_bind_concrete_rows_and_opaque_params(self):
+        run = self.claims(self.runpass())
+        self.mint.inspector = as_executor(self.job.test_unit, pid=8484)
+        test = self.claims(self.mint.handle_credential(None, addr(self.job.test_unit, nonce="ace")))
+        self.assertEqual((run["sub"], run["req_wl"], run["uid"], run["txn"]),
+                         (self.job.sub, self.job.unit, self.job.uid, "ab" * 16))
+        self.assertEqual(test["req_wl"], self.job.test_unit)
+        self.assertEqual(run["scope"], "reports")
+        self.assertEqual(run["tctx"], {"reports": {"rows": ["reports-read", "reports-publish"],
+                                                 "params": self.job.tctx_for(self.job.unit)["reports"]["params"]}})
+        self.assertEqual(test["tctx"]["reports"]["rows"], ["reports-read"])
+        self.assertEqual(test["tctx"]["reports"]["params"], run["tctx"]["reports"]["params"])
+        self.assertEqual(run["drev"], {"reports": tokens.door_version(self.door)})
 
-    def test_refresh_refused_when_the_unit_left_the_class(self):
-        tok = self.m.signer.sign(dict(self.c, req_wl="tbx-job-digest.service"))
-        with self.assertRaisesRegex(Refused, "no longer a unit"):
-            self.m.handle_request(20010, {"op": "refresh", "token": tok})
+    def test_session_is_operator_only_and_does_not_refresh(self):
+        self.mint.uid_of = lambda _: 1001
+        for uid in (0, 1002):
+            with self.assertRaises(Refused):
+                self.mint.handle_request(uid, {"op": "issue"})
+        tok = self.mint.handle_request(1001, {"op": "issue"})["token"]
+        claims = self.claims(tok)
+        self.assertEqual((claims["sub"], claims["req_wl"], claims["uid"]), (doors.subject(), doors.SESSION_UNIT, 1001))
+        self.assertIn("reports-delete", claims["tctx"]["reports"]["rows"])
+        with self.assertRaisesRegex(Refused, "session pass"):
+            self.mint.handle_request(1001, {"op": "refresh", "token": tok})
 
-    def test_refresh_after_key_rotation(self):
-        """A token signed by the previous key still refreshes once the mint signs with a new one (the JWKS holds both),
-        and the new token is signed by the new key."""
-        new_signer = signer()
-        both = tokens.KeySet({**self.m.keyset.keys, **new_signer.keyset().keys})
-        m2 = Mint(new_signer, self.m.index, inspector=FakeInspector(uid=0), uid_of=uid_of_examples,
-                  log=quiet_log("mint"), clock=lambda: self.now[0], keyset=both)
-        self.now[0] += 600
-        r = m2.handle_request(20010, {"op": "refresh", "token": self.tok})
-        tokens.verify(r["token"], new_signer.keyset(), now=self.now[0])
+    def test_refresh_reloads_installed_unit_uid_and_door(self):
+        tok = self.runpass()
+        req = {"op": "refresh", "token": tok}
+        with self.assertRaisesRegex(Refused, "caller uid"):
+            self.mint.handle_request(self.job.uid + 1, req)
+        self.installed["reporter"] = reporter(rows=["reports-read"])
+        refreshed = self.claims(self.mint.handle_request(self.job.uid, req)["token"])
+        self.assertEqual(refreshed["tctx"]["reports"]["rows"], ["reports-read"])
+        self.catalog.clear()
+        self.assertEqual(self.claims(self.mint.handle_request(self.job.uid, req)["token"])["scope"], "")
+        self.installed.clear()
+        with self.assertRaisesRegex(Refused, "no longer matches"):
+            self.mint.handle_request(self.job.uid, req)
 
-    def test_refresh_admission_caps_per_uid_and_total(self):
-        a = RefreshAdmission(total=3, per_uid=2)
-        self.assertTrue(a.take(1))
-        self.assertTrue(a.take(1))
-        self.assertFalse(a.take(1))
-        self.assertTrue(a.take(2))
-        self.assertFalse(a.take(3))
-        a.give(1)
-        self.assertTrue(a.take(3))
-        self.assertFalse(a.take(1))
+    def test_narrow_can_only_remove_rows_and_refresh_cannot_expand_it(self):
+        old = self.runpass()
+        req = {"op": "narrow", "token": old, "scope": ["reports"],
+               "tctx": {"reports": {"rows": ["reports-publish"]}}}
+        tok = self.mint.handle_request(self.job.uid, req)["token"]
+        self.clock += 10
+        refresh = {"op": "refresh", "token": tok}
+        nxt = self.claims(self.mint.handle_request(self.job.uid, refresh)["token"])
+        self.assertEqual(nxt["tctx"]["reports"]["rows"], ["reports-publish"])
+        self.assertEqual(nxt["txn"], self.claims(old)["txn"])
+        for ctx in ({"rows": ["reports-delete"]}, {"params": {"selection": {"pinned": False}}}):
+            with self.assertRaises(Refused):
+                self.mint.handle_request(self.job.uid, {**req, "tctx": {"reports": ctx}})
+        self.installed["reporter"] = reporter(rows=["reports-read"])
+        with self.assertRaisesRegex(Refused, "no longer fits"):
+            self.mint.handle_request(self.job.uid, refresh)
 
-    def test_refresh_socket_over_the_cap_closes_without_a_thread(self):
-        with TmpDir() as d:
-            self.m.inspector = PeerInspector()
-            with _running_mint(self.m, d, RefreshAdmission(per_uid=0)) as (_, refresh_path):
-                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as c:
-                    c.settimeout(3)
-                    c.connect(refresh_path)
-                    got = c.recv(4096)
-                # The refusal is logged before EOF; teardown can log an unrelated accept error.
-                self.assertEqual(got, b"")
-                self.assertIn("too many open requests", self.m.log.events[-1]["reason"])
+    def test_previous_signing_key_refreshes_without_extending_chain(self):
+        original = self.runpass()
+        old = self.claims(original)
+        new = signer()
+        self.mint.keyset.keys.update(new.keyset().keys)
+        self.mint.signer = new
+        # Rotate while the old pass is live; a newly shortened lifetime caps its replacement.
+        self.clock = old["iat"] + 10
+        self.job.max_lifetime = 30
+        updated = self.mint.handle_request(self.job.uid, {"op": "refresh", "token": original})["token"]
+        self.assertEqual(self.claims(updated)["exp"], old["rat"] + 30)
+        self.assertEqual(tokens.verify(updated, new.keyset(), now=self.clock)["uid"], self.job.uid)
 
-    def test_refresh_other_uid_refused(self):
-        with self.assertRaises(Refused):
-            self.m.handle_request(20030, {"op": "refresh", "token": self.tok})
+    @unittest.skipIf(os.getuid() == 0, "requires an unprivileged kernel peer")
+    def test_spoofed_executor_address_does_not_override_kernel_uid(self):
+        self.mint.inspector = PeerInspector()
+        with TmpDir() as d, running_mint(self.mint, d) as (mint_path, _):
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+                client.settimeout(2)
+                client.bind(addr(self.job.unit, nonce=os.urandom(8).hex()))
+                client.connect(mint_path)
+                self.assertEqual(client.recv(128), b"")
+        self.assertIn("is not 0", self.mint.log.events[-1]["reason"])
 
-    def test_refresh_expired_refused(self):
-        self.now[0] += 2000
-        with self.assertRaisesRegex(Refused, "expired"):
-            self.m.handle_request(20010, {"op": "refresh", "token": self.tok})
+    def test_systemd_receives_entire_pass_to_eof(self):
+        with TmpDir() as d, running_mint(self.mint, d) as (mint_path, _):
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+                client.settimeout(2)
+                client.bind(addr(self.job.unit, nonce=os.urandom(8).hex()))
+                client.connect(mint_path)
+                with client.makefile("rb") as stream:
+                    token = stream.read().decode()
+        self.assertEqual(self.claims(token)["uid"], self.job.uid)
 
-    def test_refresh_forged_refused(self):
-        other = signer()
-        bad = other.sign(dict(self.c))
-        with self.assertRaisesRegex(Refused, "unknown kid"):
-            self.m.handle_request(20010, {"op": "refresh", "token": bad})
-
-    def test_refresh_chain_capped(self):
-        tok = self.tok
-        for _ in range(40):
-            self.now[0] += 800
-            try:
-                tok = self.m.handle_request(20010, {"op": "refresh", "token": tok})["token"]
-            except Refused as e:
-                self.assertIn("maximum lifetime", str(e))
-                break
-        else:
-            self.fail("refresh chain never ended")
-        self.assertLessEqual(self.now[0] - self.c["rat"], 8 * 3600 + 800)
-
-    def test_narrow_subset(self):
-        r = self.m.handle_request(20010, {"op": "narrow", "token": self.tok, "scope": ["telegram"],
-                                         "tctx": {"telegram": {"max_bytes": 500}}, "ttl": 120})
-        c = tokens.verify(r["token"], self.m.keyset, now=self.now[0])
-        self.assertEqual(c["scope"], "telegram")
-        self.assertEqual(set(c["tctx"]), {"telegram"})
-        self.assertEqual(c["tctx"]["telegram"]["max_bytes"], 500)
-        self.assertEqual(c["tctx"]["telegram"]["topic"], 105)
-        self.assertEqual(c["txn"], self.c["txn"])
-        self.assertEqual(c["act"]["sub"], self.c["sub"])
-        self.assertEqual(c["act"]["jti"], self.c["jti"])
-        self.assertEqual(c["exp"] - c["iat"], 120)
-        # narrow again: act chain grows
-        r2 = self.m.handle_request(20010, {"op": "narrow", "token": r["token"], "scope": ["telegram"]})
-        c2 = tokens.verify(r2["token"], self.m.keyset, now=self.now[0])
-        self.assertEqual(c2["act"]["act"]["jti"], self.c["jti"])
-        self.assertLessEqual(c2["exp"], c["exp"])
-
-    def test_narrow_cannot_widen(self):
-        cases = [
-            {"scope": ["telegram", "anthropic"]},
-            {"scope": ["telegram"], "tctx": {"telegram": {"max_bytes": 99999}}},
-            {"scope": ["telegram"], "tctx": {"telegram": {"topic": 109}}},
-            {"scope": ["fetch"], "tctx": {"fetch": {"hosts": ["evil.example"]}}},
-            {"scope": ["telegram"], "tctx": {"telegram": {"new_key": 1}}},
-            {"scope": ["telegram"], "tctx": {"fetch": {"hosts": ["scores.example.com"]}}},
-            # the gate reads a cap of 0 as its own default (16 MiB) and an empty list as "no limit" for some verbs
-            {"scope": ["fetch"], "tctx": {"fetch": {"max_bytes": 0}}},
-            {"scope": ["fetch"], "tctx": {"fetch": {"max_bytes": -1}}},
-            {"scope": ["fetch"], "tctx": {"fetch": {"max_bytes": 1.5}}},
-            {"scope": ["fetch"], "tctx": {"fetch": {"hosts": []}}},
-        ]
-        for extra in cases:
-            with self.assertRaises(Refused, msg=extra):
-                self.m.handle_request(20010, {"op": "narrow", "token": self.tok, **extra})
-
-    def test_narrow_cannot_empty_the_model_list(self):
-        """An empty anthropic.models reads as "any model" at the gate (gate/verbs.py anthropic), so a narrow to [] would
-        widen a one-model grant to every model."""
-        parent = dict(self.c, scope="anthropic", tctx={"anthropic": {"models": ["cheap-model"], "max_bytes": 500000}})
-        with self.assertRaisesRegex(tokens.TokenError, "may not be emptied"):
-            tokens.narrowed_claims(parent, ["anthropic"], {"anthropic": {"models": []}}, None, now=int(self.now[0]))
-        with self.assertRaisesRegex(tokens.TokenError, "positive integer"):
-            tokens.narrowed_claims(parent, ["anthropic"], {"anthropic": {"max_bytes": 0}}, None, now=int(self.now[0]))
-        ok = tokens.narrowed_claims(parent, ["anthropic"], {"anthropic": {"max_bytes": 1000}}, None, now=int(self.now[0]))
-        self.assertEqual(ok["tctx"]["anthropic"], {"models": ["cheap-model"], "max_bytes": 1000})
-
-    def test_narrow_ttl_capped_by_parent(self):
-        self.now[0] += 800
-        r = self.m.handle_request(20010, {"op": "narrow", "token": self.tok, "scope": ["fetch"], "ttl": 3600})
-        c = tokens.verify(r["token"], self.m.keyset, now=self.now[0])
-        self.assertLessEqual(c["exp"], self.c["exp"])
-
-    def test_narrow_other_uid_refused(self):
-        with self.assertRaises(Refused):
-            self.m.handle_request(0, {"op": "narrow", "token": self.tok, "scope": ["fetch"]})
-
-    def test_refresh_socket_real_uid(self):
-        """Over a real socket the caller's kernel uid (ours, not 20010) is checked: refused."""
-        with TmpDir() as d:
-            self.m.inspector = PeerInspector()
-            with _running_mint(self.m, d) as (_, refresh_path), socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as c:
-                c.settimeout(3)
-                c.connect(refresh_path)
-                c.sendall(json.dumps({"op": "refresh", "token": self.tok}).encode() + b"\n")
-                with c.makefile() as stream:
-                    resp = json.loads(stream.readline())
-            self.assertIn("caller uid", resp["error"])
-
-
-if __name__ == "__main__":
-    unittest.main()
+    def test_refresh_admission_releases_per_uid_capacity(self):
+        slots = RefreshAdmission(total=2, per_uid=1)
+        self.assertTrue(slots.take(1))
+        self.assertFalse(slots.take(1))
+        self.assertTrue(slots.take(2))
+        self.assertFalse(slots.take(3))
+        slots.give(1)
+        self.assertTrue(slots.take(3))

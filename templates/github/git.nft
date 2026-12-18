@@ -1,8 +1,0 @@
-table inet @PREFIX@_github
-delete table inet @PREFIX@_github
-table inet @PREFIX@_github {
-    chain output {
-        type filter hook output priority filter; policy accept;
-        oifname "lo" ip daddr 127.0.0.1 tcp dport @GITHUB_GIT_PORT@ %git-uids% counter drop
-    }
-}

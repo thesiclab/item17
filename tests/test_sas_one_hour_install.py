@@ -5,7 +5,7 @@ from pathlib import Path
 import unittest
 
 from cli import native
-from common import config, paths
+from common import config
 from install import render
 
 REPO = Path(__file__).resolve().parents[1]
@@ -50,71 +50,6 @@ class SasOneHourInstallTests(unittest.TestCase):
         self.assertEqual(elevate['Unit']['OnFailure'], stop_name)
         self.assertEqual(elevate['Service']['Type'], 'notify')
         self.assertEqual(elevate['Service']['KillMode'], 'control-group')
-        self.assertEqual(elevate['Service']['ExecStopPost'], f'{site.python} -IB {site.fw_lib}/sasmode/elevate.py revoke-ssh')
-        self.assertFalse(site.v('sas', 'ssh_certificates'))
-        for name in ('ssh_lease.py', 'ssh_signer.py'):
-            self.assertIn(f'{site.fw_lib}/sasmode/{name}', payload)
         stop = unit(stop_name)
         self.assertEqual(stop['Unit']['Conflicts'], sas_name)
         self.assertEqual(stop['Unit']['After'], sas_name)
-
-    def test_provider_assets_are_staged_with_deadline_watchdog(self):
-        base = native.site_text(REPO, 'nobody').replace('trailcam', 'deskbox')
-        root_only = config.loads(base)
-        root_payload = native.build_install(root_only, REPO, 65534, b'test gateway payload').files
-        unitdir = '/etc/systemd/system'
-        tmpfiles = '/etc/tmpfiles.d/deskbox-sas.conf'
-        for provider, pcrs in (('pass', '7'), ('op', '')):
-            with self.subTest(provider=provider):
-                text = base + f'''
-[vault]
-vaults = {{ work = "{provider}:abc123" }}
-[sas]
-vault_provider = "{provider}"
-vaults = ["work"]
-provider_sha256 = "{'1' * 64}"
-tpm_pcrs = "{pcrs}"
-'''
-                site = config.loads(text)
-                names = paths.table(site)
-                payload = native.build_install(site, REPO, 65534, b'test gateway payload', site_config=text).files
-                lease = names['SAS_UNIT']
-                sweep = names['SAS_SWEEP_UNIT']
-                timer = f'{site.prefix}-sas-stop.timer'
-                self.assertNotIn(tmpfiles, root_payload)
-                self.assertNotIn(f'{unitdir}/{sweep}', root_payload)
-
-                def unit(name):
-                    out = configparser.ConfigParser(interpolation=None, strict=False)
-                    data = payload[f'{unitdir}/{name}']
-                    self.assertNotRegex(data, render.PLACEHOLDER_RE)
-                    out.read_string(data)
-                    self.assertNotIn('Install', out)
-                    return out
-
-                sas = unit(lease)
-                self.assertNotIn(f'{unitdir}/{timer}', payload)
-                self.assertEqual(sas['Service']['WatchdogSignal'], 'SIGKILL')
-                self.assertEqual(sas['Service']['RuntimeDirectoryMode'], '0755')
-                self.assertIn(Path(names['SAS_READ_SOCKET']).parent.name, sas['Service']['RuntimeDirectory'].split())
-                mount, opts = sas['Service']['TemporaryFileSystem'].split(':')
-                self.assertEqual(mount, f"{names['SAS_RUN_DIR']}/provider")
-                self.assertTrue({'noswap', 'noexec', 'nodev', 'nosuid', 'mode=0700'} <= set(opts.split(',')))
-                self.assertEqual(sas['Service']['MemorySwapMax'], '0')
-                self.assertEqual(sas['Service']['ProtectControlGroups'], 'yes')
-                self.assertEqual(sas['Service']['KillMode'], 'control-group')
-                self.assertEqual(sas['Service']['LimitCORE'], '0')
-                self.assertEqual(sas['Service']['PrivateDevices'], 'no' if pcrs else 'yes')
-                sweep_conf = unit(sweep)
-                self.assertEqual(sweep_conf['Unit']['After'], lease)
-                self.assertEqual(sweep_conf['Service']['Type'], 'oneshot')
-                self.assertIn('CAP_CHOWN', sweep_conf['Service']['CapabilityBoundingSet'].split())
-                directories = payload[tmpfiles]
-                self.assertIn(f"d {names['SAS_SWEEP_DIR']} 0700 root root -", directories)
-                self.assertIn(f"d {Path(names['SAS_SWEEP_REPORT']).parent} 0755 root root -", directories)
-                self.assertIn(f"z {names['SAS_SWEEP_REPORT']} 0600 {site.operator} root -", directories)
-                self.assertIn(f"d {names['SAS_AUDIT_DIR']} 0700 root root -", directories)
-                self.assertNotIn(mount, directories)
-                for rel in ('tools/item17', 'cli/main.py', 'sasmode/providers/__init__.py',
-                            f"sasmode/providers/{provider}_cli.py"):
-                    self.assertIn(f'{site.fw_lib}/{rel}', payload)

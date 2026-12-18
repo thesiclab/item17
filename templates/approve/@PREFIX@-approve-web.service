@@ -3,7 +3,7 @@
 # network of its own beyond the socket systemd passes it. The TLS pair comes by credential (tools/approve-cert).
 [Unit]
 Description=@PREFIX_TITLE@ approval page (HTTPS)
-Requires=@PREFIX@-approve-web.socket
+Requires=@PREFIX@-approve-web.socket @PREFIX@-approve.service
 After=@PREFIX@-approve-web.socket @PREFIX@-approve.service
 
 [Service]

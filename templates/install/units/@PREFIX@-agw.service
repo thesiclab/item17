@@ -1,8 +1,6 @@
 # agentgateway, pinned binary via the 'current' symlink (side-by-side upgrades).
-# Fails closed: the nft drop rules must be present before start (pre) and a connect as nobody must
-# be refused after start (post). The 10-minute timer runs `periodic`, which STOPS this unit (and the
-# adapters) when the join is open. BindsTo/PartOf: stopping @PREFIX@-nft stops agentgateway. Credentials come from 10-credentials.conf (written by the installer
-# from the files present under /etc/credstore.encrypted/@PREFIX@-agw/).
+# Before start require the nft rules, and after start confirm a non-gate user cannot connect.
+# The generated door drop-in loads only the immutable named gateway seals that installed doors use.
 [Unit]
 Description=@PREFIX_TITLE@ agentgateway (JWT, CEL, rate limits, credential injection)
 After=network-online.target @PREFIX@-nft.service @PREFIX@-mint.service

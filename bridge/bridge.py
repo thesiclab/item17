@@ -17,8 +17,7 @@ The command runs as a child; its exit code is the bridge's exit code; SIGTERM/SI
 Long-running classes:
   --listen-unix PATH  listen on a Unix socket (mode 0600, the job's own uid) instead of TCP: for a class WITHOUT
                       PrivateNetwork (a chat or web panel service), where a TCP port on the host loopback could be used by
-                      any local process. PATH is in the unit's PrivateTmp. The child gets <PREFIX>_GW=unix:PATH and no
-                      ANTHROPIC_BASE_URL (such a class runs no claude).
+                      any local process. PATH is in the unit's PrivateTmp. The child gets <PREFIX>_GW=unix:PATH.
   --service           recycle: when the refresh chain is about to reach its cap (claims rat + mlt; the mint refuses
                       past it), stop the child with SIGTERM and exit 0; systemd's Restart=always starts the unit again
                       and the mint hands it a fresh chain. Without this a 24/7 job would lose its token after mlt.
@@ -42,16 +41,10 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from common import config, paths  # noqa: E402
+from common.httpmini import HOP_HEADERS, HttpError, Reader, connection_headers, parse_head, send_json  # noqa: E402
 from common.log import Log  # noqa: E402
 
-MAX_HEAD = 32 * 1024
 EX_CONFIG = 78
-HOP_HEADERS = {"connection", "keep-alive", "proxy-connection", "proxy-authorization", "upgrade", "te"}
-
-
-def drop_headers() -> set[str]:
-    """Headers the bridge never forwards: the hop-by-hop ones and the token header (the bridge adds its own token)."""
-    return HOP_HEADERS | {paths.TOKEN_HEADER}
 
 
 def token_exp(tok: str) -> int | None:
@@ -94,12 +87,12 @@ class TokenHolder:
         if not self.refresh_socket:
             return False
         try:
-            s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            s.settimeout(5)
-            s.connect(self.refresh_socket)
-            s.sendall(json.dumps({"op": "refresh", "token": self.get()}).encode() + b"\n")
-            resp = json.loads(s.makefile().readline() or "{}")
-            s.close()
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+                s.settimeout(5)
+                s.connect(self.refresh_socket)
+                s.sendall(json.dumps({"op": "refresh", "token": self.get()}).encode() + b"\n")
+                with s.makefile("rb") as stream:
+                    resp = json.loads(stream.readline(32769) or b"{}")
         except (OSError, ValueError) as e:
             self.log.event("refresh-failed", reason=type(e).__name__)
             return False
@@ -160,50 +153,38 @@ def _pipe(src: socket.socket, dst: socket.socket) -> None:
 
 
 def rewrite_head(head: bytes, token: str) -> bytes:
-    lines = head.split(b"\r\n")
-    out = [lines[0]]
-    for ln in lines[1:]:
-        if not ln:
-            continue
-        name = ln.split(b":", 1)[0].strip().lower().decode("latin-1")
-        if name in drop_headers():
-            continue
-        out.append(ln)
-    out.append(paths.TOKEN_HEADER_NAME.encode() + b": " + token.encode())
-    out.append(b"Connection: close")
-    return b"\r\n".join(out) + b"\r\n\r\n"
+    method, target, version, headers = parse_head(head)
+    nominated = connection_headers(headers)
+    if nominated & {"content-length", "transfer-encoding", "host"}:
+        raise HttpError(400, "Connection cannot override framing headers")
+    drop = HOP_HEADERS | nominated | {paths.TOKEN_HEADER}
+    out = [f"{method} {target} {version}", *(f"{name}: {value}" for name, value in headers if name not in drop),
+           f"{paths.TOKEN_HEADER_NAME}: {token}", "Connection: close", "", ""]
+    return "\r\n".join(out).encode()
 
 
 def handle(client: socket.socket, gate_path: str, holder: TokenHolder, log: Log) -> None:
     client.settimeout(30)
-    buf = b""
     try:
-        while b"\r\n\r\n" not in buf:
-            if len(buf) > MAX_HEAD:
-                client.sendall(b"HTTP/1.1 431 Request Header Fields Too Large\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
+        reader = Reader(client)
+        head = rewrite_head(reader.read_head(), holder.get())
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as g:
+            try:
+                g.connect(gate_path)
+            except OSError:
+                send_json(client, 502, {"error": "gate unreachable", "hop": "bridge"})
+                log.event("gate-unreachable")
                 return
-            b = client.recv(65536)
-            if not b:
-                return
-            buf += b
-        head, rest = buf.split(b"\r\n\r\n", 1)
-        g = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        try:
-            g.connect(gate_path)
-        except OSError:
-            body = b'{"error":"gate unreachable","hop":"bridge"}'
-            client.sendall(b"HTTP/1.1 502 Bad Gateway\r\nContent-Type: application/json\r\nConnection: close\r\n"
-                           b"Content-Length: " + str(len(body)).encode() + b"\r\n\r\n" + body)
-            log.event("gate-unreachable")
-            return
-        g.settimeout(None)
-        client.settimeout(None)
-        g.sendall(rewrite_head(head, holder.get()) + rest)
-        t = threading.Thread(target=_pipe, args=(client, g), daemon=True)
-        t.start()
-        _pipe(g, client)
-        t.join(1)
-        g.close()
+            client.settimeout(None)
+            g.sendall(head)
+            if reader.buf:
+                g.sendall(reader.buf)
+            t = threading.Thread(target=_pipe, args=(client, g), daemon=True)
+            t.start()
+            _pipe(g, client)
+            t.join(1)
+    except HttpError as e:
+        send_json(client, e.status, {"error": e.msg, "hop": "bridge"})
     except OSError:
         pass
     finally:
@@ -323,10 +304,8 @@ def main(argv=None) -> int:
     gw_env = f"{config.site().env_prefix}_GW"            # I17_GW for prefix i17
     if a.listen_unix:
         env[gw_env] = f"unix:{a.listen_unix}"
-        env.pop("ANTHROPIC_BASE_URL", None)
     else:
         env[gw_env] = f"http://127.0.0.1:{ready.port}"
-        env["ANTHROPIC_BASE_URL"] = f"http://127.0.0.1:{ready.port}/anthropic"
     child = subprocess.Popen(cmd, env=env)
     for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         signal.signal(sig, lambda s, f: child.send_signal(s))

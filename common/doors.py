@@ -1,67 +1,27 @@
-"""Doors (docs/doors.md): one small declarative file per door, and the checks the gateway generator and
-`door doctor` share.
-
-A door lets the operator's session reach one HTTP service through the pipe without ever holding its key:
-
-    session -> mint (a pass for the operator) -> gate (the door's tier rows) -> agentgateway route /<door>/ -> upstream
-
-and agentgateway adds the sealed key as one request header. Every door is built the same way, by `door add`
-(cli/door.py): mint (seal the key), gate (add the tier rows), agentgateway (generate and load the route, TEST).
-
-The file, `/etc/<prefix>/doors/<door>.json` (root 0644), JSON:
-
-    {"v": 1,
-     "door": "open-webui",                      the name: route /open-webui/, sealed credential "open-webui"
-     "service": "Open WebUI admin API",         what it is, for people and the access map
-     "upstream": "http://127.0.0.1:3000",    scheme://host[:port], no path; plain http only to a private or loopback address
-     "auth": {"header": "Authorization", "prefix": "Bearer "},
-     "rows": [{"id": "open-webui-read", "methods": ["GET", "HEAD"], "tier": "free",
-               "action": "Read Open WebUI", "what": "..."},
-              {"id": "open-webui-keys", "methods": ["GET"], "paths": ["*api_key*"], "tier": "window", ...},
-              {"id": "open-webui-write", "methods": ["POST", "PUT", "PATCH", "DELETE"], "tier": "window", ...}],
-     "test": {"method": "GET", "path": "/api/models", "expect": 200},
-     "limits": ["reads that can return a key or secret config need the window too"],
-     "probe": {"path": "/api/v1/users/all", "access": "admin"}}
-
-Rows: every method must have a row without `paths`; a request takes every row whose methods and paths match it, and
-the strictest tier wins. `paths` are lower-case patterns matched against the lower-cased path inside the door
-(`*` matches anything: "/api/v1/configs*", "*api_key*"). A row that allows a write is never Free, except in a
-door marked `"money": true` (the wallet door, docs/wallet.md): a loopback signer whose spending limits are enforced
-on-chain, where the chain, not the window, is the limit. Row ids start with "<door>-". The TEST and
-the probe are reads (GET or HEAD): they never need a touch. `limits` (optional): what does not work through the door,
-one line each, for the access map.
-
-The probe runs at install and its answer is recorded in `<door>.probe.json` for the access map (extensions/item17
-access.ts in Trailcam): {"at", "path", "status", "access", "account"}. `access` is the kind the door file declares
-(e.g. "admin", "read"), recorded only when the probe answers 2xx; `account` names a dotted key of the JSON answer
-whose value is the account the key acts as (e.g. "login").
-
-Standard library only.
-"""
-
+"""The installed v2 HTTP door catalog, shared by mint, gate and gateway."""
 from __future__ import annotations
 
-import fnmatch
-import hashlib
 import ipaddress
 import json
 import os
 import re
 from dataclasses import dataclass, field
+from pathlib import Path
 from urllib.parse import urlsplit
 
-from common import config, paths, tiers
+from common import config, paths, root_files, tiers
 
-VERSION = 1
-NAME_RE = re.compile(r"^[a-z][a-z0-9-]{0,30}$")
-HEADER_RE = re.compile(r"^[A-Za-z0-9-]{1,64}$")
-PICK_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}(\.[A-Za-z0-9_-]{1,64}){0,7}$")
-METHODS = ("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE")
+VERSION = 2
+NAME_RE = re.compile(r"[a-z][a-z0-9-]{0,30}")
+CLASS_RE = re.compile(r"[a-z][a-z0-9-]{1,30}[a-z0-9]")
+SEAL_RE = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}")
+HEADER_RE = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]{1,64}")
+PARAM_RE = re.compile(r"[A-Za-z0-9_.~-]{1,64}")
+HOST_LABEL = re.compile(r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?")
+PATH_RE = re.compile(r"/[A-Za-z0-9._~!$&'()+,=:@/-]*")
+SOCKET_RE = re.compile(r"/run/(?:[A-Za-z0-9_-][A-Za-z0-9._-]*/)+[A-Za-z0-9_-][A-Za-z0-9._-]*\.sock")
+METHODS = ("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS")
 READS = ("GET", "HEAD")
-# names the core routes and the pipe's own services use
-RESERVED = frozenset(("telegram", "anthropic", "fetch", "mcp", "adapt", "approve", "gate", "mint", "agw", "doors"))
-KEYS = frozenset(("v", "door", "service", "upstream", "auth", "rows", "test", "probe", "limits", "money"))
-ROW_KEYS = frozenset(("id", "methods", "paths", "tier", "action", "what"))
 FILE_MAX = 64 * 1024
 SESSION_UNIT = "session"
 
@@ -71,347 +31,322 @@ class DoorError(ValueError):
 
 
 @dataclass(frozen=True)
+class DoorAuth:
+    type: str
+    credential: str | None = None
+    header: str | None = None
+    prefix: str = ""
+    param: str | None = None
+
+
+@dataclass(frozen=True)
+class DoorRow:
+    id: str
+    methods: tuple[str, ...]
+    exact: str | None
+    prefix: str | None
+    tier: str
+    users: tuple[str, ...]
+
+    def matches(self, method: str, path: str) -> bool:
+        return method in self.methods and (path == self.exact if self.exact is not None else
+                                          _within(path, self.prefix))
+
+    def allows(self, job_class: str | None) -> bool:
+        if job_class is None:
+            return "session" in self.users
+        return "jobs" in self.users or f"job:{job_class}" in self.users
+
+
+@dataclass(frozen=True)
 class Door:
     name: str
     service: str
-    host: str              # host:port
-    tls: bool
-    header: str
-    prefix: str
-    rows: tuple
-    test: dict
-    probe: dict | None
+    account: str
+    upstream: str
+    auth: DoorAuth
+    users: tuple[str, ...]
+    rows: tuple[DoorRow, ...]
+    test: dict | None
     doc: dict = field(repr=False, compare=False)
+    enrollment_id: str | None = None
 
-    @property
-    def cred(self) -> str:
-        """The sealed credential's name, in the gateway's credential store."""
-        return self.name
-
-    @property
-    def route(self) -> str:
-        """The agentgateway route's name."""
-        return f"door-{self.name}"
-
-    @property
-    def upstream(self) -> dict:
-        return {"host": self.host, "tls": self.tls}
-
-    def row_ids(self) -> list[str]:
-        return [r["id"] for r in self.rows]
+    def allowed_rows(self, job_class: str | None, selected: list[str] | None = None) -> tuple[DoorRow, ...]:
+        allowed = tuple(r for r in self.rows if r.allows(job_class))
+        if selected is None:
+            return allowed
+        wanted = set(selected)
+        missing = wanted.difference(r.id for r in allowed)
+        if missing:
+            raise DoorError(f"door {self.name}: unknown or disallowed row(s): {', '.join(sorted(missing))}")
+        return tuple(r for r in allowed if r.id in wanted)
 
     def tier_rows(self) -> list[dict]:
-        """The rows `door add` puts in the tier list (common/tiers.py shape)."""
-        return [{"id": r["id"], "area": f"door {self.name}", "action": r["action"], "what": r["what"],
-                 "tier": r["tier"], "fixed": False, "set_by": "operator", "count_14d": None, "history": []}
-                for r in self.rows]
-
-    def rows_for(self, method: str, path: str) -> list[str]:
-        """The row ids a request takes: `path` is the path inside the door (after /<door>)."""
-        low = path.lower()
-        return [r["id"] for r in self.rows
-                if method in r["methods"] and (not r["paths"] or any(fnmatch.fnmatchcase(low, p) for p in r["paths"]))]
+        return [{"id": row.id, "area": f"door {self.name}", "action": row.id,
+                 "what": f"{', '.join(row.methods)} {row.exact or row.prefix}", "tier": row.tier,
+                 "fixed": False, "set_by": "operator", "count_14d": None, "history": []}
+                for row in self.rows]
 
 
-def _text(x, where: str, cap: int = 600) -> str:
-    if not isinstance(x, str) or not x or len(x) > cap or not x.isprintable():
-        raise DoorError(f"{where}: printable text of 1-{cap} characters")
-    return x
+def _within(path: str, prefix: str) -> bool:
+    return path == prefix or path.startswith(prefix.rstrip("/") + "/")
 
 
-def _read_call(c, where: str, keys: frozenset, required: frozenset) -> dict:
-    if not isinstance(c, dict) or not required <= set(c) <= keys:
-        raise DoorError(f"{where}: keys {sorted(required)} (and optionally {sorted(keys - required)})")
-    if c.get("method", "GET") not in READS:
-        raise DoorError(f"{where}: method must be GET or HEAD (a read never needs a touch)")
-    p = c["path"]
-    if not isinstance(p, str) or not p.startswith("/") or len(p) > 512 or any(ord(ch) < 0x21 or ord(ch) > 0x7e for ch in p):
-        raise DoorError(f"{where}: path must start with / and be plain ASCII")
-    return c
+def _keys(doc, required: set[str], optional: set[str], where: str) -> None:
+    if not isinstance(doc, dict) or not required <= doc.keys() <= required | optional:
+        raise DoorError(f"{where}: expected keys {sorted(required)}, optional {sorted(optional)}")
 
 
-def _upstream(u) -> tuple[str, bool]:
-    if not isinstance(u, str):
-        raise DoorError("upstream: scheme://host[:port]")
-    s = urlsplit(u)
-    if s.scheme not in ("http", "https") or not s.hostname or s.path not in ("", "/") or s.query or s.fragment \
-            or s.username or s.password:
-        raise DoorError("upstream: http(s)://host[:port] with no path, query or login")
+def _text(value, where: str, cap: int = 200) -> str:
+    if not isinstance(value, str) or not 1 <= len(value) <= cap or not value.isprintable() or not value.strip():
+        raise DoorError(f"{where}: expected printable text of 1–{cap} characters")
+    return value
+
+
+def validate_path(path: str) -> str:
+    """Accept an unambiguous, case-preserving absolute HTTP path (without the query)."""
+    if not isinstance(path, str) or len(path) > 1024 or not PATH_RE.fullmatch(path) or \
+            "//" in path or any(seg in (".", "..") for seg in path.split("/")):
+        raise DoorError("expected an unambiguous absolute HTTP path")
+    return path
+
+
+def _upstream(value) -> str:
+    if not isinstance(value, str) or not value.isascii() or any(not 0x21 <= ord(c) <= 0x7e for c in value):
+        raise DoorError("upstream: expected a fixed HTTPS origin or a socket under /run")
+    if value.startswith("unix:") and SOCKET_RE.fullmatch(value[5:]) and len(value[5:]) < 108:
+        return value
+    if not value.startswith("https://") or any(c in value[8:] for c in "/?#@%\\"):
+        raise DoorError("upstream: expected https://host[:port] or unix:/run/<dir>/<name>.sock")
     try:
-        port = s.port or (443 if s.scheme == "https" else 80)
-    except ValueError:
-        raise DoorError("upstream: bad port") from None
-    if s.scheme == "http":
-        try:
-            ip = ipaddress.ip_address(s.hostname)
-        except ValueError:
-            ip = None
-        if ip is None or not (ip.is_private or ip.is_loopback):
-            raise DoorError("upstream: plain http only to a private or loopback address (the key would cross the "
-                            "internet unencrypted)")
-    host = f"[{s.hostname}]" if ":" in s.hostname else s.hostname
-    return f"{host}:{port}", s.scheme == "https"
+        url = urlsplit(value)
+        port = url.port
+        if port is not None and not 1 <= port <= 65535 or value.endswith(":"):
+            raise ValueError
+        if url.netloc.startswith("["):
+            ipaddress.IPv6Address(url.hostname)
+            if not re.fullmatch(r"\[[0-9A-Fa-f:.]+\](?::[0-9]+)?", url.netloc):
+                raise ValueError
+        else:
+            host = url.hostname or ""
+            if len(host) > 253 or not all(HOST_LABEL.fullmatch(label) for label in host.split(".")):
+                raise ValueError
+    except (ValueError, TypeError):
+        raise DoorError("upstream: invalid HTTPS host or port") from None
+    return value
 
 
-def parse(doc, source: str = "door") -> Door:
-    if not isinstance(doc, dict) or not {"v", "door", "service", "upstream", "auth", "rows", "test"} <= set(doc) <= KEYS:
-        raise DoorError(f"{source}: keys v, door, service, upstream, auth, rows, test (and optionally limits, probe)")
-    if doc["v"] != VERSION or isinstance(doc["v"], bool):
+def _auth(doc) -> DoorAuth:
+    kind = doc.get("type") if isinstance(doc, dict) else None
+    if kind == "none":
+        _keys(doc, {"type"}, set(), "auth")
+        return DoorAuth(kind)
+    if kind not in ("bearer", "header", "query"):
+        raise DoorError("auth.type: expected none, bearer, header or query")
+    required = {"type", "credential"}
+    if kind == "header":
+        required.add("header")
+    elif kind == "query":
+        required.add("param")
+    _keys(doc, required, {"prefix"} if kind == "header" else set(), "auth")
+    credential = doc["credential"]
+    if not isinstance(credential, str) or not SEAL_RE.fullmatch(credential):
+        raise DoorError("auth.credential: expected a sealed credential name")
+    if kind == "bearer":
+        return DoorAuth(kind, credential, "Authorization", "Bearer ")
+    if kind == "query":
+        param = doc["param"]
+        if not isinstance(param, str) or not PARAM_RE.fullmatch(param):
+            raise DoorError("auth.param: expected a plain query parameter name")
+        return DoorAuth(kind, credential, param=param)
+    header = doc["header"]
+    if not isinstance(header, str) or not HEADER_RE.fullmatch(header) or header.lower() in {
+        "connection", "content-length", "host", "keep-alive", "proxy-authenticate", "proxy-authorization",
+        "te", "trailer", "transfer-encoding", "upgrade",
+    } or header.lower().startswith("x-item17-"):
+        raise DoorError("auth.header: expected an end-to-end credential header name")
+    prefix = doc.get("prefix", "")
+    if not isinstance(prefix, str) or len(prefix) > 64 or any(not 0x20 <= ord(c) <= 0x7e for c in prefix):
+        raise DoorError("auth.prefix: expected plain ASCII text")
+    return DoorAuth(kind, credential, header, prefix)
+
+
+def _sequence(value, valid, where: str) -> tuple[str, ...]:
+    if not isinstance(value, list) or not value or not all(isinstance(x, str) and valid(x) for x in value) or \
+            len(set(value)) != len(value):
+        raise DoorError(f"{where}: expected a nonempty list of unique valid values")
+    return tuple(value)
+
+
+def _users(value, where: str) -> tuple[str, ...]:
+    return _sequence(value, lambda s: s in ("session", "jobs") or
+                     (s.startswith("job:") and CLASS_RE.fullmatch(s[4:])), where)
+
+
+def _rows_overlap(a: DoorRow, b: DoorRow) -> bool:
+    if not any(method in b.methods for method in a.methods):
+        return False
+    if a.exact is not None:
+        return b.matches(next(m for m in a.methods if m in b.methods), a.exact)
+    if b.exact is not None:
+        return _within(b.exact, a.prefix)
+    return _within(a.prefix, b.prefix) or _within(b.prefix, a.prefix)
+
+
+def parse(doc, source: str = "door", *, installed: bool = False) -> Door:
+    optional = {"test", "enrollment_id"} if installed else {"test"}
+    _keys(doc, {"v", "door", "service", "account", "upstream", "auth", "users", "rows"}, optional, source)
+    enrollment_id = doc.get("enrollment_id")
+    if "enrollment_id" in doc and (
+        not isinstance(enrollment_id, str) or not re.fullmatch(r"[0-9a-f]{32}", enrollment_id)
+    ):
+        raise DoorError(f"{source}: invalid enrollment ID")
+    if type(doc["v"]) is not int or doc["v"] != VERSION:
         raise DoorError(f"{source}: v must be {VERSION}")
     name = doc["door"]
-    if not isinstance(name, str) or not NAME_RE.fullmatch(name) or name in RESERVED:
-        raise DoorError(f"{source}: door must be [a-z][a-z0-9-]{{0,30}} and not one of {sorted(RESERVED)}")
-    where = f"door {name}"
-    service = _text(doc["service"], f"{where}: service", 200)
-    host, tls = _upstream(doc["upstream"])
-    money = doc.get("money", False)
-    if money is not False and (money is not True or tls or not host.startswith(("127.", "[::1]"))):
-        raise DoorError(f"{where}: money is true only for a loopback signer whose limits the chain enforces "
-                        "(docs/wallet.md)")
-    auth = doc["auth"]
-    if not isinstance(auth, dict) or not {"header"} <= set(auth) <= {"header", "prefix"} or \
-            not isinstance(auth["header"], str) or not HEADER_RE.fullmatch(auth["header"]) or \
-            not isinstance(auth.get("prefix", ""), str) or len(auth.get("prefix", "")) > 32 or \
-            not auth.get("prefix", "").isprintable():
-        raise DoorError(f"{where}: auth is {{\"header\": NAME, \"prefix\": TEXT}}")
-    rows = doc["rows"]
-    if not isinstance(rows, list) or not 1 <= len(rows) <= 8:
-        raise DoorError(f"{where}: rows is a list of 1-8 rows")
-    out, ids, bare = [], set(), set()
-    for r in rows:
-        if not isinstance(r, dict) or not ROW_KEYS - {"paths"} <= set(r) <= ROW_KEYS:
-            raise DoorError(f"{where}: a row has id, methods, tier, action, what (and optionally paths)")
-        rid = r["id"]
-        if not isinstance(rid, str) or not tiers.ID_RE.fullmatch(rid) or not rid.startswith(name + "-") or rid in ids:
-            raise DoorError(f"{where}: row ids are unique tier ids starting with {name}-")
+    if not isinstance(name, str) or not NAME_RE.fullmatch(name):
+        raise DoorError(f"{source}: invalid door name")
+    service = _text(doc["service"], "service")
+    account = _text(doc["account"], "account")
+    upstream = _upstream(doc["upstream"])
+    auth = _auth(doc["auth"])
+    users = _users(doc["users"], "users")
+    if not isinstance(doc["rows"], list) or not doc["rows"]:
+        raise DoorError("rows: expected a nonempty list")
+    rows, ids = [], set()
+    for value in doc["rows"]:
+        _keys(value, {"id", "methods", "path", "tier"}, {"users"}, "row")
+        rid = value["id"]
+        if not isinstance(rid, str) or not tiers.ID_RE.fullmatch(rid) or not rid.startswith(name + "-") or \
+                len(rid) <= len(name) + 1 or rid in ids:
+            raise DoorError(f"row.id: expected a unique ID starting with {name}-")
         ids.add(rid)
-        ms = r["methods"]
-        if not isinstance(ms, list) or not ms or len(set(ms)) != len(ms) or not set(ms) <= set(METHODS):
-            raise DoorError(f"{where}: row {rid}: methods from {list(METHODS)}")
-        if r["tier"] not in tiers.TIERS:
-            raise DoorError(f"{where}: row {rid}: tier is one of {list(tiers.TIERS)}")
-        if r["tier"] == "free" and not set(ms) <= set(READS) and not money:
-            raise DoorError(f"{where}: row {rid}: a row that allows a write is never free")
-        ps = r.get("paths", [])
-        if not isinstance(ps, list) or len(ps) > 16 or not all(
-                isinstance(p, str) and p[:1] in ("/", "*") and 1 <= len(p) <= 256 and p.isascii() and p.isprintable()
-                and p == p.lower() for p in ps):
-            raise DoorError(f"{where}: row {rid}: paths are lower-case path patterns (* matches anything) "
-                            "starting with / or *")
-        if not ps:
-            bare |= set(ms)
-        out.append({"id": rid, "methods": list(ms), "paths": list(ps), "tier": r["tier"],
-                    "action": _text(r["action"], f"{where}: row {rid}: action"),
-                    "what": _text(r["what"], f"{where}: row {rid}: what")})
-    if bare != set(METHODS):
-        raise DoorError(f"{where}: methods without a row for every path: {sorted(set(METHODS) - bare)}")
-    test = dict(_read_call(doc["test"], f"{where}: test", frozenset(("method", "path", "expect")), frozenset(("path",))))
-    test.setdefault("method", "GET")
-    test.setdefault("expect", 200)
-    if not isinstance(test["expect"], int) or isinstance(test["expect"], bool) or not 200 <= test["expect"] <= 299:
-        raise DoorError(f"{where}: test.expect is a 2xx status")
-    limits = doc.get("limits", [])
-    if not isinstance(limits, list) or len(limits) > 8:
-        raise DoorError(f"{where}: limits is a list of at most 8 lines")
-    for x in limits:
-        _text(x, f"{where}: a limit", 300)
-    probe = None
-    if "probe" in doc:
-        probe = dict(_read_call(doc["probe"], f"{where}: probe", frozenset(("path", "access", "account")),
-                                frozenset(("path", "access"))))
-        _text(probe["access"], f"{where}: probe.access", 60)
-        if "account" in probe and (not isinstance(probe["account"], str) or not PICK_RE.fullmatch(probe["account"])):
-            raise DoorError(f"{where}: probe.account is a dotted key of the answer")
-    return Door(name, service, host, tls, auth["header"], auth.get("prefix", ""), tuple(out), test, probe, doc)
+        methods = _sequence(value["methods"], METHODS.__contains__, f"{rid}.methods")
+        path = value["path"]
+        if not isinstance(path, dict) or set(path) not in ({"exact"}, {"prefix"}):
+            raise DoorError(f"{rid}.path: expected exactly one of exact or prefix")
+        match, target = next(iter(path.items()))
+        validate_path(target)
+        if match == "prefix" and target != "/" and target.endswith("/"):
+            raise DoorError(f"{rid}.path.prefix: no trailing slash except at /")
+        tier = value["tier"]
+        if tier not in tiers.TIERS:
+            raise DoorError(f"{rid}.tier: expected free, window or touch")
+        audience = _users(value["users"], f"{rid}.users") if "users" in value else users
+        if any(u not in users and not (u.startswith("job:") and "jobs" in users) for u in audience):
+            raise DoorError(f"{rid}.users: must narrow the door's users")
+        row = DoorRow(rid, methods, path.get("exact"), path.get("prefix"), tier, audience)
+        if any(_rows_overlap(row, previous) for previous in rows):
+            raise DoorError(f"{rid}: overlapping method and path rows")
+        rows.append(row)
+    test = None
+    if "test" in doc:
+        test = doc["test"]
+        _keys(test, {"method", "path", "expect"}, set(), "test")
+        if test["method"] not in READS:
+            raise DoorError("test.method: expected GET or HEAD")
+        target = _text(test["path"], "test.path", 1024)
+        if any(not 0x21 <= ord(c) <= 0x7e for c in target) or "#" in target:
+            raise DoorError("test.path: expected an HTTP path and optional query")
+        path = validate_path(target.partition("?")[0])
+        if type(test["expect"]) is not int or not 200 <= test["expect"] <= 299:
+            raise DoorError("test.expect: expected a 2xx status")
+        if not any(row.tier == "free" and row.matches(test["method"], path) for row in rows):
+            raise DoorError("test: must match a free read row")
+    return Door(name, service, account, upstream, auth, users, tuple(rows), test, doc, enrollment_id)
 
 
-def loads(data: bytes, source: str = "door") -> Door:
+def _unique_object(pairs: list[tuple]) -> dict:
+    doc = {}
+    for k, v in pairs:
+        if k in doc:
+            raise DoorError(f"duplicate JSON key: {k}")
+        doc[k] = v
+    return doc
+
+
+def loads(data: bytes, source: str = "door", *, installed: bool = False) -> Door:
     if len(data) > FILE_MAX:
         raise DoorError(f"{source}: over {FILE_MAX} bytes")
     try:
-        doc = json.loads(data)
-    except (ValueError, UnicodeDecodeError) as e:
-        raise DoorError(f"{source}: not JSON ({e})") from None
-    return parse(doc, source)
+        doc = json.loads(data, object_pairs_hook=_unique_object)
+    except (ValueError, RecursionError) as exc:
+        raise DoorError(f"{source}: invalid JSON ({exc})") from None
+    return parse(doc, source, installed=installed)
 
 
-def load(path: str) -> Door:
+def load(path: str | os.PathLike, *, installed: bool = False) -> Door:
+    path = os.fspath(path)
+    if installed:
+        with root_files.parent(path) as (directory, filename), root_files.open_file(directory, filename) as f:
+            return _load_named(f, path)
     with open(path, "rb") as f:
-        d = loads(f.read(FILE_MAX + 1), path)
-    if os.path.basename(path) != d.name + ".json":
-        raise DoorError(f"{path}: the file is named after its door ({d.name}.json)")
-    return d
+        return loads(f.read(FILE_MAX + 1), path)
 
 
-def dumps(d: Door) -> bytes:
-    """The bytes `door add` installs: the description as given, sorted keys, one trailing newline."""
-    return (json.dumps(d.doc, indent=2, sort_keys=True) + "\n").encode()
+def _load_named(f, path: str) -> Door:
+    door = loads(f.read(FILE_MAX + 1), path, installed=True)
+    if os.path.basename(path) != door.name + ".json":
+        raise DoorError(f"{path}: expected filename {door.name}.json")
+    return door
 
 
-# ------------------------------------------------------------------ where things live (site config)
+def load_dir(directory: str | os.PathLike, *, trusted: bool = True) -> dict[str, Door]:
+    """Load installed definitions; only an explicit test root may bypass root ownership checks."""
+    path = Path(directory)
+    out = {}
+
+    def definitions(names):
+        return sorted(n for n in names if n.endswith(".json") and not n.endswith(".probe.json"))
+
+    if not trusted:
+        try:
+            names = os.listdir(path)
+        except FileNotFoundError:
+            return out
+        for name in definitions(names):
+            entry = path / name
+            with entry.open("rb") as f:
+                door = _load_named(f, str(entry))
+            out[door.name] = door
+        return out
+
+    try:
+        with root_files.parent(str(path / "catalog")) as (directory_fd, _):
+            scan_fd = os.open(".", os.O_RDONLY | os.O_DIRECTORY, dir_fd=directory_fd)
+            try:
+                names = os.listdir(scan_fd)
+            finally:
+                os.close(scan_fd)
+            for name in definitions(names):
+                with root_files.open_file(directory_fd, name) as f:
+                    door = _load_named(f, str(path / name))
+                out[door.name] = door
+    except FileNotFoundError:
+        if out or os.path.lexists(path):
+            raise
+    return out
+
+
+def dumps(door: Door) -> bytes:
+    return (json.dumps(door.doc, indent=2, sort_keys=True) + "\n").encode()
 
 
 def doors_dir(root: str = "") -> str:
     return root + paths.DOORS_DIR
 
 
-def generic(name: str, host: str, test: str, header: str = "Authorization", prefix: str | None = None) -> Door:
-    """The generic route (`seal NAME --for HOST`): https://HOST, the key in one header (`Bearer ` before it in
-    Authorization), reads Free, writes Window."""
-    if prefix is None:
-        prefix = "Bearer " if header.lower() == "authorization" else ""
-    reads, writes = ["GET", "HEAD"], ["POST", "PUT", "PATCH", "DELETE"]
-    return parse({"v": VERSION, "door": name, "service": f"{host} (generic route)", "upstream": f"https://{host}",
-                  "auth": {"header": header, "prefix": prefix},
-                  "rows": [{"id": f"{name}-read", "methods": reads, "tier": "free", "action": f"Read {host}",
-                            "what": f"GET and HEAD requests to {host} with the sealed key {name}."},
-                           {"id": f"{name}-write", "methods": writes, "tier": "window", "action": f"Change {host}",
-                            "what": f"POST, PUT, PATCH and DELETE requests to {host} with the sealed key {name}."}],
-                  "test": {"method": "GET", "path": test}}, f"seal {name}")
-
-
-def door_names(root: str = "") -> list[str]:
-    """Door names by file name only (no parse): what the gate routes and the mint scopes."""
-    try:
-        names = os.listdir(doors_dir(root))
-    except OSError:
-        return []
-    return sorted(n[:-5] for n in names if n.endswith(".json") and NAME_RE.fullmatch(n[:-5]) and n[:-5] not in RESERVED)
-
-
-def load_door(name: str, root: str = "") -> Door:
-    if not NAME_RE.fullmatch(name):
-        raise DoorError(f"bad door name {name!r}")
-    return load(os.path.join(doors_dir(root), name + ".json"))
-
-
-def load_all(root: str = "") -> tuple[dict[str, Door], list[str]]:
-    """Every door file: (good doors by name, problems with the rest)."""
-    good, bad = {}, []
-    d = doors_dir(root)
-    try:
-        names = sorted(os.listdir(d))
-    except FileNotFoundError:
-        return good, bad
-    for n in names:
-        p = os.path.join(d, n)
-        if n.endswith(".probe.json"):
-            continue
-        if not n.endswith(".json"):
-            bad.append(f"{n}: not a door file")
-            continue
-        try:
-            door = load(p)
-        except (OSError, DoorError) as e:
-            bad.append(f"{n}: {e}")
-            continue
-        good[door.name] = door
-    return good, bad
-
-
 def cred_dir(root: str = "") -> str:
-    """The gateway's sealed credentials (cli/ops.py seal_target "gateway")."""
     return f"{root}{paths.CREDSTORE}/{paths.PREFIX}-agw"
 
 
-def gateway_config(root: str = "") -> str:
-    return root + paths.AGW_CONFIG
-
-
 def record_path(cfg: str) -> str:
-    """The generator's record of the config it last wrote: its SHA-256."""
     return cfg + ".sha256"
-
-
-def probe_path(name: str, root: str = "") -> str:
-    return os.path.join(doors_dir(root), name + ".probe.json")
-
-
-def subject(operator: str | None = None) -> str:
-    """The operator session's identity in a pass (no job class has a ':')."""
-    return config.site().sub_prefix + session_class(operator)
 
 
 def session_class(operator: str | None = None) -> str:
     return f"uid:{operator or config.site().operator}"
 
 
-# ------------------------------------------------------------------ the checks (generator, doctor, door add)
-
-
-def missing(d: Door, tiers_doc: dict | None, root: str = "") -> list[str]:
-    """What door `d` lacks of mint and gate: its sealed credential, its tier rows."""
-    out = []
-    if not os.path.isfile(os.path.join(cred_dir(root), d.cred)):
-        out.append(f"door {d.name}: no sealed credential {cred_dir()}/{d.cred} (the mint step)")
-    if tiers_doc is None:
-        out.append(f"door {d.name}: no tier list {paths.TIERS} (the gate step)")
-    else:
-        have = {r["id"] for r in tiers_doc["rows"]}
-        gone = [i for i in d.row_ids() if i not in have]
-        if gone:
-            out.append(f"door {d.name}: tier rows missing from {paths.TIERS}: {', '.join(gone)} (the gate step)")
-    return out
-
-
-def read_tiers(root: str = "", owner: int = 0) -> tuple[dict | None, str | None]:
-    path = root + paths.TIERS
-    if not os.path.lexists(path):
-        return None, None
-    try:
-        return tiers.read(path, owner), None
-    except tiers.TierError as e:
-        return None, f"tier list {paths.TIERS}: {e.detail or e.reason}"
-
-
-def sha256_file(path: str) -> str | None:
-    try:
-        with open(path, "rb") as f:
-            return hashlib.sha256(f.read()).hexdigest()
-    except FileNotFoundError:
-        return None
-
-
-def edited(root: str = "") -> str | None:
-    """None when the live gateway config is the one the generator last wrote; otherwise why not."""
-    cfg = gateway_config(root)
-    have = sha256_file(cfg)
-    if have is None:
-        return None
-    try:
-        with open(record_path(cfg), encoding="ascii") as f:
-            want = f.read().strip()
-    except FileNotFoundError:
-        return f"{paths.AGW_CONFIG}: no record of the config the generator wrote ({paths.AGW_CONFIG}.sha256)"
-    if have != want:
-        return f"{paths.AGW_CONFIG} was changed after the generator wrote it (a hand edit)"
-    return None
-
-
-def problems(doors: dict[str, Door], core_creds, root: str = "", owner: int = 0) -> list[str]:
-    """Every reason the generator must refuse: a door without its sealed credential or its tier rows, a sealed
-    gateway credential that is neither a door's nor one the core routes use, an unreadable tier list."""
-    out = []
-    tdoc, err = read_tiers(root, owner)
-    if err:
-        out.append(err)
-    for d in doors.values():
-        out += missing(d, tdoc, root)
-    known = {d.cred for d in doors.values()} | set(core_creds)
-    try:
-        sealed = sorted(os.listdir(cred_dir(root)))
-    except FileNotFoundError:
-        sealed = []
-    for c in sealed:
-        if c not in known:
-            out.append(f"sealed credential {c} in {cred_dir()} has no door (a key with no route)")
-    return out
-
-
-def live_routes(root: str = "") -> list[str]:
-    try:
-        with open(gateway_config(root), encoding="utf-8") as f:
-            cfg = json.loads(f.read().partition("\n")[2])
-        return [r["name"] for r in cfg.get("routes", [])]
-    except (OSError, ValueError, KeyError, TypeError):
-        return []
+def subject(operator: str | None = None) -> str:
+    return config.site().sub_prefix + session_class(operator)

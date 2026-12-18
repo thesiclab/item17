@@ -1,332 +1,216 @@
-"""Generated agentgateway config against the REAL pinned binary (vendor/, v1.7.0).
-
-Fake JWKS (fresh Ed25519 key), fake credential files, a fake upstream on 127.0.0.1 that echoes what
-it received. Proves: valid JWT passes and the upstream sees the file credential but not the token;
-absent / bad signature / expired / wrong aud / route not in scope / class not granted are refused;
-the anthropic route forwards Authorization and anthropic-beta unchanged and adds no credential;
-fetch enforces the tctx host list and goes to the static fetch shim; per-class rate limit.
-"""
-
+"""Mint and gate requests against the pinned gateway with real isolated upstream sockets."""
+import base64
+import http.client
 import json
 import os
-import shutil
-import signal
 import socket
+import socketserver
+import ssl
 import subprocess
-import tempfile
 import threading
 import time
 import unittest
-import urllib.error
-import urllib.request
+from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 from agentgateway import gen
-from common import config, tokens
-from tests.helpers import ROOT, example_index
+from common import doors, paths, tokens
+from gate.server import Gate, context_header
+from manifest.schema import ManifestIndex
+from mint.server import Mint
+from tests.helpers import ROOT, TmpDir, quiet_log, signer
+from tests.test_gate import gate_request
+from tests.test_mint import reporter, reports_door
 
-BIN = os.path.join(ROOT, "vendor", "agentgateway-v1.7.0", "agentgateway-linux-amd64")
-HAVE_BIN = os.path.isfile(BIN) and os.access(BIN, os.X_OK)
-SKIP_MSG = f"agentgateway binary not found at {BIN}; run tools/fetch-agentgateway.sh"
-
-FAKE_CREDS = {"telegram-bot-token": "111:FAKE-tg", "tracker-mcp-acme": "FAKE-tracker"}
-
-
-def free_port() -> int:
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    p = s.getsockname()[1]
-    s.close()
-    return p
+BIN = Path(ROOT, "vendor/agentgateway-v1.7.0/agentgateway-linux-amd64")
 
 
-class Echo(BaseHTTPRequestHandler):
-    seen: list = []
+def free_port():
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
 
-    def _any(self):
-        n = int(self.headers.get("content-length") or 0)
-        body = self.rfile.read(n).decode(errors="replace")
-        rec = {"method": self.command, "path": self.path,
-               "headers": {k.lower(): v for k, v in self.headers.items()}, "body": body}
-        Echo.seen.append(rec)
-        out = json.dumps(rec).encode()
+
+class Upstream(BaseHTTPRequestHandler):
+    def _request(self):
+        body = self.rfile.read(int(self.headers.get("content-length", "0")))
+        self.server.seen.append((self.command, self.path, dict((k.lower(), v) for k, v in self.headers.items()), body))
         self.send_response(200)
-        self.send_header("content-type", "application/json")
-        self.send_header("content-length", str(len(out)))
+        self.send_header("content-length", "2")
         self.end_headers()
-        self.wfile.write(out)
+        self.wfile.write(b"ok")
 
-    do_GET = do_POST = do_HEAD = _any
+    do_GET = do_POST = _request
 
-    def log_message(self, *a):
+    def log_message(self, *args):
         pass
 
 
-class Agw:
-    """Run the binary in a tmp dir; always killed in stop()."""
-
-    def __init__(self, cfg: dict, workdir: str):
-        self.dir = workdir
-        self.path = os.path.join(workdir, "agw.yaml")
-        with open(self.path, "w") as f:
-            f.write(gen.render(cfg))
-        self.port = cfg["gateways"][config.site().prefix]["port"]
-        self.proc = None
-        self.logf = None
-        self.log = os.path.join(workdir, "agw.log")
-
-    def validate(self) -> subprocess.CompletedProcess:
-        return subprocess.run([BIN, "-f", self.path, "--validate-only"], capture_output=True, text=True,
-                              timeout=30, cwd=self.dir)
-
-    def start(self):
-        self.logf = open(self.log, "w")
-        self.proc = subprocess.Popen([BIN, "-f", self.path], cwd=self.dir, stdout=self.logf,
-                                     stderr=subprocess.STDOUT, start_new_session=True)
-        deadline = time.time() + 15
-        while time.time() < deadline:
-            if self.proc.poll() is not None:
-                with open(self.log) as f:
-                    raise RuntimeError("agentgateway exited: " + f.read()[-2000:])
-            try:
-                socket.create_connection(("127.0.0.1", self.port), timeout=0.2).close()
-                return
-            except OSError:
-                time.sleep(0.1)
-        self.stop()
-        raise RuntimeError("agentgateway did not listen")
-
-    def stop(self):
-        if self.proc and self.proc.poll() is None:
-            try:
-                os.killpg(self.proc.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            self.proc.wait(5)
-        if self.logf:
-            self.logf.close()
-            self.logf = None
+def alternative(name, auth):
+    return doors.parse({"v": 2, "door": name, "service": name, "account": "reader", "auth": auth,
+                        "users": ["session"], "upstream": f"unix:/run/fixture/{name}.sock",
+                        "rows": [{"id": f"{name}-read", "methods": ["GET"], "path": {"exact": "/read"}, "tier": "free"}]})
 
 
-def req(port, path, method="POST", headers=None, body=b"{}"):
-    r = urllib.request.Request(f"http://127.0.0.1:{port}{path}", data=body if method not in ("GET", "HEAD") else None,
-                               method=method, headers=headers or {})
-    try:
-        with urllib.request.urlopen(r, timeout=10) as resp:
-            data = resp.read()
-            return resp.status, (json.loads(data) if data[:1] == b"{" else data)
-    except urllib.error.HTTPError as e:
-        return e.code, e.read()
-
-
-@unittest.skipUnless(HAVE_BIN, SKIP_MSG)
+@unittest.skipUnless(BIN.is_file() and os.access(BIN, os.X_OK), "fetch the pinned agentgateway binary to run the live hop")
 class TestAgentgatewayLive(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.tmp = tempfile.mkdtemp(prefix="tbxfw-agw-")
-        cls.key = tokens.generate_key()
-        cls.signer = tokens.Signer(cls.key)
-        jwks = os.path.join(cls.tmp, "jwks.json")
-        tokens.write_jwks(jwks, [cls.key.public_key()])
-        creds = os.path.join(cls.tmp, "creds")
-        os.mkdir(creds, 0o700)
-        for k, v in FAKE_CREDS.items():
-            with open(os.path.join(creds, k), "w") as f:
-                f.write(v)
-        cls.up = ThreadingHTTPServer(("127.0.0.1", 0), Echo)
-        threading.Thread(target=cls.up.serve_forever, daemon=True).start()
-        uh = f"127.0.0.1:{cls.up.server_address[1]}"
-        ups = {r: {"host": uh, "tls": False} for r in ("anthropic", "telegram", "adapt", "mcp-tracker")}
-        ups["fetch"] = {"host": uh, "tls": False}  # stands in for adapt/fetch_shim.py
-        from tests.test_agentgateway_gen import with_document_class
-        cls.manifests = with_document_class(example_index().by_class)   # "notes" may sendDocument, scores may not
-        cfg = gen.generate(cls.manifests, port=free_port(), jwks_path=jwks, creds_dir=creds,
-                           readiness="unix:" + os.path.join(cls.tmp, "ready.sock"), upstreams=ups)
-        cls.agw = Agw(cfg, cls.tmp)
-        v = cls.agw.validate()
-        if v.returncode != 0:
-            raise RuntimeError("validate failed: " + v.stdout + v.stderr)
-        cls.validate_out = v.stdout + v.stderr
-        cls.agw.start()
-        cls.port = cls.agw.port
+        cls.tmp = Path(cls.enterClassContext(TmpDir()))
+        # The temporary path keeps this fixture isolated and works without writes to /run.
+        socket_path = cls.tmp / "upstream.sock"
+        upstream = cls.enterClassContext(socketserver.ThreadingUnixStreamServer(str(socket_path), Upstream))
+        tls_server = cls.enterClassContext(ThreadingHTTPServer(("127.0.0.1", 0), Upstream))
+        cert, private = cls.tmp / "loopback.crt", cls.tmp / "loopback.key"
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+                        "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1",
+                        "-addext", "basicConstraints=critical,CA:FALSE",
+                        "-keyout", str(private), "-out", str(cert)], capture_output=True, check=True, timeout=3)
+        tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        tls.load_cert_chain(cert, private)
+        tls_server.socket = tls.wrap_socket(tls_server.socket, server_side=True)
+        cls.seen = []
+        for server in (upstream, tls_server):
+            server.seen = cls.seen
+            worker = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+            worker.start()
+            cls.addClassCleanup(worker.join, 2)
+            cls.addClassCleanup(server.shutdown)
+        raw = [reports_door({"type": "bearer", "credential": "bearer-seal"}),
+               alternative("header", {"type": "header", "credential": "header-seal", "header": "X-Sample", "prefix": "Key "}),
+               alternative("query", {"type": "query", "credential": "query-seal", "param": "key"}),
+               alternative("public", {"type": "none"})]
+        cls.catalog = {door.name: replace(door, upstream=f"unix:{socket_path}") for door in raw}
+        cls.catalog["header"] = doors.parse(dict(cls.catalog["header"].doc,
+                                                upstream=f"https://127.0.0.1:{tls_server.server_address[1]}"))
+        cls.key = signer()
+        jwks = cls.tmp / "jwks.json"
+        tokens.write_jwks(str(jwks), [cls.key.key.public_key()])
+        for seal in ("bearer", "header", "query"):
+            (cls.tmp / f"{seal}-seal").write_text(f"fixture-{seal}")
+        cls.job = reporter()
+        cls.uid = cls.job.uid = os.getuid() or cls.job.uid
+        cls.manifests = {cls.job.job_class: cls.job}
+        idx = ManifestIndex(cls.manifests)
+        cls.mint = Mint(cls.key, lambda: idx, catalog=lambda: cls.catalog, invocation_id=lambda _: None,
+                        uid_of=lambda _: cls.uid, log=quiet_log())
+        cls.port = free_port()
+        cls.address = ("127.0.0.1", cls.port)
+        cfg = gen.generate(cls.manifests, doors=cls.catalog, port=cls.port, jwks_path=str(jwks), creds_dir=str(cls.tmp),
+                           readiness=f"unix:{cls.tmp / 'ready.sock'}")
+        header_route = next(route for route in cfg["routes"] if route["name"] == "header-read")
+        # Trust the ephemeral fixture certificate only in this test config.
+        header_route["backends"][0]["policies"]["backendTLS"]["root"] = str(cert)
+        yaml = cls.tmp / "agw.yaml"
+        yaml.write_text(gen.render(cfg))
+        log = cls.enterClassContext((cls.tmp / "agw.log").open("wb"))
+        proc = subprocess.Popen([BIN, "-f", yaml], cwd=cls.tmp, stdout=log, stderr=subprocess.STDOUT)
 
-    @classmethod
-    def tearDownClass(cls):
-        cls.agw.stop()
-        cls.up.shutdown()
-        cls.up.server_close()
-        shutil.rmtree(cls.tmp, ignore_errors=True)
+        def cleanup():
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(2)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(2)
 
-    def tok(self, cls_="scores", scope=None, tctx=None, aud=None, exp_delta=None, signer=None):
-        m = self.manifests[cls_]
-        c = tokens.build_claims(tokens.MintRequest(cls_, m.unit, m.uid, scope if scope is not None else m.scope,
-                                                   tctx if tctx is not None else m.tctx()))
-        if aud:
-            c["aud"] = aud
-        if exp_delta is not None:
-            c["iat"] = int(time.time()) - 3600
-            c["exp"] = int(time.time()) + exp_delta
-        return (signer or self.signer).sign(c)
+        cls.addClassCleanup(cleanup)
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline and proc.poll() is None:
+            try:
+                with socket.create_connection(cls.address, timeout=0.1):
+                    break
+            except OSError:
+                time.sleep(0.025)
+        else:
+            raise AssertionError((cls.tmp / "agw.log").read_text())
+        options = {"peer_uid": lambda _: cls.uid} if os.getuid() == 0 else {"agw_uid": cls.uid}
+        cls.gate = Gate(cls.key.keyset, cls.address, catalog=lambda: cls.catalog, index=lambda: idx,
+                        operator_uid=lambda: cls.uid, log=quiet_log(), **options)
 
     def setUp(self):
-        Echo.seen.clear()
+        self.seen.clear()
+        self.token = self.mint.mint_for(self.job, self.job.unit)
 
-    # ---------------------------------------------------------------- validity
-
-    def test_validate_only_passes(self):
-        self.assertIn("valid", self.validate_out.lower())
-
-    def test_valid_token_passes_with_file_credential_and_token_stripped(self):
-        st, body = req(self.port, "/telegram/sendMessage", headers={"x-tbx-token": self.tok()},
-                       body=b'{"chat_id":"-1001234567890","text":"ok"}')
-        self.assertEqual(st, 200, body)
-        self.assertEqual(body["path"], "/telegram/sendMessage")
-        self.assertEqual(body["headers"].get("x-telegram-bot-token"), FAKE_CREDS["telegram-bot-token"])
-        self.assertNotIn("x-tbx-token", body["headers"])
-
-    def test_absent_token_refused(self):
-        st, _ = req(self.port, "/telegram/sendMessage")
-        self.assertEqual(st, 401)
-        self.assertEqual(Echo.seen, [])
-
-    def test_bad_signature_refused(self):
-        st, _ = req(self.port, "/telegram/sendMessage",
-                    headers={"x-tbx-token": self.tok(signer=tokens.Signer(tokens.generate_key()))})
-        self.assertEqual(st, 401)
-        head, payload, sig = self.tok().split(".")
-        st, _ = req(self.port, "/telegram/sendMessage", headers={"x-tbx-token": f"{head}.{payload}.{sig[::-1]}"})
-        self.assertEqual(st, 401)
-        self.assertEqual(Echo.seen, [])
-
-    def test_expired_refused(self):
-        st, _ = req(self.port, "/telegram/sendMessage", headers={"x-tbx-token": self.tok(exp_delta=-120)})
-        self.assertEqual(st, 401)
-
-    def test_wrong_aud_refused(self):
-        st, _ = req(self.port, "/telegram/sendMessage", headers={"x-tbx-token": self.tok(aud="someone-else")})
-        self.assertEqual(st, 401)
-
-    def test_token_in_authorization_header_not_accepted(self):
-        st, _ = req(self.port, "/telegram/sendMessage", headers={"Authorization": "Bearer " + self.tok()})
-        self.assertEqual(st, 401)
-
-    def test_route_not_in_scope_refused(self):
-        st, _ = req(self.port, "/telegram/sendMessage", headers={"x-tbx-token": self.tok(scope=["fetch"])})
-        self.assertEqual(st, 403)
-        self.assertEqual(Echo.seen, [])
-
-    def test_class_not_granted_refused_even_with_scope(self):
-        # digest's manifest has no telegram route; a token claiming it anyway fails the sub check
-        st, _ = req(self.port, "/telegram/sendMessage",
-                    headers={"x-tbx-token": self.tok("digest", scope=["telegram"])})
-        self.assertEqual(st, 403)
-
-    def test_verb_not_granted(self):
-        # the sendDocument route exists (class "notes" lists the verb); scores, a sendMessage-only class with the
-        # telegram scope, is refused on it by the class check, not by a missing route (C54)
-        st, body = req(self.port, "/telegram/sendDocument", headers={"x-tbx-token": self.tok("notes")})
-        self.assertEqual(st, 200, body)
-        Echo.seen.clear()
-        st, _ = req(self.port, "/telegram/sendDocument", headers={"x-tbx-token": self.tok()})
-        self.assertEqual(st, 403)
-        self.assertEqual(Echo.seen, [])
-
-    def test_unknown_path_and_method(self):
-        st, _ = req(self.port, "/telegram/setWebhook", headers={"x-tbx-token": self.tok()})
-        self.assertEqual(st, 404)
-        st, _ = req(self.port, "/telegram/sendMessage", method="GET", headers={"x-tbx-token": self.tok()})
-        self.assertEqual(st, 404)
-
-    # ---------------------------------------------------------------- anthropic pass-through
-
-    def test_anthropic_passthrough_unchanged(self):
-        auth = "Bearer FAKE-oauth-held-by-claude"
-        beta = "oauth-2025-04-20,claude-code-20250219"
-        st, body = req(self.port, "/anthropic/v1/messages?beta=true",
-                       headers={"x-tbx-token": self.tok("digest"), "Authorization": auth,
-                                "anthropic-beta": beta, "anthropic-version": "2023-06-01"},
-                       body=b'{"model":"x","messages":[]}')
-        self.assertEqual(st, 200, body)
-        self.assertEqual(body["path"], "/v1/messages?beta=true")
-        h = body["headers"]
-        self.assertEqual(h.get("authorization"), auth)
-        self.assertEqual(h.get("anthropic-beta"), beta)
-        self.assertNotIn("x-api-key", h)
-        self.assertNotIn("x-tbx-token", h)
-        for v in FAKE_CREDS.values():
-            self.assertNotIn(v, json.dumps(h))
-
-    def test_anthropic_count_tokens_and_other_paths(self):
-        hdr = {"x-tbx-token": self.tok("digest"), "Authorization": "Bearer x"}
-        st, body = req(self.port, "/anthropic/v1/messages/count_tokens", headers=hdr)
-        self.assertEqual((st, body["path"]), (200, "/v1/messages/count_tokens"))
-        for p in ("/anthropic/v1/files", "/anthropic/v1/messages/batches", "/anthropic/v1/models"):
-            st, _ = req(self.port, p, headers=hdr)
-            self.assertEqual(st, 404, p)
-
-    def test_anthropic_refused_for_scores(self):
-        st, _ = req(self.port, "/anthropic/v1/messages", headers={"x-tbx-token": self.tok()})
-        self.assertEqual(st, 403)
-
-    # ---------------------------------------------------------------- other routes
-
-    def test_mcp_server_credential(self):
-        t = self.tok("digest")
-        st, b = req(self.port, "/mcp/tracker", headers={"x-tbx-token": t},
-                    body=b'{"jsonrpc":"2.0","id":1,"method":"tools/list"}')
-        self.assertEqual((st, b["path"], b["headers"]["authorization"]), (200, "/mcp", "Bearer FAKE-tracker"))
-        st, _ = req(self.port, "/mcp/tracker", method="GET", headers={"x-tbx-token": t})
-        self.assertEqual(st, 404)
-        st, _ = req(self.port, "/mcp/tracker", headers={"x-tbx-token": self.tok()},
-                    body=b'{"jsonrpc":"2.0","id":1,"method":"tools/list"}')
-        self.assertEqual(st, 403)
-
-    def test_fetch_host_list(self):
-        t = self.tok(tctx={"fetch": {"hosts": ["localhost"], "max_bytes": 1000}, "telegram": {}})
-        st, b = req(self.port, "/fetch/scores/today?x=1", method="GET",
-                    headers={"x-tbx-token": t, "x-tbx-fetch-host": "localhost"})
-        self.assertEqual((st, b["path"]), (200, "/scores/today?x=1"))
-        st, _ = req(self.port, "/fetch/x", method="GET",
-                    headers={"x-tbx-token": t, "x-tbx-fetch-host": "evil.example"})
-        self.assertEqual(st, 403)
-        st, _ = req(self.port, "/fetch/x", method="GET", headers={"x-tbx-token": t})
-        self.assertEqual(st, 403)
-        st, _ = req(self.port, "/fetch/x", method="POST", headers={"x-tbx-token": t, "x-tbx-fetch-host": "localhost"})
-        self.assertEqual(st, 404)
-
-    def test_rate_limit_per_class(self):
-        # gw-probe: requests_per_minute = 5 in its manifest
-        t = self.tok("gw-probe")
-        codes = [req(self.port, "/telegram/sendMessage", headers={"x-tbx-token": t})[0] for _ in range(7)]
-        self.assertEqual(codes[:5], [200] * 5, codes)
-        self.assertEqual(codes[5:], [429, 429], codes)
-        # another class has its own bucket
-        self.assertEqual(req(self.port, "/telegram/sendMessage", headers={"x-tbx-token": self.tok()})[0], 200)
-
-
-@unittest.skipUnless(HAVE_BIN, SKIP_MSG)
-class TestAgentgatewayFetchStatic(unittest.TestCase):
-    """Finding B: the production fetch route is a static backend (the fetch shim on 127.0.0.1:15130),
-    never a dynamic target, and the config still validates on the real binary."""
-
-    def test_fetch_backend_static_and_validates(self):
-        tmp = tempfile.mkdtemp(prefix="tbxfw-agw-")
+    def gateway(self, target, token=None, method="GET", headers=None):
+        c = http.client.HTTPConnection(*self.address, timeout=3)
         try:
-            key = tokens.generate_key()
-            tokens.write_jwks(os.path.join(tmp, "jwks.json"), [key.public_key()])
-            for k, v in FAKE_CREDS.items():
-                with open(os.path.join(tmp, k), "w") as f:
-                    f.write(v)
-            cfg = gen.generate(example_index().by_class, port=free_port(), jwks_path=os.path.join(tmp, "jwks.json"),
-                               creds_dir=tmp, readiness="off")
-            fetch = [r for r in cfg["routes"] if r["name"] == "fetch"][0]
-            self.assertEqual(fetch["backends"], [{"host": "127.0.0.1:15130"}])
-            self.assertNotIn("backend", cfg["config"])
-            v = Agw(cfg, tmp).validate()
-            self.assertEqual(v.returncode, 0, v.stdout + v.stderr)
+            out = {} if headers is None else dict(headers)
+            if token is not None:
+                out[paths.TOKEN_HEADER_NAME] = token
+            c.request(method, target, headers=out)
+            resp = c.getresponse()
+            return resp.status, resp.read()
         finally:
-            shutil.rmtree(tmp, ignore_errors=True)
+            c.close()
 
+    def test_job_crosses_both_checks_without_leaking_pass(self):
+        status, _, data = gate_request(self.gate, "GET", "/reports/reports/q1?x=1", self.token,
+                                       headers={"Authorization": "Bearer forged", context_header(): "forged"})
+        self.assertEqual((status, data), (200, b"ok"))
+        [(method, target, headers, body)] = self.seen
+        self.assertEqual((method, target, body), ("GET", "/reports/q1?x=1", b""))
+        self.assertEqual(headers["authorization"], "Bearer fixture-bearer")
+        self.assertNotIn(paths.TOKEN_HEADER, headers)
+        self.assertNotIn(self.token, headers.values())
+        self.assertEqual(json.loads(base64.urlsafe_b64decode(headers[context_header()])),
+                         self.job.tctx_for(self.job.unit)["reports"]["params"])
 
-if __name__ == "__main__":
-    unittest.main()
+    def test_scope_subject_uid_unit_and_row_each_required_even_if_gate_absent(self):
+        orig = tokens.verify(self.token, self.key.keyset())
+        for patch, target, method in (
+            ({"scope": "reports-extra"}, "/reports/reports", "GET"),
+            ({"sub": tokens.sub_prefix() + "outsider"}, "/reports/reports", "GET"),
+            ({"uid": self.uid + 1}, "/reports/reports", "GET"),
+            ({"req_wl": "outsider.service"}, "/reports/reports", "GET"),
+            ({"req_wl": self.job.test_unit}, "/reports/publish", "POST"),
+            ({"tctx": {"reports": {"rows": ["reports-publish"], "params": {}}}}, "/reports/reports", "GET"),
+            ({"drev": {"reports": "outdated"}}, "/reports/reports", "GET"),
+        ):
+            with self.subTest(claim=list(patch)):
+                self.assertEqual(self.gateway(target, self.key.sign(dict(orig, **patch)), method)[0], 403)
+        self.assertEqual(self.seen, [])
+
+    def test_unknown_method_path_and_bad_signatures_never_reach_upstream(self):
+        claims = tokens.verify(self.token, self.key.keyset())
+        cases = [("/reports/reports-no", self.token, "GET", 404), ("/reports/reports", self.token, "POST", 404),
+                 ("/reports/publish/extra", self.token, "POST", 404), ("/reports/reports", None, "GET", 401),
+                 ("/reports/reports", signer().sign(claims), "GET", 401),
+                 ("/reports/reports", self.key.sign(dict(claims, exp=0)), "GET", 401)]
+        for target, token, method, status in cases:
+            with self.subTest(target=target, method=method, status=status):
+                self.assertEqual(self.gateway(target, token, method)[0], status)
+        self.assertEqual(self.seen, [])
+
+    def test_gateway_refuses_old_config_after_door_change(self):
+        old = self.catalog["reports"]
+        newer = reports_door({"type": "bearer", "credential": "different-seal"})
+        self.catalog["reports"] = replace(newer, upstream=old.upstream)
+        try:
+            self.assertEqual(gate_request(self.gate, "GET", "/reports/reports", self.token)[0], 403)
+            fresh = self.mint.mint_for(self.job, self.job.unit)
+            status, headers, _ = gate_request(self.gate, "GET", "/reports/reports", fresh)
+            self.assertEqual(status, 403)
+            self.assertEqual(headers[paths.HOP_HEADER_NAME.lower()], "agentgateway")
+        finally:
+            self.catalog["reports"] = old
+        self.assertEqual(self.seen, [])
+
+    def test_header_query_and_no_credential_routes(self):
+        session = self.mint.handle_request(self.uid, {"op": "issue"})["token"]
+        self.assertEqual(gate_request(self.gate, "GET", "/header/read", self.token)[0], 403)
+        self.assertEqual(self.gateway("/header/read", self.token)[0], 403)
+        self.assertEqual(self.seen, [])
+        status, _, data = gate_request(self.gate, "GET", "/header/read", session, headers={"x-sample": "forged"})
+        self.assertEqual((status, data), (200, b"ok"))
+        self.assertEqual(self.seen[-1][1], "/read")
+        self.assertEqual(self.seen[-1][2]["x-sample"], "Key fixture-header")
+        self.assertEqual(self.gateway("/query/read?%6bey=wrong&key=also-wrong&limit=1", session), (200, b"ok"))
+        self.assertEqual(parse_qs(urlsplit(self.seen[-1][1]).query), {"key": ["fixture-query"], "limit": ["1"]})
+        self.assertEqual(self.gateway("/public/read", session), (200, b"ok"))
+        self.assertNotIn("authorization", self.seen[-1][2])
+        for _, _, headers, _ in self.seen:
+            self.assertNotIn(paths.TOKEN_HEADER, headers)

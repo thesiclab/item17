@@ -55,9 +55,9 @@ BATCH_MAX = 20
 BATCH_KINDS = ("touch", "window-open")
 BATCH_KEEP_S = 300             # how long the batch's counter is remembered (every member record lives at most 300 s)
 
-KINDS = ("touch", "window-open", "tier-change", "key-add", "key-remove", "sas-on")
+KINDS = ("touch", "window-open", "key-add", "key-remove", "sas-on")
 GATE_KINDS = KINDS
-SUBJECT_KINDS = ("touch", "window-open", "tier-change", "key-add", "sas-on")
+SUBJECT_KINDS = ("touch", "window-open", "key-add", "sas-on")
 SAS_CARD_TEXT = {
     "full": ("For one hour your agent is root on this laptop. It can read sealed keys and change anything, and changes "
              "can last after the hour ends. Everything is logged."),
@@ -174,11 +174,9 @@ MASTER = Credential(id="master", label="master", kind="master", alg=0, spki_der=
 class Expect:
     """What the executor computed itself for this request. Fields not used by the record's kind stay None.
 
-    tier-change: tier_now (the row's tier in tiers.json now), fixed (the row is a fixed row)
     touch:  fixed (the action's row is fixed, or unknown: True); read only for a batch proof, which needs False
     window-open, key-add, key-remove: nothing
     """
-    tier_now: str | None = None
     fixed: bool | None = None
 
 
@@ -261,9 +259,6 @@ def subject_id8(subject) -> str:
     return hashlib.sha256(canon.canonical(subject)).hexdigest()[:8]
 
 
-def tier_rank(t: str) -> int:
-    return TIERS.index(t)
-
 
 # ------------------------------------------------------------------ envelope and record (step 1)
 
@@ -278,7 +273,6 @@ class Envelope:
     new_key: dict | None
     desk_sig: bytes | None = None
     batch: list | None = None        # the member challenges (raw 32 bytes each) of a batch proof, in order
-    prf: str | None = field(default=None, repr=False)  # vault Sas On only, consumed in memory
 
 
 def _printable(s, lo: int, hi: int) -> bool:
@@ -326,14 +320,6 @@ def parse_envelope(b: bytes) -> Envelope:
         new_key = nk
     batch = parse_batch(proof["batch"]) if "batch" in proof else None
     pkeys = set(proof) - {"batch"}
-    if rec.get("kind") == "sas-on" and "prf" in pkeys and batch is None:
-        mode = proof.get("kind")
-        keys = {"kind", "assertion", "prf"} | ({"desk_sig"} if mode == "desk" else set())
-        if mode in ("webauthn", "desk") and pkeys == keys:
-            sig = _b64u(proof["desk_sig"], 86, 86) if mode == "desk" else None
-            if not isinstance(proof["prf"], str) or len(proof["prf"]) != 43:
-                raise Refused("bad_shape", "PRF result")
-            return Envelope(rec, canon.canonical(rec), mode, proof["assertion"], None, None, sig, prf=proof["prf"])
     if proof.get("kind") == "webauthn" and pkeys == {"kind", "assertion"} and isinstance(proof["assertion"], dict):
         return Envelope(rec, canon.canonical(rec), "webauthn", proof["assertion"], None, new_key, None, batch)
     if proof.get("kind") == "desk" and pkeys == {"kind", "assertion", "desk_sig"}:
@@ -375,12 +361,6 @@ def check_subject(kind: str, subj, cfg: Config) -> None:
     elif kind == "window-open":
         if set(subj) != {"window_s"} or not _is_int(subj["window_s"]) or subj["window_s"] != cfg.window_s:
             raise bad
-    elif kind == "tier-change":
-        if set(subj) != {"row", "from", "to"} or not isinstance(subj["row"], str) or \
-                not ROW_RE.fullmatch(subj["row"]) or subj["from"] not in TIERS or subj["to"] not in TIERS:
-            raise bad
-        if tier_rank(subj["to"]) >= tier_rank(subj["from"]):
-            raise Refused("not_loosening", "a touch only loosens; tightening is free")
     elif kind == "key-add":
         if set(subj) != {"credential_id", "spki_sha256", "label", "enroll_token"} or \
                 not _hex64(subj["spki_sha256"]) or not isinstance(subj["label"], str) or \
@@ -399,12 +379,6 @@ def check_subject(kind: str, subj, cfg: Config) -> None:
             except ValueError:
                 raise bad from None
             fields.add("terms")
-        if set(subj) == fields | {"activation", "credential_id"}:
-            activation = subj["activation"]
-            if not isinstance(activation, str) or not HEX32_RE.fullmatch(activation):
-                raise bad
-            _b64u(subj["credential_id"], 16, 1023)
-            fields |= {"activation", "credential_id"}
         if set(subj) != fields or subj["action"] != "sas-on" or \
                 not isinstance(subj["card"], str) or subj["card"] not in SAS_CARD_TEXT or \
                 subj["text"] != sas_card_text(subj["card"], terms):
@@ -942,8 +916,6 @@ def verify(envelope: bytes, cfg: Config, approvers: dict[str, Credential], state
     env = parse_envelope(envelope)
     rec = env.record
     check_record(rec, cfg, now)                                                   # step 1
-    if rec["kind"] == "sas-on" and (env.prf is not None or "activation" in rec["subject"]):
-        raise Refused("not_eligible", "vault Sas Mode needs the pending device ceremony")
     chal = challenge_of(rec)
     signed_chal, batch_hex = chal, None
     if env.batch is not None:
@@ -958,7 +930,7 @@ def verify(envelope: bytes, cfg: Config, approvers: dict[str, Credential], state
     if env.proof == "master":
         if rec["kind"] == "sas-on":
             raise Refused("not_eligible", "Sas Mode needs a key of its own")
-        _check_kind_pure(rec, MASTER, approvers, expect)                          # step 7
+        _check_kind_pure(rec, MASTER, approvers)                          # step 7
         return Verified(record=rec, record_bytes=env.record_bytes, challenge=chal, credential=MASTER,
                         sign_count=0, uv=False, be=False, bs=False,
                         approver_ids=sorted(approvers), proof="master", master_password=env.master_password,
@@ -992,13 +964,13 @@ def verify(envelope: bytes, cfg: Config, approvers: dict[str, Credential], state
     signed = a["authenticator_data"] + hashlib.sha256(a["client_data_json"]).digest()
     verify_signature(cred.alg, cred.spki_der, signed, a["signature"])
 
-    _check_kind_pure(rec, cred, approvers, expect)                                 # step 7
+    _check_kind_pure(rec, cred, approvers)                                 # step 7
     return Verified(record=rec, record_bytes=env.record_bytes, challenge=chal, credential=cred, sign_count=count,
                     uv=bool(flags & FLAG_UV), be=be, bs=bool(flags & FLAG_BS),
                     approver_ids=sorted(approvers), proof=env.proof, new_key=env.new_key, batch=batch_hex)
 
 
-def _check_kind_pure(rec: dict, cred: Credential, approvers: dict, ex: Expect) -> None:
+def _check_kind_pure(rec: dict, cred: Credential, approvers: dict) -> None:
     kind = rec["kind"]
     if kind == "key-remove":
         target = rec["target_credential"]
@@ -1012,13 +984,6 @@ def _check_kind_pure(rec: dict, cred: Credential, approvers: dict, ex: Expect) -
             raise Refused("already_enrolled", "that key is enrolled already")
         if rec["subject"]["label"] in {c.label for c in approvers.values()}:
             raise Refused("already_enrolled", "that label is taken")
-    if kind == "tier-change":
-        if ex.tier_now not in TIERS or not isinstance(ex.fixed, bool):
-            raise Refused("bad_shape", "tier-change without the row's current tier")
-        if ex.fixed:
-            raise Refused("fixed_row", "this row is part of the approval system and stays at Touch")
-        if rec["subject"]["from"] != ex.tier_now:
-            raise Refused("tier_moved", "the row's tier changed since the request was made")
 
 
 # ------------------------------------------------------------------ phase two: inside the state lock

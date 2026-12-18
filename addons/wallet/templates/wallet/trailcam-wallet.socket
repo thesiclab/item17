@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: Apache-2.0
+[Unit]
+Description=Item 17 wallet signer socket
+
+[Socket]
+ListenStream=/run/trailcam-wallet/signer.sock
+SocketGroup=trailcam-agw
+SocketMode=0660
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

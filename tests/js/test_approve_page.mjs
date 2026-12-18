@@ -76,7 +76,6 @@ const buttons = (el) => el.all().filter((x) => x.tag === "button");
     new Uint8Array([...enc.encode("item17-approve/v2\n"), ...raw])));
   assert.deepEqual(await page.recordChallenge(recordB64u), want);
   assert.notDeepEqual(await page.denyChallenge(recordB64u), want);
-  assert.equal(page.canonical({ b: 1, a: [true, null, "x"] }), '{"a":[true,null,"x"],"b":1}');
   assert.deepEqual(page.batchIds("#q20300102120000-0123abcd,bad,q20300102120000-0123abcd"),
                    ["q20300102120000-0123abcd"]);
   assert.deepEqual(page.allowList(approvers).length, 1);       // the desk key never signs on the page
@@ -146,7 +145,7 @@ const buttons = (el) => el.all().filter((x) => x.tag === "button");
   assert.equal(fb.batch[0], page.b64uEncode(await page.recordChallenge(recordB64u)));
 }
 
-// home: cards, and no phone alert opt-in without a push key
+// home: cards, for installed doors
 {
   const e = env({ "/api/reviews": { v: 1, ok: true, reviews: [{ id: "q20300102120000-0123abcd", who: "gate",
                                                                operation: "github-issue: open an issue",

@@ -1,24 +1,4 @@
-"""The root executor's gate: window, grants, tier list, keys, and lock up (docs/approve.md).
-
-Mixed into adapt/approve_exec.Executor, so it shares the one state lock, the verifier wrapper (clone signal) and
-the config. Verbs (one call each, from the approval service in the same root process):
-
-  gate          envelope (record v2 of a gate kind + proof): touch -> grants/<request>.json; window-open ->
-                window.json (now + window_s); tier-change -> tiers.json (loosen, never a fixed row); key-add ->
-                approvers.json (through the enrolment module); key-remove -> revoked.json and approvers.json;
-                sas-on -> start the local Sas service
-  lock_up       no proof (it only removes power): under the state lock, lockup.json is written before closing the
-                window; every approval made before `at` is refused from then on (a record at commit, a grant at
-                spend, the window as the doors read it). Only then, with the lock released, is Sas Mode turned off
-  sas_off       no proof: turn Sas Mode off without touching the window or grants
-  tier_tighten  no proof (it only removes power): one row gets stricter
-  grant_use     a door spends a grant once (tiers_decide.grant_matches decides whether it matches)
-  gate_state    read for the operator, plus housekeeping: an expired window is closed here
-
-Gate state lives in /var/lib/<prefix>-approve/gate (root 0755; files root 0644, canonical JSON, written atomically)
-so the doors and the session hook (other uids) can read it; only this process writes it. The tier list is
-/etc/<prefix>/approve/tiers.json.
-"""
+"""Verify signed approvals, publish window and lock-up state, and consume grants once."""
 
 from __future__ import annotations
 
@@ -32,9 +12,7 @@ from adapt import approve_operator_wire as operator_wire
 from common import approve_canon as canon
 from common import approve_enroll as enroll
 from common import approve_verify as av
-from common import tiers as tiersmod
 from common import tiers_decide
-from sasmode import ceremony as sas_ceremony, service as sas_service
 
 BY_RE = re.compile(r"^[a-z0-9-]{1,32}$")
 GATE_FILE_MAX = 64 * 1024
@@ -44,8 +22,6 @@ GATE_HEADERS = {
     "gate": {"v", "verb", "envelope_bytes"},
     "lock_up": {"v", "verb", "by"},
     "sas_off": {"v", "verb"},
-    "tier_tighten": {"v", "verb", "row", "to", "by"},
-    "tier_status": {"v", "verb"},
     "grant_use": {"v", "verb", "request", "args_sha256"},
     "gate_state": {"v", "verb"},
 }
@@ -55,12 +31,6 @@ def check_gate_header(h: dict, refuse) -> None:
     """The fields only the gate verbs carry (approve_exec.check_header calls this for them)."""
     if "by" in h and not (isinstance(h["by"], str) and BY_RE.fullmatch(h["by"])):
         raise refuse("bad_shape", "header by")
-    if "row" in h and not (isinstance(h["row"], str) and av.ROW_RE.fullmatch(h["row"])):
-        raise refuse("bad_shape", "header row")
-    if "to" in h and h["to"] not in av.TIERS:
-        raise refuse("bad_shape", "header to")
-    if "from" in h and h["from"] not in av.TIERS:
-        raise refuse("bad_shape", "header source tier")
     if "request" in h and not (isinstance(h["request"], str) and av.REQUEST_RE.fullmatch(h["request"])):
         raise refuse("bad_shape", "header request")
     if "args_sha256" in h and not av._hex64(h["args_sha256"]):
@@ -178,15 +148,6 @@ class GateExec:
             if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.geteuid() or stat.S_IMODE(st.st_mode) != 0o755:
                 raise self.R("bad_shape", f"{d} is not a root 0755 folder")
 
-    def _tiers(self) -> dict:
-        try:
-            return tiersmod.read(self.p.tiers, self.owner)
-        except tiersmod.TierError as e:
-            raise self.R("bad_shape", f"tiers.json: {e.detail or e.reason}") from None
-
-    def _tiers_write(self, doc: dict) -> None:
-        self._pub_atomic(self.p.tiers, tiersmod.dumps(doc))
-
     @staticmethod
     def _by(v: av.Verified) -> str:
         return "master" if v.proof == "master" else f"touch:{v.credential.label}"
@@ -253,22 +214,11 @@ class GateExec:
             raise self.R("bad_shape", "not a gate record")
         self._gate_dirs()
         expect = av.Expect()
-        if kind == "tier-change":
-            subj = pk["subject"] if isinstance(pk["subject"], dict) else {}
-            r = tiersmod.row(self._tiers(), str(subj.get("row")))
-            if r is None:
-                raise self.R("not_eligible", "no such row in the tier list")
-            expect = av.Expect(tier_now=r["tier"], fixed=r["fixed"])
         if kind == "touch":
-            # Only used for a batch proof: the touch may join one only when every row the call matched is in the tier
-            # list and none is fixed, so a fixed row never shares another action's touch.
-            subj = pk["subject"] if isinstance(pk["subject"], dict) else {}
-            acts = subj.get("actions") if isinstance(subj.get("actions"), list) else [None]
-            doc = self._tiers()
-            rows = [tiersmod.row(doc, str(a)) for a in acts]
-            expect = av.Expect(fixed=any(r is None or r["fixed"] for r in rows))
-        if kind == "sas-on" and sas_ceremony.enabled():
-            return self._start_sas_vault(env) + ["RESULT - ok test=skip undo=none"], 0
+            # New Touch records have one matched row; legacy multi-row requests cannot join a batch.
+            subject = pk["subject"]
+            expect = av.Expect(fixed=not isinstance(subject, dict) or not isinstance(subject.get("actions"), list)
+                               or len(subject["actions"]) != 1)
         v = self._verify(env, expect, c)
         if v.record["kind"] != kind:
             raise self.R("bad_shape", "record kind changed")
@@ -277,10 +227,6 @@ class GateExec:
             lines = self._start_sas(v)
         else:
             with self.state.locked() as lock:
-                if kind == "tier-change":    # again inside the lock, before the nonce is spent
-                    r = tiersmod.row(self._tiers(), v.record["subject"]["row"])
-                    if r is None or r["tier"] != v.record["subject"]["from"]:
-                        raise self.R("tier_moved", "the row changed since the request was made")
                 self._commit(v, lock, self.now())
                 lines = self._gate_act(v, lock, c, new)
         self.ev("exec_gate", record_kind=kind, request=v.record["request"], by=self._by(v),
@@ -316,15 +262,6 @@ class GateExec:
                  "credential_id": None if v.proof == "master" else v.credential.id}
             self._gate_write(lock, self._gate_path("window.json"), w)
             return [f"WINDOW open until {w['not_after']}"]
-        if kind == "tier-change":
-            try:
-                doc, entry = tiersmod.change(self._tiers(), subj["row"], subj["to"], by=by, now=now,
-                                             record_sha256=canon.sha256_hex(v.record_bytes),
-                                             expect_from=subj["from"])
-            except tiersmod.TierError as e:
-                raise self.R(e.reason if e.reason in av.REASONS else "not_eligible", e.detail) from None
-            self._tiers_write(doc)
-            return [f"TIER {subj['row']} {entry['from']} -> {entry['to']}"]
         if kind == "key-add":
             try:
                 enroll.add_credential(self.p.approvers, new, subj["label"], now, enrolled_by="page")
@@ -346,19 +283,15 @@ class GateExec:
 
     def v_lock_up(self, h: dict, _p: bytes) -> tuple[list[str], int]:
         sas_failed = False
-        vault = sas_ceremony.enabled()
-        with self.sas_ceremony.stop() if vault else self.sas_lifecycle:
+        with self.sas_lifecycle:
             try:
                 marker_written, had, left = self._revoke_gate(h["by"])
             finally:
                 # The approval state flock is released before contacting the Sas actor.
                 try:
-                    if vault:
-                        sas_service.stop()
-                    else:
-                        operator_wire.lock_up()
+                    operator_wire.lock_up()
                 except FileNotFoundError:
-                    sas_failed = vault  # no legacy actor is normal; systemd is required for the broker
+                    pass  # no running Sas actor
                 except (OSError, ValueError, RuntimeError, RecursionError, subprocess.SubprocessError):
                     sas_failed = True
         if not marker_written:
@@ -396,28 +329,6 @@ class GateExec:
                 else 0
             had = self._gate_remove(lock, self._gate_path("window.json"))
         return marker_written, had, left
-
-    def v_tier_status(self, _h: dict, _p: bytes) -> tuple[list[str], int]:
-        self._tiers()  # Verify the executor can read its policy, without touching state or the approval queue.
-        return ["TIER_EDIT 1", "RESULT - ok test=skip undo=none"], 0
-
-    def v_tier_tighten(self, h: dict, _p: bytes) -> tuple[list[str], int]:
-        with self.state.locked() as _lock:
-            try:
-                current = self._tiers()
-                if "from" in h:
-                    row = tiersmod.row(current, h["row"])
-                    if row is None or row["tier"] != h["from"]:
-                        raise self.R("tier_moved", "the row changed before tightening")
-                doc, e = tiersmod.change(current, h["row"], h["to"], by=f"tighten:{h['by']}",
-                                         record_sha256=None, now=self.now())
-            except tiersmod.TierError as x:
-                if x.reason == "bad_shape" and "free" in x.detail:
-                    raise self.R("not_loosening", "that change loosens: it needs a touch on the page") from None
-                raise self.R(x.reason if x.reason in av.REASONS else "not_eligible", x.detail) from None
-            self._tiers_write(doc)
-        self.ev("exec_tier_tighten", row=h["row"], frm=e["from"], to=e["to"], by=h["by"])
-        return [f"TIER {h['row']} {e['from']} -> {e['to']}", "RESULT - ok test=skip undo=none"], 0
 
     # -------------------------------------------------------------- grants
 

@@ -9,10 +9,9 @@
    now, and the key belongs to it (an ssl server context loads the pair).
 4. Move both into place (root 0600; key first, then the certificate), fsync the folder.
 5. `systemctl try-restart <prefix>-approve-web.service` (a stopped service stays stopped).
-6. An alert (kind check, counts cert_days_left) when fewer than 14 days remain on the certificate in place.
+6. Log a warning when fewer than 14 days remain on the certificate in place.
 
-Any failure exits 1 and leaves the certificate in place unchanged; the days-left alert is still sent. Nothing is
-retried.
+A renewal failure exits 1 and leaves the certificate in place unchanged. Nothing is retried.
 """
 
 import os
@@ -137,13 +136,8 @@ def try_restart(systemctl: str, unit: str) -> None:
         raise Failed(f"systemctl try-restart {unit} exited {r.returncode}")
 
 
-def _send_alert(counts: dict) -> None:
-    from alert.sender import send_alert
-    send_alert({"kind": "check", "unit": f"{paths.PREFIX}-approve-cert.service", "counts": counts})
-
-
 def run(rp_id: str | None = None, tls_dir: str | None = None, tailscale: str | None = None,
-        systemctl: str = SYSTEMCTL, alert=_send_alert, owner: int = 0, now: float | None = None,
+        systemctl: str = SYSTEMCTL, owner: int = 0, now: float | None = None,
         web_unit: str | None = None) -> int:
     now = time.time() if now is None else now
     tls_dir = tls_dir or paths.APPROVE_ETC + "/tls"
@@ -167,11 +161,6 @@ def run(rp_id: str | None = None, tls_dir: str | None = None, tailscale: str | N
         left = 0
     if left < WARN_DAYS:
         say(f"{left} days left on the certificate in place")
-        try:
-            alert({"cert_days_left": left})
-        except Exception as e:  # noqa: BLE001 - a failed alert is reported, never retried
-            say(f"alert not sent ({type(e).__name__})")
-            code = 1
     return code
 
 

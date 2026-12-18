@@ -185,20 +185,20 @@ class RunnerTests(LeaseFiles):
         lease = self.lease
         orig = lease.deadline
         req = {"v": 1, "op": "renew", "body": {"terms": {"purpose": "renew", "minutes": 5,
-               "generation": f"{lease.generation ^ 1:x}"}, "session": None, "factor_id": None, "factor": None}}
+               "generation": f"{lease.generation ^ 1:x}"}}}
         with patch.object(service, "_arm_deadline", return_value="short.timer") as arm:
-            self.assertEqual(service._renew(req, lease, None)["reason"], "sas_off")
+            self.assertEqual(service._renew(req, lease)["reason"], "sas_off")
             arm.assert_not_called()
             self.assertEqual(lease.deadline, orig)
             req["body"]["terms"]["generation"] = f"{lease.generation:x}"
             lease.timer = "original.timer"
-            self.assertTrue(service._renew(req, lease, None)["ok"])
+            self.assertTrue(service._renew(req, lease)["ok"])
             deadline = self.now + 300 * status.NS
             arm.assert_called_once_with(deadline, "original.timer")
             published = status.read_status(self.path, now_ns=self.now)
             self.assertEqual((published.generation, published.deadline), (lease.generation, deadline))
             self.now = deadline
-            self.assertEqual(service._renew(req, lease, None)["reason"], "sas_off")
+            self.assertEqual(service._renew(req, lease)["reason"], "sas_off")
             self.assertEqual(arm.call_count, 1)
 
     def test_failed_start_stops_units(self):
