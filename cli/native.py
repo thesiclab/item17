@@ -847,6 +847,17 @@ def secure(path, owner, directory=False):
         raise ValueError(f"untrusted {'directory' if directory else 'file'}: {path}")
 
 
+def _open_lock_directory(path, owner, group):
+    """Open the directory used for the operation lock without letting untrusted users take the lock."""
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    st = os.fstat(fd)
+    # Some distros grant the root group read/search access to /root.
+    if st.st_uid != owner or st.st_mode & 0o027 or (st.st_gid != group and st.st_mode & 0o050):
+        os.close(fd)
+        raise ValueError(f"expected private {path} for the native operation lock")
+    return fd
+
+
 def prerequisites(action):
     if action == "uninstall":
         if not Path("/run/systemd/system").is_dir():
@@ -992,10 +1003,11 @@ def main(argv=None, *, repo):
         if not operator.pw_uid or not operator.pw_gid:
             raise ValueError("operator must have a non-root uid and primary gid")
         grp.getgrgid(operator.pw_gid)
-        if not simulate and (Path("/root").is_symlink() or Path("/root").stat().st_mode & 0o077):
-            raise ValueError("expected private /root for the native operation lock")
         # Lock an existing directory: the plan and checks create no lock file or other host state.
-        fd = os.open(root if simulate else "/root", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        if simulate:
+            fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        else:
+            fd = _open_lock_directory("/root", 0, 0)
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             if a.action == "install":

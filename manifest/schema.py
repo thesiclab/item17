@@ -19,54 +19,40 @@ from common import config, doors, paths, tiers
 
 
 
-def _site_values(s: "config.Site | None" = None) -> dict:
-    """Every manifest-schema value that names a site (common/config.py). Computed when asked for, never at import."""
-    s = s or config.site()
-    p, fw, home = s.prefix, s.fw_lib, s.operator_home.rstrip("/")
-    op = s.data["operator"]
-    return {
-        "UID_MIN": s.uid_min,
-        "UID_MAX": s.uid_max,
-        # the operator's home: a job may read an exported folder of it (read-only bind at the same path), never write it
-        "AGENT_HOME": home,
-        # queues whose CONSUMER is the operator's own user unit, not a job class (folder and group from the operator queues)
-        "AGENT_QUEUES": (s.operator,),
-        # paths a manifest may never bind into a job: the operator's config and login folders, credentials, the mint
-        "FORBIDDEN_BIND_PREFIXES": tuple(op["forbidden_bind_paths"]) + (
-            "/etc/credstore", "/etc/credstore.encrypted", f"/var/lib/{p}-mint", "/var/lib/systemd", "/root", "/proc",
-            "/sys", "/dev", f"/run/{p}-mint"),
-        "ALLOWED_BIND_PREFIXES": ("/srv/pub/", "/srv/queue/", "/usr/local/"),
-        # read-only class code folders ([operator] job_code_dirs)
-        "JOB_CODE_DIRS": tuple(d.rstrip("/") + "/" for d in op["job_code_dirs"]),
-        # raw credentials a manifest may load (name -> what it is)
-        "RAW_CREDENTIALS": dict(s.v("credentials", "raw")),
-        # the classes that read everything they back up (CAP_DAC_READ_SEARCH, ProtectHome=read-only); their code must be
-        # root-owned framework code, never operator-writable class code
-        "READ_EVERYTHING_CLASSES": tuple(s.v("classes", "read_everything")),
-        "READ_EVERYTHING_CODE_PREFIX": fw + "/",
-        # io.unit_results: whose systemd user units a class may read the last results of
-        "UNIT_RESULT_USERS": (s.operator,),
-        # a class whose own queue keeps another name: class -> queue name ([classes] queue_names)
-        "QUEUE_NAMES": dict(s.v("classes", "queue_names")),
-        # state folders outside /var/lib a class owns and the operator's session also writes ([classes] state_binds)
-        "STATE_BINDS": {c: tuple(v) for c, v in s.v("classes", "state_binds").items()},
-        "PY": s.python,
-        "PREFIX": p,
-    }
+# Known site-backed attributes, computed only when requested. Import-time introspection
+# (including dataclasses resolving annotations) must not load the site.
+_SITE_VALUES = {
+    "UID_MIN": lambda s: s.uid_min,
+    "UID_MAX": lambda s: s.uid_max,
+    # The operator's home may only supply read-only binds.
+    "AGENT_HOME": lambda s: s.operator_home.rstrip("/"),
+    # Queues consumed by the operator's own user units, not by a job class.
+    "AGENT_QUEUES": lambda s: (s.operator,),
+    "FORBIDDEN_BIND_PREFIXES": lambda s: tuple(s.data["operator"]["forbidden_bind_paths"]) + (
+        "/etc/credstore", "/etc/credstore.encrypted", f"/var/lib/{s.prefix}-mint", "/var/lib/systemd", "/root",
+        "/proc", "/sys", "/dev", f"/run/{s.prefix}-mint"),
+    "ALLOWED_BIND_PREFIXES": lambda s: ("/srv/pub/", "/srv/queue/", "/usr/local/"),
+    "JOB_CODE_DIRS": lambda s: tuple(d.rstrip("/") + "/" for d in s.data["operator"]["job_code_dirs"]),
+    "RAW_CREDENTIALS": lambda s: dict(s.v("credentials", "raw")),
+    # Classes with CAP_DAC_READ_SEARCH may run only root-owned framework code.
+    "READ_EVERYTHING_CLASSES": lambda s: tuple(s.v("classes", "read_everything")),
+    "READ_EVERYTHING_CODE_PREFIX": lambda s: s.fw_lib + "/",
+    "UNIT_RESULT_USERS": lambda s: (s.operator,),
+    "QUEUE_NAMES": lambda s: dict(s.v("classes", "queue_names")),
+    "STATE_BINDS": lambda s: {c: tuple(v) for c, v in s.v("classes", "state_binds").items()},
+    "PY": lambda s: s.python,
+    "PREFIX": lambda s: s.prefix,
+}
 
 
 def _v(name: str):
-    return _site_values()[name]
+    return _SITE_VALUES[name](config.site())
 
 
 def __getattr__(name: str):
-    # schema.UID_MIN etc. still read as attributes, from the site config at the time they are asked for
-    if name.startswith("__"):
-        raise AttributeError(name)
-    vals = _site_values()
-    if name in vals:
-        return vals[name]
-    raise AttributeError(f"manifest.schema has no {name}")
+    if name not in _SITE_VALUES:
+        raise AttributeError(f"manifest.schema has no {name}")
+    return _v(name)
 
 
 CLASS_RE = re.compile(r"^[a-z][a-z0-9-]{1,30}[a-z0-9]$")
