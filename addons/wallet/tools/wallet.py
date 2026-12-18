@@ -8,9 +8,9 @@ the door key); the agent never runs it, it uses the `wallet` door.
     item17-wallet policy | lockdown | assign           prepare a Ledger-signed change
     item17-wallet submit ID SIGNATURE | cancel ID
     item17-wallet sub list | pay-due | skip NAME | pause NAME | resume NAME
-    item17-wallet serve  --port N                      the signer service (systemd runs it)
+    item17-wallet serve                               the signer service (systemd supplies its Unix socket)
 
-Every command takes --conf (default /etc/<prefix>/wallet.toml), --state (default /var/lib/<prefix>-wallet) and
+Every command takes --conf (default /etc/trailcam/wallet.toml), --state (default /var/lib/trailcam-wallet) and
 --key-file (default $CREDENTIALS_DIRECTORY/wallet-key, the sealed door key systemd opens for the service).
 """
 
@@ -23,10 +23,13 @@ import secrets
 import subprocess
 import sys
 import threading
+from pathlib import Path
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+ADDON = Path(__file__).resolve().parents[1]
+CORE = ADDON.parents[1] if ADDON.parent.name == "addons" else Path("/usr/local/lib/trailcam-fw")
+sys.path[:0] = [str(ADDON), str(CORE)]
 
-from common import config, paths, root_files  # noqa: E402
+from common import root_files  # noqa: E402
 from wallet import conf as confmod, core, evm, server, setup  # noqa: E402
 
 CRED_NAME = "wallet-key"
@@ -62,12 +65,15 @@ def cmd_init(a) -> int:
             os.write(fd, v.encode())
             os.close(fd)
     else:
-        _seal(CRED_NAME, k.secret_hex(), os.path.join(a.credstore, CRED_NAME))
-        _seal(SECRET_NAME, secret, os.path.join(a.credstore, SECRET_NAME))
+        key_path = os.path.join(a.credstore, CRED_NAME)
+        bearer_path = os.path.join(a.credstore, SECRET_NAME)
+        if os.path.lexists(key_path) or os.path.lexists(bearer_path):
+            raise FileExistsError("wallet seals already exist; refusing to replace the signer key or bearer")
+        _seal(CRED_NAME, k.secret_hex(), key_path)
+        _seal(SECRET_NAME, secret, bearer_path)
     print(f"door key: {k.address}")
     print("Send it a little ETH on the wallet's chain for gas (it pays for the setup and each Free payment).")
-    print(f"The door's bearer secret ({SECRET_NAME}) is the key `item17-native door add wallet.json` seals for "
-          "agentgateway: pipe it in from the sealed copy, never print it.")
+    print("The add-on installer opens the sealed bearer privately when it enrolls the door.")
     return 0
 
 
@@ -150,11 +156,16 @@ def cmd_serve(a) -> int:
     w = _wallet(a)
     with open(a.secret_file) as f:
         secret = f.read().strip()
-    srv = server.make_server(w, a.port, secret)
+    fd = None
+    if a.port is None:
+        if os.environ.get("LISTEN_PID") != str(os.getpid()) or os.environ.get("LISTEN_FDS") != "1":
+            raise OSError("expected one systemd listener or an explicit --port")
+        fd = 3
+    srv = server.make_server(w, a.port or 0, secret, socket_fd=fd)
     stop = threading.Event()
     if a.lockup:
         threading.Thread(target=server.lockup_watch, args=(w, a.lockup, stop), daemon=True).start()
-    print(f"wallet signer on 127.0.0.1:{a.port}, door key {w.key.address}", flush=True)
+    print(f"wallet signer ready, door key {w.key.address}", flush=True)
     try:
         srv.serve_forever()
     finally:
@@ -165,13 +176,12 @@ def cmd_serve(a) -> int:
 def main(argv=None) -> int:
     creds = os.environ.get("CREDENTIALS_DIRECTORY", "")
     p = argparse.ArgumentParser(prog="item17-wallet")
-    p.add_argument("--site", help="site.toml used for default paths")
-    p.add_argument("--conf", help="wallet config (default: [paths] wallet_config)")
-    p.add_argument("--state", help="wallet state (default: /var/lib/<prefix>-wallet)")
+    p.add_argument("--conf", default="/etc/trailcam/wallet.toml")
+    p.add_argument("--state", default="/var/lib/trailcam-wallet")
     p.add_argument("--key-file", default=os.path.join(creds, CRED_NAME) if creds else "")
     sub = p.add_subparsers(dest="cmd", required=True)
     i = sub.add_parser("init")
-    i.add_argument("--credstore", help="sealed credentials (default: [paths] wallet_credstore)")
+    i.add_argument("--credstore", default="/etc/credstore.encrypted/trailcam-wallet")
     i.add_argument("--plain", help=argparse.SUPPRESS)
     s = sub.add_parser("setup")
     s.add_argument("--owner", action="append", required=True)
@@ -192,25 +202,10 @@ def main(argv=None) -> int:
     x.add_argument("action", choices=("list", "pay-due", "skip", "pause", "resume"))
     x.add_argument("name", nargs="?", default="")
     x = sub.add_parser("serve")
-    x.add_argument("--port", type=int, required=True)
+    x.add_argument("--port", type=int, help="loopback port instead of a systemd listener")
     x.add_argument("--secret-file", default=os.path.join(creds, SECRET_NAME) if creds else "")
     x.add_argument("--lockup", default="", help="Item 17's lockup.json: sweep after each lock up")
     a = p.parse_args(argv)
-    needs_site = ((a.cmd != "init" and (a.conf is None or a.state is None)) or
-                  (a.cmd == "init" and not a.plain and a.credstore is None))
-    if a.site or needs_site:
-        try:
-            n = paths.table(config.load(a.site) if a.site else config.site())
-        except config.SiteError as e:
-            p.error(str(e))
-        if a.cmd == "init":
-            if a.credstore is None:
-                a.credstore = n["WALLET_CREDSTORE"]
-        else:
-            if a.conf is None:
-                a.conf = n["WALLET_CONFIG"]
-            if a.state is None:
-                a.state = n["WALLET_STATE"]
     try:
         if a.cmd == "init":
             return cmd_init(a)

@@ -1,0 +1,33 @@
+# SPDX-License-Identifier: Apache-2.0
+[Unit]
+Description=Item 17 wallet signer
+After=network-online.target trailcam-wallet.socket
+Wants=network-online.target
+Requires=trailcam-wallet.socket
+
+[Service]
+User=trailcam-wallet
+Group=trailcam-wallet
+LoadCredentialEncrypted=wallet-key:/etc/credstore.encrypted/trailcam-wallet/wallet-key
+LoadCredentialEncrypted=wallet-door-secret:/etc/credstore.encrypted/trailcam-wallet/wallet-door-secret
+ExecStart=/usr/bin/python3 -ISB /usr/local/lib/trailcam-wallet/tools/wallet.py serve --lockup /var/lib/trailcam-approve/gate/lockup.json
+StateDirectory=trailcam-wallet
+StateDirectoryMode=0700
+Restart=on-failure
+RestartSec=10
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+MemoryDenyWriteExecute=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

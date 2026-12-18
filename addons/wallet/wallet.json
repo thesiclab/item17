@@ -1,0 +1,26 @@
+{
+  "v": 2,
+  "door": "wallet",
+  "service": "Wallet signer",
+  "account": "wallet-signer",
+  "upstream": "unix:/run/trailcam-wallet/signer.sock",
+  "auth": {"type": "bearer", "credential": "wallet-door-secret"},
+  "users": ["session", "job:wallet-subs"],
+  "rows": [
+    {"id": "wallet-status", "methods": ["GET"], "path": {"exact": "/status"}, "tier": "free", "users": ["session"]},
+    {"id": "wallet-send", "methods": ["POST"], "path": {"exact": "/send"}, "tier": "free", "users": ["session"]},
+    {"id": "wallet-x402", "methods": ["POST"], "path": {"exact": "/x402"}, "tier": "free", "users": ["session"]},
+    {"id": "wallet-sweep", "methods": ["POST"], "path": {"exact": "/sweep"}, "tier": "window", "users": ["session"]},
+    {"id": "wallet-ledger-policy", "methods": ["POST"], "path": {"exact": "/ledger/policy"}, "tier": "window", "users": ["session"]},
+    {"id": "wallet-ledger-lockdown", "methods": ["POST"], "path": {"exact": "/ledger/lockdown"}, "tier": "window", "users": ["session"]},
+    {"id": "wallet-ledger-assign", "methods": ["POST"], "path": {"exact": "/ledger/assign"}, "tier": "window", "users": ["session"]},
+    {"id": "wallet-submit", "methods": ["POST"], "path": {"exact": "/submit"}, "tier": "window", "users": ["session"]},
+    {"id": "wallet-cancel", "methods": ["POST"], "path": {"exact": "/cancel"}, "tier": "window", "users": ["session"]},
+    {"id": "wallet-sub-list", "methods": ["GET"], "path": {"exact": "/subs"}, "tier": "free"},
+    {"id": "wallet-sub-pay-due", "methods": ["POST"], "path": {"exact": "/subs/pay-due"}, "tier": "free", "users": ["job:wallet-subs"]},
+    {"id": "wallet-sub-skip", "methods": ["POST"], "path": {"exact": "/subs/skip"}, "tier": "window", "users": ["session"]},
+    {"id": "wallet-sub-pause", "methods": ["POST"], "path": {"exact": "/subs/pause"}, "tier": "window", "users": ["session"]},
+    {"id": "wallet-sub-resume", "methods": ["POST"], "path": {"exact": "/subs/resume"}, "tier": "window", "users": ["session"]}
+  ],
+  "test": {"method": "GET", "path": "/status", "expect": 200}
+}
