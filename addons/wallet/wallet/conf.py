@@ -1,4 +1,4 @@
-"""The wallet door's settings: /etc/<prefix>/wallet.toml (root 0644), strict like site.toml (docs/wallet.md).
+"""The wallet door's settings: /etc/trailcam-wallet/wallet.toml (root 0644), strict like site.toml (docs/wallet.md).
 
     chain_id = 8453                       Base (default); 84532 = Base Sepolia
     rpc = "https://mainnet.base.org"

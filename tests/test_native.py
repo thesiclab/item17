@@ -6,7 +6,11 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from argparse import Namespace
+from unittest.mock import patch
 
+from cli import native
+from common import doors, tokens
 from tests.test_doors import definition
 
 REPO = Path(__file__).resolve().parents[1]
@@ -56,6 +60,37 @@ reports = ["reports-read"]
 
     def route_rows(self):
         return json.loads((self.etc / "agentgateway/config.yaml").read_text().split("\n", 1)[1])["routes"]
+
+    def test_reenrollment_rejects_previous_door_revision(self):
+        self.run_native("install", "--gateway", self.gateway)
+        installed = self.etc / "doors/reports.json"
+        self.run_native("door", "add", self.definition, installed=True)
+        before = tokens.door_version(doors.load_dir(installed.parent, trusted=False)["reports"])
+        self.run_native("door", "remove", "reports", installed=True)
+        self.run_native("door", "add", self.definition, installed=True)
+        after = tokens.door_version(doors.load_dir(installed.parent, trusted=False)["reports"])
+        self.assertNotEqual(before, after)
+        rule = self.route_rows()[0]["policies"]["authorization"]["rules"][0]["require"]
+        self.assertNotIn(before, rule)
+        self.assertIn(after, rule)
+
+    def test_secret_fd_preserves_bytes_except_one_final_line_ending(self):
+        for source, expected in (
+            (b"\xffr\\n \n\n", b"\xffr\\n \n"),
+            (b"\x00 \r\r\n", b"\x00 \r"),
+            (b"secret\\r\\n", b"secret\\r\\n"),
+            (b"secret\r", b"secret\r"),
+            (b"x" * (64 * 1024) + b"\r\n", b"x" * (64 * 1024)),
+        ):
+            with self.subTest(ending=source[-12:]), tempfile.TemporaryFile() as secret:
+                secret.write(source)
+                secret.seek(0)
+                args = Namespace(operation="add", file=self.definition, secret_fd=secret.fileno())
+                with patch("cli.door.Host"), patch("cli.door.Pipeline") as pipeline, \
+                        patch("cli.native.native_state"), patch("cli.native.confirm", return_value=True):
+                    pipeline.return_value.check_add.return_value = True
+                    native.door_main(args, None, self.root, False)
+                self.assertEqual(pipeline.return_value.add.call_args.args[1], expected)
 
     def test_empty_install_door_and_class_then_undo(self):
         self.run_native("install", "--gateway", self.gateway)

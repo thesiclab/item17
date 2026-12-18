@@ -295,6 +295,8 @@ def door_version(door) -> str:
               sorted(door.users),
               sorted((r.id, sorted(r.methods), r.exact, r.prefix, r.tier, None if r.users is None else sorted(r.users))
                      for r in door.rows)]
+    if door.enrollment_id is not None:
+        policy.append(door.enrollment_id)
     return hashlib.sha256(json.dumps(policy, separators=(",", ":")).encode()).hexdigest()
 
 

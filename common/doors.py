@@ -69,6 +69,7 @@ class Door:
     rows: tuple[DoorRow, ...]
     test: dict | None
     doc: dict = field(repr=False, compare=False)
+    enrollment_id: str | None = None
 
     def allowed_rows(self, job_class: str | None, selected: list[str] | None = None) -> tuple[DoorRow, ...]:
         allowed = tuple(r for r in self.rows if r.allows(job_class))
@@ -192,8 +193,14 @@ def _rows_overlap(a: DoorRow, b: DoorRow) -> bool:
     return _within(a.prefix, b.prefix) or _within(b.prefix, a.prefix)
 
 
-def parse(doc, source: str = "door") -> Door:
-    _keys(doc, {"v", "door", "service", "account", "upstream", "auth", "users", "rows"}, {"test"}, source)
+def parse(doc, source: str = "door", *, installed: bool = False) -> Door:
+    optional = {"test", "enrollment_id"} if installed else {"test"}
+    _keys(doc, {"v", "door", "service", "account", "upstream", "auth", "users", "rows"}, optional, source)
+    enrollment_id = doc.get("enrollment_id")
+    if "enrollment_id" in doc and (
+        not isinstance(enrollment_id, str) or not re.fullmatch(r"[0-9a-f]{32}", enrollment_id)
+    ):
+        raise DoorError(f"{source}: invalid enrollment ID")
     if type(doc["v"]) is not int or doc["v"] != VERSION:
         raise DoorError(f"{source}: v must be {VERSION}")
     name = doc["door"]
@@ -246,7 +253,7 @@ def parse(doc, source: str = "door") -> Door:
             raise DoorError("test.expect: expected a 2xx status")
         if not any(row.tier == "free" and row.matches(test["method"], path) for row in rows):
             raise DoorError("test: must match a free read row")
-    return Door(name, service, account, upstream, auth, users, tuple(rows), test, doc)
+    return Door(name, service, account, upstream, auth, users, tuple(rows), test, doc, enrollment_id)
 
 
 def _unique_object(pairs: list[tuple]) -> dict:
@@ -258,14 +265,14 @@ def _unique_object(pairs: list[tuple]) -> dict:
     return doc
 
 
-def loads(data: bytes, source: str = "door") -> Door:
+def loads(data: bytes, source: str = "door", *, installed: bool = False) -> Door:
     if len(data) > FILE_MAX:
         raise DoorError(f"{source}: over {FILE_MAX} bytes")
     try:
         doc = json.loads(data, object_pairs_hook=_unique_object)
     except (ValueError, RecursionError) as exc:
         raise DoorError(f"{source}: invalid JSON ({exc})") from None
-    return parse(doc, source)
+    return parse(doc, source, installed=installed)
 
 
 def load(path: str | os.PathLike, *, installed: bool = False) -> Door:
@@ -278,7 +285,7 @@ def load(path: str | os.PathLike, *, installed: bool = False) -> Door:
 
 
 def _load_named(f, path: str) -> Door:
-    door = loads(f.read(FILE_MAX + 1), path)
+    door = loads(f.read(FILE_MAX + 1), path, installed=True)
     if os.path.basename(path) != door.name + ".json":
         raise DoorError(f"{path}: expected filename {door.name}.json")
     return door

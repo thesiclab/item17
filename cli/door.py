@@ -5,6 +5,7 @@ import contextlib
 import os
 import shlex
 import subprocess
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -112,6 +113,7 @@ class Pipeline:
     def add(self, door: doors.Door, value: bytes | None, *, confirmed_new_seal: bool) -> None:
         if confirmed_new_seal and not self.root and not value:
             raise ValueError("empty credential; no change made")
+        door = doors.parse({**door.doc, "enrollment_id": uuid.uuid4().hex}, installed=True)
         path = self._definition(door.name)
         undo = self._undo(door)
         print(f"Undo (from a root terminal): bash {undo}")

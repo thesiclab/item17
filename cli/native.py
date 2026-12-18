@@ -407,7 +407,7 @@ if [[ "$SIMULATE" == 1 ]] || systemctl is-active --quiet systemd-udevd.service; 
     root_cmd udevadm control --reload-rules
 fi
 root_cmd systemctl enable --now "${CORE_UNITS[@]}"
-if [[ "$APPROVAL_CONFIGURED" == 1 ]]; then root_cmd systemctl start "$PREFIX-approve.service"; fi
+if [[ "$APPROVAL_CONFIGURED" == 1 ]]; then root_cmd systemctl enable --now "$PREFIX-approve.service"; fi
 if [[ "$SIMULATE" != 1 ]]; then "$NATIVE_PY" -IB "$RUNTIME" test; fi
 printf '%s\n' 'native pipe installed and tested' >"$ROOT$ETC/stage1-signoff"
 ''' + status.apply + PROFILE_PATHS + r'''
@@ -760,6 +760,7 @@ else
 fi
 if [[ "$SIMULATE" != 1 ]]; then
     check 'page user exists' getent passwd "$PREFIX-approve-web"
+    check "approval service $APPROVE_UNIT is enabled" systemctl is-enabled --quiet "$APPROVE_UNIT"
     check "approval service $APPROVE_UNIT runs" systemctl is-active --quiet "$APPROVE_UNIT"
     check "port 443 on $LISTEN is unused" bash -c "[[ -z \$(ss -Htln 'src $LISTEN:443') ]]"
 fi
@@ -934,7 +935,11 @@ def door_main(args, site, root, simulate):
         if new_seal and not simulate:
             if args.secret_fd is not None:
                 with os.fdopen(args.secret_fd, "rb", closefd=False) as f:
-                    value = f.read(dm.SECRET_MAX + 1).rstrip(b"\\r\\n")
+                    value = f.read(dm.SECRET_MAX + 3)
+                if value.endswith(b"\r\n"):
+                    value = value[:-2]
+                else:
+                    value = value.removesuffix(b"\n")
             else:
                 import getpass
                 value = getpass.getpass(f"Credential for {door.auth.credential} (hidden): ").encode()

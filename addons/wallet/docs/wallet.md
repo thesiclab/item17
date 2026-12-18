@@ -46,11 +46,13 @@ subscriptions are off (the module cannot tie an allowance to a payee).
 
 ## Setup
 
-Install Item 17 first. Use the `addons/wallet` directory from its verified release archive.
+Install Item 17 first. As root, extract its verified release archive under `/root` without preserving
+archive ownership (`tar --no-same-owner`) and use the `addons/wallet` directory from that copy.
 On the signer host, install Python's `cryptography` package for `/usr/bin/python3` if it is not already available.
 Run these steps as root from `addons/wallet`:
 
-1. Write `/etc/trailcam/wallet.toml` (keys below; for a first run use `chain_id = 84532`, Base Sepolia).
+1. Create `/etc/trailcam-wallet` (root, 0755) and write `/etc/trailcam-wallet/wallet.toml` (keys below;
+   for a first run use `chain_id = 84532`, Base Sepolia).
 2. Run `tools/item17-wallet init`. It seals a new signer key and a separate bearer, and prints the signer's
    public address. Send that address a little ETH on the configured chain for gas.
 3. Plug in your hardware wallet, open its Ethereum app and read its address. Deploy the Safe and prepare
@@ -65,7 +67,8 @@ Run these steps as root from `addons/wallet`:
 4. Sign the printed typed data file (`cast wallet sign --ledger --data --from-file <file>`). Check the
    destination (MultiSendCallOnly), operation `1` for setup (`0` for everything else) and the nonce.
    Use the same `systemd-run` command with `submit <id> <signature>` instead of `setup`. Fund the Safe with USDC.
-5. Run `./install.sh install --operator LOGIN` to start the signer, enroll its door and test `GET /status`.
+5. Run `./install.sh install --operator LOGIN` and confirm the plan. The signer is enabled at boot only after
+   door enrollment and its `GET /status` test succeed.
    Add `--subscriptions` only to opt into daily payments. To remove in reverse order, run
    `./install.sh uninstall --operator LOGIN`. This retains the wallet configuration, signer seals and state;
    it does not revoke the signer on-chain.
@@ -95,7 +98,7 @@ allowances.
 
 ## `wallet.toml`
 
-`/etc/trailcam/wallet.toml` (root, 0644). Unknown keys are errors.
+`/etc/trailcam-wallet/wallet.toml` (root, 0644). Unknown keys are errors.
 
 | Key | Default | |
 | --- | --- | --- |

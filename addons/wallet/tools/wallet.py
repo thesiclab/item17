@@ -10,7 +10,7 @@ the door key); the agent never runs it, it uses the `wallet` door.
     item17-wallet sub list | pay-due | skip NAME | pause NAME | resume NAME
     item17-wallet serve                               the signer service (systemd supplies its Unix socket)
 
-Every command takes --conf (default /etc/trailcam/wallet.toml), --state (default /var/lib/trailcam-wallet) and
+Every command takes --conf (default /etc/trailcam-wallet/wallet.toml), --state (default /var/lib/trailcam-wallet) and
 --key-file (default $CREDENTIALS_DIRECTORY/wallet-key, the sealed door key systemd opens for the service).
 """
 
@@ -176,7 +176,7 @@ def cmd_serve(a) -> int:
 def main(argv=None) -> int:
     creds = os.environ.get("CREDENTIALS_DIRECTORY", "")
     p = argparse.ArgumentParser(prog="item17-wallet")
-    p.add_argument("--conf", default="/etc/trailcam/wallet.toml")
+    p.add_argument("--conf", default="/etc/trailcam-wallet/wallet.toml")
     p.add_argument("--state", default="/var/lib/trailcam-wallet")
     p.add_argument("--key-file", default=os.path.join(creds, CRED_NAME) if creds else "")
     sub = p.add_subparsers(dest="cmd", required=True)
