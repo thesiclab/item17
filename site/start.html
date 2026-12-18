@@ -68,7 +68,8 @@ cd framework
 tools/fetch-agentgateway.sh</code></pre><button type="button" data-copy="cmd-unpack" hidden>Copy</button></div>
       <p>The fetch script verifies the pinned gateway binary. From the login you want to use as the Item 17 operator, stage the verified archive and gateway in a private root-owned directory before running the installer. Run each command in order and stop if one fails.</p>
       <div class="cmd panel"><pre tabindex="0"><code id="cmd-native">stage=$(sudo mktemp -d /root/item17.XXXXXX)
-sudo tar --no-same-owner -xf ../item17-native.tar -C "$stage"
+sudo bash -c 'umask 022; exec tar --no-same-owner --no-same-permissions -xf "$1" -C "$2"' \
+  bash ../item17-native.tar "$stage"
 sudo install -m 0755 vendor/agentgateway-v1.7.0/agentgateway-linux-amd64 "$stage/agentgateway"
 sudo bash -c 'cd "$1/framework" &amp;&amp; exec tools/item17-native install \
   --operator "$2" --gateway "$1/agentgateway"' bash "$stage" "$(id -un)"</code></pre><button type="button" data-copy="cmd-native" hidden>Copy</button></div>
