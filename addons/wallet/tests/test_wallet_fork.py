@@ -7,6 +7,7 @@ import os
 import tempfile
 import threading
 import unittest
+import unittest.mock
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from tests.wallet_fork import USDC, Fork, needs_anvil
@@ -84,6 +85,10 @@ class WalletOnFork(unittest.TestCase):
         cls.fork.close()
 
     def setUp(self):
+        # the local x402 seller listens on loopback; the public-address rule has its own offline test
+        patcher = unittest.mock.patch.object(core, "_public_only", lambda host, port: None)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         self.tmp = tempfile.TemporaryDirectory()
         self.owner, self.door = evm.Key.new(), evm.Key.new()
         self.bob, self.payee = evm.Key.new().address, evm.Key.new().address

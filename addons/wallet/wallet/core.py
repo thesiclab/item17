@@ -26,6 +26,16 @@ UA = "item17-wallet/1"
 FETCH_MAX = 4 * 1024 * 1024
 
 
+def _public_only(host: str, port: int) -> None:
+    """x402 resources are on the public internet; never fetch the box's own or LAN addresses."""
+    try:
+        addrs = {a[4][0] for a in socket.getaddrinfo(host, port)}
+    except OSError:
+        raise Refused("x402: host does not resolve") from None
+    if not addrs or not all(ipaddress.ip_address(a.split("%")[0]).is_global for a in addrs):
+        raise Refused("x402: public addresses only")
+
+
 class NeedsLedger(Exception):
     """The request is past the Free level: `pending` names the Safe transaction waiting for the hardware wallet."""
 
@@ -137,12 +147,7 @@ class Wallet:
         u = urllib.parse.urlsplit(url)
         if u.scheme not in ("http", "https") or not u.hostname:
             raise Refused("x402: http(s) URLs only")
-        try:
-            addrs = {a[4][0] for a in socket.getaddrinfo(u.hostname, u.port or (443 if u.scheme == "https" else 80))}
-        except OSError:
-            raise Refused("x402: host does not resolve") from None
-        if not addrs or not all(ipaddress.ip_address(a.split("%")[0]).is_global for a in addrs):
-            raise Refused("x402: public addresses only")
+        _public_only(u.hostname, u.port or (443 if u.scheme == "https" else 80))
         conn = (http.client.HTTPSConnection if u.scheme == "https" else http.client.HTTPConnection)(
             u.hostname, u.port, timeout=60)
         path = (u.path or "/") + (f"?{u.query}" if u.query else "")

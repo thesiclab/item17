@@ -131,6 +131,14 @@ class ConfigBoundary(unittest.TestCase):
         self.assertEqual(list(store.iterdir()), [out])
 
 
+class X402Addresses(unittest.TestCase):
+    def test_loopback_and_private_hosts_are_refused(self):
+        from wallet import core
+        for host in ("127.0.0.1", "10.0.0.5", "192.168.1.10", "169.254.169.254", "::1"):
+            with self.assertRaises(core.Refused):
+                core._public_only(host, 80)
+
+
 class Primitives(unittest.TestCase):
     def test_keccak(self):
         self.assertEqual(evm.keccak(b"").hex(), "c5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470")
