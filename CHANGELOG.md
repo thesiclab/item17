@@ -4,6 +4,12 @@
 
 - Item 17 core now includes only the installer, door access, job classes, approvals, and Sas mode. Built-in service routes were removed; install doors separately.
 - Doors use one version 2 format for sessions and jobs. Review and replace version 1 definitions before enrolling them.
+- `[classes.release_data_binds]` can list exact read-only legacy data paths per class using release code roots.
+  The paths still have to pass the normal sandbox bind rules and cannot be used as command or brief paths.
+- `[classes.site_managed.<class>]` declares `manifest_keys` and `sandbox_keys` for private installer metadata.
+  Core reads these manifests and reserves their UIDs, but native install, removal and shell generation refuse
+  them. `newjob --check` verifies that their unit files exist; the site verifies the contents. Site-managed classes
+  cannot request public door grants, raw credentials or `read_everything`.
 
 ## 0.1.0 (2026-12-01)
 

@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from common import config, doors, paths, tiers
+from manifest.keys import SANDBOX_KEYS, TOP_KEYS
 
 
 
@@ -186,6 +187,12 @@ class Manifest:
     source_text: str = field(default="", repr=False)
     code_roots: list[str] = field(default_factory=list)   # release-relative files and directories
     private_code: str = ""   # the class's configured private part, if a code root uses it
+    site_managed: bool = False   # only the site's private installer may provision this class
+
+    def require_core_generation(self) -> None:
+        if self.site_managed:
+            raise ManifestError(f"{self.job_class}: site-managed class; use the site's root-owned private installer "
+                                "instead of native class generation or changes")
 
     # ---- derived names
     @property
@@ -365,11 +372,6 @@ def _span_seconds(span: str) -> float:
     return n * {"ms": 0.001, "s": 1, "min": 60, "h": 3600, "d": 86400}[u]
 
 
-TOP_KEYS = {"schema", "class", "uid", "description", "command", "helpers", "enabled", "schedule", "token",
-            "sandbox", "io", "routes", "adapters", "quota", "credentials", "environment", "stop_post", "service",
-            "after_run", "agent"}
-SANDBOX_KEYS = {"private_network", "ip_address_allow", "bind_read_only", "bind_read_write", "runtime_max_sec",
-                "read_everything", "idle_priority", "forward", "hardening_opt_out", "code_roots", "private_code"}
 # The default hardening a manifest may drop, each only with a reason ([sandbox.hardening_opt_out]); the generator's
 # base list (generate.HARDENING) can never be dropped. Kept equal to generate.EXTRA_HARDENING (a test).
 HARDENING_OPT_OUTS = ("PrivateIPC", "MemoryDenyWriteExecute", "SystemCallFilterPrivileged", "SystemCallFilterResources",
@@ -605,12 +607,15 @@ def _check_release_paths(m: Manifest, w: str, custom_unit: bool) -> None:
     legacy = ()
     if m.code_roots:
         legacy = (home + "/jobs", *(p.rstrip("/") for p in s.v("operator", "job_code_dirs") if p.rstrip("/") != home))
-    for bind in (*m.bind_read_only, *m.bind_read_write):
-        path = bind.rstrip("/")
-        if any(_within(path, base) or (enabled and _within(base, path)) for base in (store, private_store)):
-            raise ManifestError(f"{w}.sandbox: {bind}: the release store is bound by the generator, never by a manifest")
-        if any(_within(path, base) or _within(base, path) for base in legacy):
-            raise ManifestError(f"{w}.sandbox: {bind}: a job with code_roots cannot bind legacy job code")
+    release_data = s.v("classes", "release_data_binds").get(m.job_class, ()) if legacy else ()
+    for read_only, binds in ((True, m.bind_read_only), (False, m.bind_read_write)):
+        for bind in binds:
+            path = bind.rstrip("/")
+            if any(_within(path, base) or (enabled and _within(base, path)) for base in (store, private_store)):
+                raise ManifestError(f"{w}.sandbox: {bind}: the release store is bound by the generator, never by a manifest")
+            if (not read_only or path not in release_data) and any(
+                    _within(path, base) or _within(base, path) for base in legacy):
+                raise ManifestError(f"{w}.sandbox: {bind}: a job with code_roots cannot bind legacy job code")
 
     commands = [("command", m.command), *((f"helpers.{name}", argv) for name, argv in m.helpers.items())]
     if m.stop_post:
@@ -652,15 +657,18 @@ RESERVED_HELPERS = frozenset({"shell"})
 
 def parse(data: dict, source: str = "") -> Manifest:
     w = source or "manifest"
-    _check_keys(data, TOP_KEYS, w)
+    if not isinstance(data, dict):
+        raise ManifestError(f"{w}: expected a table")
+    cls = _req(data, "class", str, w)
+    if not CLASS_RE.fullmatch(cls):
+        raise ManifestError(f"{w}: class {cls!r} must match {CLASS_RE.pattern}")
+    policy = config.site().v("classes", "site_managed").get(cls)
+    _check_keys(data, TOP_KEYS.union(policy["manifest_keys"]) if policy is not None else TOP_KEYS, w)
     for key, value in data.items():
         if key != "routes":
             _no_control_chars(value, f"{w}.{key}")
     if type(data.get("schema")) is not int or data["schema"] != 1:
         raise ManifestError(f"{w}: schema = 1 required")
-    cls = _req(data, "class", str, w)
-    if not CLASS_RE.fullmatch(cls):
-        raise ManifestError(f"{w}: class {cls!r} must match {CLASS_RE.pattern}")
     uid = _req(data, "uid", int, w)
     if not _v('UID_MIN') <= uid <= _v('UID_MAX'):
         raise ManifestError(f"{w}: uid {uid} outside {_v('UID_MIN')}-{_v('UID_MAX')}")
@@ -736,7 +744,7 @@ def parse(data: dict, source: str = "") -> Manifest:
         raise ManifestError(f"{w}.token.max_lifetime_seconds: ttl..86400")
 
     sb = data.get("sandbox", {})
-    _check_keys(sb, SANDBOX_KEYS, f"{w}.sandbox")
+    _check_keys(sb, SANDBOX_KEYS.union(policy["sandbox_keys"]) if policy is not None else SANDBOX_KEYS, f"{w}.sandbox")
     code_roots = _strlist(sb, "code_roots", f"{w}.sandbox", CODE_ROOT_RE)
     private_code = _opt(sb, "private_code", str, "", f"{w}.sandbox")
     if len(code_roots) > CODE_ROOTS_MAX:
@@ -786,6 +794,8 @@ def parse(data: dict, source: str = "") -> Manifest:
                 raise ManifestError(f"{w}: {a} is in the operator's home but not inside a sandbox.bind_read_only path")
     rms = _opt(sb, "runtime_max_sec", int, 3600, f"{w}.sandbox")
     read_everything = _opt(sb, "read_everything", bool, False, f"{w}.sandbox")
+    if policy is not None and read_everything:
+        raise ManifestError(f"{w}.sandbox.read_everything: not allowed for site-managed classes")
     idle_priority = _opt(sb, "idle_priority", bool, False, f"{w}.sandbox")
 
     io = data.get("io", {})
@@ -818,6 +828,8 @@ def parse(data: dict, source: str = "") -> Manifest:
     routes_in = data.get("routes", {})
     if not isinstance(routes_in, dict):
         raise ManifestError(f"{w}.routes: expected a table")
+    if policy is not None and routes_in:
+        raise ManifestError(f"{w}.routes: site-managed classes cannot have public door grants")
     routes = {}
     for name, d in routes_in.items():
         routes[name] = _route(name, d, f"{w}.routes.{name}")
@@ -840,6 +852,8 @@ def parse(data: dict, source: str = "") -> Manifest:
     creds = data.get("credentials", {})
     _check_keys(creds, {"raw"}, f"{w}.credentials")
     raw = _strlist(creds, "raw", f"{w}.credentials")
+    if policy is not None and raw:
+        raise ManifestError(f"{w}.credentials.raw: site-managed classes cannot have raw credentials")
     rotation = config.site().v("credentials", "rotating")
     rotating = ""
     for c in raw:
@@ -966,6 +980,7 @@ def parse(data: dict, source: str = "") -> Manifest:
         queue_trigger=queue_trigger, queue_start=queue_start, after_run=after_run,
         hardening_opt_out=hardening_opt_out, agent=agent, code_roots=code_roots, private_code=private_code,
         rotating_credential=rotating,
+        site_managed=policy is not None,
     )
     _check_release_paths(m, w, False)
     _check_entry_points(m, w)
@@ -1003,6 +1018,8 @@ def _check_entry_points(m: "Manifest", w: str) -> None:
             if hit:
                 raise ManifestError(f"{w}.{what}: {argv[0]} is under {hit}, which NoExecPaths= makes non-executable "
                                     f"for this class (install it under /usr/local or /srv/jobs, read-only)")
+    if m.site_managed:
+        return  # the private installer performs its own TEST
     want = entry_point(m.command)
     if "test" in m.helpers and tuple(m.helpers["test"][:len(want)]) != want:
         raise ManifestError(f"{w}.helpers.test: runs {' '.join(m.helpers['test'])}, the class runs "

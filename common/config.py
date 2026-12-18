@@ -26,6 +26,8 @@ import threading
 import tomllib
 from typing import Any
 
+from manifest.keys import SANDBOX_KEYS, TOP_KEYS
+
 FW_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SITE_POINTER = os.path.join(FW_ROOT, "SITE")
 ENV = "ITEM17_SITE"
@@ -42,6 +44,7 @@ WORD_RE = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,40}$")
 TZ_RE = re.compile(r"^$|^[A-Za-z0-9_+-]+(/[A-Za-z0-9_+-]+){0,2}$")
 UNIT_GLOB_RE = re.compile(r"^[A-Za-z0-9@._:*-]{1,128}$")
 ABS_RE = re.compile(r"^/[A-Za-z0-9._/@+*-]*$")   # "*": a glob in protected_paths
+IDENTIFIER_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
 class SiteError(Exception):
@@ -102,6 +105,10 @@ SCHEMA: dict[str, dict[str, tuple[str, Any]]] = {
         "queue_names": ("wordtable", {}),
         # class -> state folders outside /var/lib it owns and binds, which the operator's session also writes
         "state_binds": ("pathtable", {}),
+        # Exact read-only legacy data binds for classes with release code roots (normal sandbox rules still apply).
+        "release_data_binds": ("pathtable", {}),
+        # Private installer owns these classes; the core parser recognizes only the listed extension keys.
+        "site_managed": ("site_managed", {}),
     },
     "credentials": {
         "raw": ("credtable", {}),               # name -> what it is; a list of names is accepted too
@@ -202,6 +209,30 @@ def _check(kind: str, v: Any, where: str) -> Any:
                                                       and "*" not in x and ".." not in x.split("/") for x in d):
                     bad(f"{k}: a list of absolute paths")
         return copy.deepcopy(v)
+    if kind == "site_managed":
+        if not isinstance(v, dict):
+            bad("must be a table")
+        namespaces = {"manifest_keys": TOP_KEYS, "sandbox_keys": SANDBOX_KEYS}
+        out = {}
+        for cls, policy in v.items():
+            if len(cls) < 3 or not NAME_RE.fullmatch(cls):
+                bad(f"{cls!r} is not a class name")
+            if not isinstance(policy, dict) or policy.keys() - namespaces.keys():
+                bad(f"{cls}: expected a table of manifest_keys and sandbox_keys")
+            fields = {}
+            for key, reserved in namespaces.items():
+                loc = f"{where}.{cls}.{key}"
+                names = _check("strlist", policy.get(key, []), loc)
+                if any(not IDENTIFIER_RE.fullmatch(name) for name in names):
+                    raise SiteError(f"{loc}: expected field identifiers")
+                unique = set(names)
+                if len(unique) != len(names):
+                    raise SiteError(f"{loc}: duplicate field names")
+                if unique & reserved:
+                    raise SiteError(f"{loc}: cannot delegate core keys {sorted(unique & reserved)}")
+                fields[key] = names
+            out[cls] = fields
+        return out
     if kind == "credtable":
         if isinstance(v, list) and all(isinstance(x, str) for x in v):
             v = dict.fromkeys(v, "")
@@ -243,6 +274,9 @@ def parse(doc: dict, source: str = "site.toml") -> "Site":
                     default = default.replace("<prefix>", prefix)
                 vals[k] = copy.deepcopy(default)
         out[sec] = vals
+    release_binds = out["classes"]["release_data_binds"]
+    for cls, binds in release_binds.items():
+        release_binds[cls] = [os.path.normpath("/" + path.lstrip("/")) for path in binds]
     creds = out["credentials"]
     for name, owner in creds["rotating"].items():
         where = f"{source}: credentials.rotating"

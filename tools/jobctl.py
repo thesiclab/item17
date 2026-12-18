@@ -20,7 +20,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from common import paths  # noqa: E402
 from manifest import generate  # noqa: E402
-from manifest.schema import load_dir  # noqa: E402
+from manifest.schema import ManifestError, load_dir  # noqa: E402
 
 
 def shell_command(m, shell: str = "/bin/bash") -> list[str]:
@@ -69,7 +69,11 @@ def main(argv=None) -> int:
         print(f"jobctl: no manifest for {a.cls} in {a.manifests}", file=sys.stderr)
         return 2
     if a.verb == "shell":
-        print("sudo " + " ".join(shlex.quote(x) for x in shell_command(m)))
+        try:
+            print("sudo " + " ".join(shlex.quote(x) for x in shell_command(m)))
+        except ManifestError as exc:
+            print(f"jobctl: {exc}", file=sys.stderr)
+            return 2
         return 0
     cmds = run_commands(m)
     if not a.exec:
