@@ -20,6 +20,7 @@ Two passes over every file's contents AND every path name:
 Allow file (optional, repeatable): one accepted hit per line,
        <path glob> TAB <line number, lo-hi range or *> TAB <term> TAB <reason>
    A term of `*` accepts any SHAPE or structural hit on those lines, never a deny-list hit or a session link.
+   A binary requires its exact path, line 0 and a term of `sha256:<digest>` for the reviewed bytes; globs don't apply.
 Include manifest (optional): one path glob per line; any file outside it is a hit.
 --text FILE scans a single text (a commit message, release notes, a PR body) with the same rules.
 
@@ -30,6 +31,7 @@ from __future__ import annotations
 
 import argparse
 import fnmatch
+import hashlib
 import ipaddress
 import os
 import re
@@ -305,7 +307,6 @@ def main(argv=None):
     allow = load_allow(a.allow)
     include = load_include(a.include) if a.include else None
     hits = []
-    binaries = []
     if a.root:
         for rel, full in walk(a.root):
             for rule, term in scan_line(rel, deny):        # path names are scanned as well as contents
@@ -320,8 +321,9 @@ def main(argv=None):
                 hits.append((rel, 0, "io", str(e), ""))
                 continue
             if b"\0" in data:
-                binaries.append(rel)
-                hits.append((rel, 0, "binary", rel, ""))
+                digest = hashlib.sha256(data).hexdigest()
+                if (rel, "0", f"sha256:{digest}") not in allow:
+                    hits.append((rel, 0, "binary", rel, ""))
                 continue
             scan_text(rel, data.decode("utf-8", "replace"), deny, allow, hits)
     for t in a.text:

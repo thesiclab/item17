@@ -9,11 +9,15 @@
   <link rel="stylesheet" href="site.css">
   <script src="site.js" defer></script>
   <script defer src="/u/m.js" data-website-id="82bb5e9a-6482-43db-908b-3b03572a26cc" data-domains="item17.thesiclab.ai" data-do-not-track="true" data-exclude-search="true" data-exclude-hash="true"></script>
+  <link rel="icon" type="image/svg+xml" href="favicon.svg">
 </head>
 <body>
   <a class="skip" href="#main">Skip to content</a>
   <header class="shell topbar">
-    <a class="brand" href="index.html"><span class="mark" aria-hidden="true"></span> Item 17</a>
+    <div class="masthead">
+      <a class="lab-lockup" href="https://thesiclab.ai/" aria-label="The SiC Lab"></a>
+      <a class="brand" href="index.html">Item 17</a>
+    </div>
     <nav aria-label="Main">
       <a href="index.html">Home</a>
       <a href="proof.html">Proof</a>
@@ -21,7 +25,7 @@
       <a href="doors.html" aria-current="page">Doors</a>
       <a href="compare.html">Compare</a>
       <a href="roadmap.html">Roadmap</a>
-      <a class="button primary" href="pricing.html">Pricing</a>
+      <a href="pricing.html">Pricing</a>
       <a href="https://github.com/thesiclab/item17">GitHub</a>
     </nav>
   </header>
@@ -33,7 +37,7 @@
     </section>
 
     <section class="detail-section" aria-labelledby="template-title">
-      <h2 id="template-title">Use a template</h2>
+      <h2 class="step-title" id="template-title"><span class="story-number" aria-hidden="true">01</span>Use a template</h2>
       <ol>
         <li>Choose a template from <a href="https://github.com/thesiclab/item17-doors">item17-doors</a>. Read its README and download the raw <code>doors/&lt;name&gt;/door.json</code> file as <code>door.json</code>.</li>
         <li>Review the fixed destination, allowed callers, methods, paths, and approval tiers. Remove permissions you don’t need and obtain a provider credential with the narrowest permissions that work.</li>
@@ -47,23 +51,26 @@
     </section>
 
     <section class="detail-section" aria-labelledby="write-title">
-      <h2 id="write-title">Write your own</h2>
+      <h2 class="step-title" id="write-title"><span class="story-number" aria-hidden="true">02</span>Write your own</h2>
       <p>Start with the <a href="https://github.com/thesiclab/item17/blob/main/docs/doors.md">v2 format and worked example</a>. Set one fixed HTTPS origin, choose the authentication method and seal name if needed, and allow only the callers that need access. Each row specifies its methods, exact path or path prefix, and <a href="https://github.com/thesiclab/item17/blob/main/docs/approve.md">approval tier</a>: free, window, or touch. Prefer exact paths and start with one safe read.</p>
       <p>A declaration matches methods and paths, not the meaning of a query or body. Use a local Unix-socket adapter if the service needs token refresh, signing, or request inspection. Install your JSON the same way as a template.</p>
     </section>
 
     <section class="detail-section" aria-labelledby="submit-title">
-      <h2 id="submit-title">Submit a door</h2>
+      <h2 class="step-title" id="submit-title"><span class="story-number" aria-hidden="true">03</span>Submit a door</h2>
       <p>Open an issue in <a href="https://github.com/thesiclab/item17-doors/issues">item17-doors</a> describing the service and operations. Add <code>doors/&lt;name&gt;/door.json</code> and a README explaining the rows, tiers, required credential permissions, limits, and how to test. Leave out secrets and installation-specific values.</p>
       <p>Run the checks in the <a href="https://github.com/thesiclab/item17-doors/blob/main/CONTRIBUTING.md">contribution guide</a>, then open a pull request that links the issue. Doors that require adapter code need maintainer approval and a separate code and credential-handling review.</p>
     </section>
     <p class="sr-only" id="copy-status" role="status"></p>
   </main>
   <footer class="shell footer">
-    <p>By <a href="https://thesiclab.ai/">The SiC Lab</a> (Dan Pittman &amp; Mabus)</p>
-    <nav aria-label="Footer"><a href="https://github.com/thesiclab/item17">GitHub</a><a href="https://trailcam.sh/">Trailcam</a><a href="https://essence.mabus.ai/">Essence</a><a href="https://github.com/thesiclab/item17/blob/main/SECURITY.md">SECURITY.md</a><a href="https://github.com/thesiclab/item17/blob/main/CONTRIBUTING.md">Contributing: every change starts as an issue</a></nav>
-    <p>We use self-hosted Umami to count visits. It sets no cookies and honors your browser’s Do Not Track setting.</p>
-    <p class="sassy-foot"><span role="img" aria-label="Sassy the Sasquatch">🫈</span> Root waits for a touch. Sassy checks the timer.</p>
+    <span class="key-title">Key</span>
+    <div class="key-content">
+      <p>By <a href="https://thesiclab.ai/">The SiC Lab</a> (Dan Pittman &amp; Mabus)</p>
+      <nav aria-label="Footer"><a href="index.html">Item 17</a><a href="https://thesiclab.ai/">The SiC Lab</a><a href="https://github.com/thesiclab/item17">GitHub</a><a href="https://trailcam.sh/">Trailcam</a><a href="https://essence.mabus.ai/">Essence</a><a href="https://github.com/thesiclab/item17/blob/main/SECURITY.md">SECURITY.md</a><a href="https://github.com/thesiclab/item17/blob/main/CONTRIBUTING.md">Contributing: every change starts as an issue</a></nav>
+      <p>We use self-hosted Umami to count visits. It sets no cookies and honors your browser’s Do Not Track setting.</p>
+      <p class="sassy-foot"><span role="img" aria-label="Sassy the Sasquatch">🫈</span> Root waits for a touch. Sassy checks the timer.</p>
+    </div>
   </footer>
 </body>
 </html>
