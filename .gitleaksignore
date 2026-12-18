@@ -1,3 +1,6 @@
 # false positive (Mabus, 2026-12-15): GH_TOKEN=token passes a variable named token into the gh environment; no secret value
 0646f30f51b778ef17e0c4e545b373bacb20eb21:common/github_client.py:generic-api-key:75
 33cff2c2a15a17ac957b2c8a760d3f51147c2e32:common/github_client.py:generic-api-key:166
+
+# false positive (Mabus, 2026-12-17): paths.TOKEN_HEADER is a header name, no secret value
+1e9adb3222267bcd3aa46589ddfc3b0c3ce52fc2:agentgateway/gen.py:generic-api-key:81
