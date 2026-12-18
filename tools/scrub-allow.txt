@@ -133,3 +133,5 @@ keysweep/sweep.py	*	gitlab.com	door-question default: GitLab's public API host f
 keysweep/sweep.py	*	api.openai.com	door-question default: OpenAI's public API host for a found OpenAI key
 keysweep/sweep.py	*	slack.com	door-question default: Slack's public API host for a found Slack token
 sasmode/ssh_signer.py	*	-cert-v01@openssh.com	OpenSSH certificate algorithm suffix, not an address
+addons/wallet/tests/test_wallet.py	*	10.0.0.5	a private address the x402 public-address test must refuse
+addons/wallet/tests/test_wallet.py	*	192.168.1.10	a private address the x402 public-address test must refuse

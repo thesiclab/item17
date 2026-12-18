@@ -217,9 +217,9 @@ class Wallet:
         if grant:
             doc["grant"] = grant
         pid = time.strftime("%Y%m%d-%H%M%S", time.gmtime(self.clock())) + "-" + secrets.token_hex(3)
-        path = os.path.join(self.dir, "pending", pid + ".json")
+        path = self._pending_path(pid, ".json")
         _write_json(path, doc)
-        td = os.path.join(self.dir, "pending", pid + ".typed.json")
+        td = self._pending_path(pid, ".typed.json")
         _write_json(td, doc["typed_data"])
         return {"id": pid, "card": card, "nonce": nonce, "typed_data_file": td,
                 "sign": f"cast wallet sign --ledger --data --from-file {td}",
@@ -265,7 +265,7 @@ class Wallet:
     def submit(self, pid: str, signature: str) -> dict:
         if not pid.replace("-", "").isalnum():
             raise Refused("bad pending id")
-        path = os.path.join(self.dir, "pending", pid + ".json")
+        path = self._pending_path(pid, ".json")
         doc = _read_json(path, None)
         if doc is None:
             raise Refused(f"no pending transaction {pid}")
@@ -277,12 +277,19 @@ class Wallet:
         if doc.get("grant"):
             gpath = os.path.join(self.dir, "grants.json")
             _write_json(gpath, _read_json(gpath, []) + [doc["grant"]])
-        for p in (path, os.path.join(self.dir, "pending", pid + ".typed.json")):
+        for p in (path, self._pending_path(pid, ".typed.json")):
             try:
                 os.unlink(p)
             except FileNotFoundError:
                 pass
         return {"done": doc["kind"], "card": doc["card"], "tx": rc["transactionHash"]}
+
+    def _pending_path(self, pid: str, suffix: str) -> str:
+        base = os.path.realpath(os.path.join(self.dir, "pending"))
+        path = os.path.realpath(os.path.join(base, pid + suffix))
+        if not pid.replace("-", "").isalnum() or os.path.dirname(path) != base:
+            raise Refused("bad pending id")
+        return path
 
     def cancel(self, pid: str) -> dict:
         if not pid.replace("-", "").isalnum():
@@ -290,7 +297,7 @@ class Wallet:
         n = 0
         for suffix in (".json", ".typed.json"):
             try:
-                os.unlink(os.path.join(self.dir, "pending", pid + suffix))
+                os.unlink(self._pending_path(pid, suffix))
                 n += 1
             except FileNotFoundError:
                 pass
