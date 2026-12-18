@@ -10,9 +10,11 @@
 from __future__ import annotations
 
 import http.client
+import ipaddress
 import json
 import os
 import secrets
+import socket
 import tempfile
 import threading
 import time
@@ -135,6 +137,12 @@ class Wallet:
         u = urllib.parse.urlsplit(url)
         if u.scheme not in ("http", "https") or not u.hostname:
             raise Refused("x402: http(s) URLs only")
+        try:
+            addrs = {a[4][0] for a in socket.getaddrinfo(u.hostname, u.port or (443 if u.scheme == "https" else 80))}
+        except OSError:
+            raise Refused("x402: host does not resolve") from None
+        if not addrs or not all(ipaddress.ip_address(a.split("%")[0]).is_global for a in addrs):
+            raise Refused("x402: public addresses only")
         conn = (http.client.HTTPSConnection if u.scheme == "https" else http.client.HTTPConnection)(
             u.hostname, u.port, timeout=60)
         path = (u.path or "/") + (f"?{u.query}" if u.query else "")
@@ -272,6 +280,8 @@ class Wallet:
         return {"done": doc["kind"], "card": doc["card"], "tx": rc["transactionHash"]}
 
     def cancel(self, pid: str) -> dict:
+        if not pid.replace("-", "").isalnum():
+            raise Refused("bad pending id")
         n = 0
         for suffix in (".json", ".typed.json"):
             try:
