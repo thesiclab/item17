@@ -579,6 +579,18 @@ def owned_profile(root, s):
         raise ValueError("native install does not belong to this operator")
 
 
+APPROVAL_SNAPSHOT_CHECK = r'''
+if [[ "$SIMULATE" != 1 ]]; then
+    for u in "${APPROVAL_UNITS[@]}"; do
+        # An inactive static unit is not enabled, even though is-enabled exits successfully.
+        if systemctl is-active --quiet "$u" || [[ $(systemctl is-enabled "$u" 2>/dev/null) == enabled* ]]; then
+            die "disable and stop $u before taking the approval-state snapshot"
+        fi
+    done
+fi
+'''
+
+
 def build_uninstall(s, root):
     owned_profile(root, s)
     state = root / native_state(s).lstrip("/")
@@ -610,14 +622,8 @@ for p in "${COPY[@]}" "$STATUS_DIR"; do
     check "trusted parent of $p" safe_parent "$(dirname "$ROOT$p")"
     [[ ! -L "$ROOT$p" ]] || die "replaced path: $p"
 done
-if [[ "$SIMULATE" != 1 ]]; then
-    for u in "${APPROVAL_UNITS[@]}"; do
-        if systemctl is-active --quiet "$u" || systemctl is-enabled --quiet "$u"; then
-            die "disable and stop $u before taking the approval-state snapshot"
-        fi
-    done
-fi
 '''
+    b.checks += APPROVAL_SNAPSHOT_CHECK
     b.plan = ["Remove only this profile using its install undo; no job classes or seals may remain.",
               "Remove local approval assets: ${APPROVAL_FILES[*]}.",
               "Stop Sas Mode and remove its units, command and lease state; do not save the lease.",

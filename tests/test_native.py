@@ -92,6 +92,39 @@ reports = ["reports-read"]
                     native.door_main(args, None, self.root, False)
                 self.assertEqual(pipeline.return_value.add.call_args.args[1], expected)
 
+    def test_uninstall_snapshot_allows_inactive_static_service(self):
+        units = self.root / "etc/systemd/system"
+        units.mkdir(parents=True)
+        unit = "trailcam-approve-cert.service"
+        (units / unit).write_text("[Service]\nType=oneshot\nExecStart=/bin/true\n")
+        # Read actual systemd unit-file states from scratch. Only runtime activation is simulated.
+        program = r'''
+set -eu
+SIMULATE=0
+APPROVAL_UNITS=("$1")
+die() { echo "$*" >&2; exit 1; }
+systemctl() {
+    if [[ "$1" == is-active ]]; then [[ "$ACTIVE" == 1 ]]; else command systemctl --root="$ROOT" "$@"; fi
+}
+'''
+        for mode in ("static", "active", "enabled", "enabled-runtime"):
+            with self.subTest(mode=mode):
+                if mode.startswith("enabled"):
+                    where = units if mode == "enabled" else self.root / "run/systemd/system"
+                    link = where / "multi-user.target.wants" / unit
+                    link.parent.mkdir(parents=True, exist_ok=True)
+                    link.symlink_to(f"/etc/systemd/system/{unit}")
+                try:
+                    result = subprocess.run(["bash", "-c", program + native.APPROVAL_SNAPSHOT_CHECK, "bash", unit],
+                                            env={**native.ENV, "ROOT": str(self.root), "ACTIVE": str(int(mode == "active"))},
+                                            capture_output=True, text=True, timeout=5)
+                    self.assertEqual(result.returncode, int(mode != "static"), result.stderr)
+                    if mode != "static":
+                        self.assertIn(f"disable and stop {unit}", result.stderr)
+                finally:
+                    if mode.startswith("enabled"):
+                        link.unlink()
+
     def test_empty_install_door_and_class_then_undo(self):
         self.run_native("install", "--gateway", self.gateway)
         self.assertEqual(self.route_rows(), [])
