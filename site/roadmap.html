@@ -64,6 +64,15 @@
         <li>Check for passwordless sudo at install and offer to remove it from the agent user.</li>
       </ul>
     </section>
+    <section class="panel ledger-phase phase-header" aria-labelledby="hermes-k8s">
+      <h2 id="hermes-k8s">Planned: Hermes and Kubernetes</h2>
+      <ul>
+        <li>Item 17 inside <a href="https://github.com/NousResearch/hermes-agent">Hermes Agent</a>. A plugin checks every tool call with the gate before it runs, the same way Trailcam does, and risky calls wait for an approval.</li>
+        <li><a href="https://github.com/thesiclab/item17/issues/195">Run named Hermes roles as scoped agent jobs.</a></li>
+        <li>Kubernetes support. Agents running in a cluster reach services through the gate, and the keys stay with agentgateway, outside the pods.</li>
+        <li>One pod per agent role, so the gate can tell agents apart by what they hold and give each one only its own access.</li>
+      </ul>
+    </section>
     <section class="panel ledger-phase phase-header" aria-labelledby="later">
       <h2 id="later">2027</h2>
       <ul>
