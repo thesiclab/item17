@@ -185,7 +185,7 @@ def framework_files(repo):
     for name in ("tools/item17-native", "tools/item17", "tools/item17-door", "tools/door.py", "tools/gw", "tools/gw.py",
                  "tools/newjob", "tools/jobctl", "tools/jobctl.py", "cli/door.py", "cli/native.py", "cli/klass.py",
                  "cli/script.py", "cli/preflight.py", "cli/credential_status.py",
-                 "cli/installer.py", "cli/install_host.py", "cli/key_scan.py", "cli/key_migrate.py",
+                 "cli/installer.py", "cli/install_host.py", "cli/key_scan.py", "cli/key_migrate.py", "cli/remote.py",
                  "install/client_stamp.py", "install/native_runtime.py", "install/negtest_rules.py",
                  "install/reseal_credential.py", "install/render.py", "templates/install/trailcam-native.toml"):
         yield repo / name

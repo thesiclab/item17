@@ -16,6 +16,8 @@ The existing approval page is an installable web app, not a separate phone-store
 
 From the operator's terminal, run `sudo /usr/local/lib/trailcam-fw/tools/approve-enroll phone` and follow the enrollment instructions. Open the approval page on the phone and add it to the home screen. The phone can approve with its passkey while the page is open. This public setup does not configure Telegram or phone push notifications. For the Tailscale certificate, renew it with `sudo systemctl start trailcam-approve-cert.service` before expiry.
 
+For Hermes on another machine, use [`item17 install --client hermes --remote`](install-contract.md#remote-pairing-and-transport) to pair that client's browser passkey and use the remote host's approvals and Sas Mode.
+
 ### Release assets
 
 For a reviewed numbered tag, `tools/build-item17-installer vX.Y.Z OUTPUT_DIRECTORY` builds `install-item17.sh` and its pinned `item17.tar` from that tag. Attach both to the same numbered release. The builder does not tag or publish anything.

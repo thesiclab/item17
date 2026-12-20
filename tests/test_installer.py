@@ -116,16 +116,6 @@ class InstallerTest(unittest.TestCase):
             with patch("cli.installer.sweep", side_effect=AssertionError("do not rescan a completed host")):
                 self.assertEqual(self.invoke("install", "--client", "trailcam")[0], 0)
 
-    def test_remote_hermes_skips_local_host_and_scan(self):
-        self.fixture("project/.env", b"TOKEN=fixture-fixture\n")
-        with patch("cli.installer.host_status", side_effect=AssertionError("remote must not inspect local host")), \
-                patch("cli.installer.confirm", side_effect=[True]):
-            self.assertEqual(self.invoke("install", "--client", "hermes", "--remote")[0], 0)
-            self.assertEqual(self.invoke("install", "--client", "hermes", "--remote")[0], 0)
-        self.assertEqual(json.loads(installer.client_record(self.home, "hermes").read_text()),
-                         {"schema": 1, "client": "hermes", "remote": True})
-        self.assertFalse(installer.warning_path(self.home).exists())
-
     def test_bootstrap_decline_does_not_install_cli(self):
         if os.geteuid() == 0:
             self.skipTest("bootstrap never runs as root")

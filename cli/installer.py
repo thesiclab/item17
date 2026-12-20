@@ -187,7 +187,14 @@ def owns_host(root):
 
 def install(root, home, client, remote=False):
     if remote:
-        return configure_client(home, client, prompt=True, remote=True)
+        from cli import remote as remote_client
+        if remote_client.pairing_path(home).is_file():
+            paired = remote_client.load(home)
+            origin, keys = remote_client.identity(paired.destination)
+            if paired.origin == origin and paired.fingerprint in keys:
+                return configure_client(home, client, prompt=True, remote=True)
+        rc = remote_client.pair(home)
+        return rc or configure_client(home, client, prompt=False, remote=True)
     installed, version, present, prefix = host_status(root)
     completed = xdg(home, "XDG_STATE_HOME", ".local/state") / "setup-complete.json"
     if installed:
@@ -249,10 +256,24 @@ def parser():
     phone.add_argument("--hostname", required=True)
     phone.add_argument("--listen", required=True)
     phone.add_argument("--device", action="append", default=[])
+    approvals = commands.add_parser("approvals", allow_abbrev=False)
+    choices = approvals.add_subparsers(dest="operation", required=True)
+    for verb in ("list", "approve", "deny"):
+        command = choices.add_parser(verb, allow_abbrev=False)
+        if verb != "list":
+            command.add_argument("request")
+        command.add_argument("--json", action="store_true")
+    sas = commands.add_parser("sas", allow_abbrev=False)
+    sas.add_argument("operation", choices=("on", "off", "status"))
+    sas.add_argument("--json", action="store_true")
     return cli
 
 
 def main(argv=None, *, root=Path("/"), home=None):
+    argv = sys.argv[1:] if argv is None else argv
+    if list(argv) == ["remote-agent"]:
+        from cli.remote import serve
+        return serve()
     cli = parser()
     args = cli.parse_args(argv)
     if args.action == "install" and args.remote and args.client != "hermes":
@@ -275,6 +296,12 @@ def main(argv=None, *, root=Path("/"), home=None):
                 print(json.dumps({"schema": 1, "findings": [finding.json() for finding in found]}))
             else:
                 print_findings(found)
+            return 0
+        if args.action in {"approvals", "sas"}:
+            from cli import remote
+            doc = (remote.approvals(home, args.operation, getattr(args, "request", None))
+                   if args.action == "approvals" else remote.sas(home, args.operation))
+            remote.display(doc, args.json)
             return 0
         if args.action == "install":
             rc = install(root, home, args.client, args.remote)
