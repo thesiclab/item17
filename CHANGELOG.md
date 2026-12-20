@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## 0.3.0 (2026-12-20)
+
+- One installer for every entry point: download `install-item17.sh` from this release, check its SHA-256 from the release notes, and run it. Trailcam and the Hermes plugin call the same installer with `--client trailcam` or `--client hermes`. `docs/install-contract.md` ([#232](https://github.com/thesiclab/item17/pull/232)).
+- `item17 status --json`, `scan`, `secure` and `install`: setup asks first and shows its plan. It installs the full host, or only the client when a host already exists, then scans for keys (locations and types, never values) and moves them now or later. Clients warn at every start while keys stay unsecured. Declining installs nothing; a rerun resumes an interrupted setup.
+- Remote Hermes setups: `item17 install --client hermes --remote` pairs this computer with a remote Item 17 host over SSH and the host's passkey page, then `item17 approvals` and `item17 sas` work against it. `item17 approvals enroll LABEL` makes the one-time pairing link on the host.
+
+## 0.2.0 (2026-12-18)
+
 - Item 17 core now includes only the installer, door access, job classes, approvals, and Sas mode. Built-in service routes were removed; install doors separately.
 - Doors use one version 2 format for sessions and jobs. Review and replace version 1 definitions before enrolling them.
 - The native release workflow signs a build provenance attestation for `item17-native.tar`; check it with
