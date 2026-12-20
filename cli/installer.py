@@ -1,0 +1,262 @@
+"""Install Item 17 and migrate operator credentials without printing their values."""
+
+import argparse
+import http.client
+import json
+import os
+from pathlib import Path
+import platform
+import re
+import shlex
+import subprocess
+import sys
+import tempfile
+
+from cli import install_host, key_scan
+
+CLIENTS = ("trailcam", "hermes")
+COMPONENTS = ("mint", "gate", "agentgateway", "credstore", "jobs")
+VERSION = re.compile(r"v[0-9]+\.[0-9]+\.[0-9]+\Z")
+
+
+def xdg(home, key, default):
+    value = Path(os.environ.get(key, ""))
+    return (value if value.is_absolute() else home / default) / "item17"
+
+
+def write_private(path, text):
+    path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+    with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as out:
+        tmp = Path(out.name)
+        try:
+            out.write(text)
+            out.flush()
+            os.replace(tmp, path)
+        finally:
+            tmp.unlink(missing_ok=True)
+
+
+def write_json(path, doc):
+    write_private(path, json.dumps(doc) + "\n")
+
+
+def warning(count=None):
+    return {"schema": 1, "state": "not_scanned" if count is None else "unsecured" if count else "clear", "count": count}
+
+
+def warning_path(home):
+    return xdg(home, "XDG_STATE_HOME", ".local/state") / "unsecured-keys.json"
+
+
+def read_warning(home):
+    try:
+        data = json.loads(warning_path(home).read_text())
+        count = data.get("count")
+        if (type(count) is int and count >= 0 or count is None) and data == warning(count):
+            return warning(count)
+    except (AttributeError, OSError, ValueError):
+        pass
+    return warning()
+
+
+def host_status(root):
+    # Detect each installed layout as a whole; components from different prefixes must never be combined.
+    best = dict.fromkeys(COMPONENTS, False)
+    for prefix in ("trailcam", "mabus", "item17"):
+        etc = root / "etc" / prefix
+        units = root / "etc/systemd/system"
+        signed_off = (etc / "stage1-signoff").is_file()
+        seal_dir = root / "etc/credstore.encrypted" / (prefix + "-agw")
+        try:
+            sealed = seal_dir.is_dir()
+        except FileNotFoundError:
+            sealed = False
+        except PermissionError:
+            sealed = signed_off  # a root-only credstore parent is normal
+        present = {
+            "mint": (units / f"{prefix}-mint.service").is_file(),
+            "gate": (units / f"{prefix}-gate.service").is_file(),
+            "agentgateway": (units / f"{prefix}-agw.service").is_file(),
+            "credstore": sealed,
+            "jobs": (etc / "jobs").is_dir(),
+        }
+        if all(present.values()) and signed_off:
+            try:
+                candidate = (etc / "release-version").read_text().strip()
+                version = candidate if VERSION.fullmatch(candidate) else None
+            except (OSError, ValueError):
+                version = None
+            return True, version, present, prefix
+        if sum(present.values()) > sum(best.values()):
+            best = present
+    return False, None, best, None
+
+
+def status_document(root, home):
+    installed, version, components, _ = host_status(root)
+    return {"schema": 1, "installed": installed, "version": version,
+            "components": components, "unsecured_keys": read_warning(home)}
+
+
+def supported():
+    if (sys.platform != "linux" or platform.machine() != "x86_64" or
+            not Path("/run/systemd/system").is_dir() or Path("/proc/1/comm").read_text().strip() != "systemd"):
+        raise ValueError("Item 17 host setup requires x86-64 Linux with systemd as PID 1")
+
+
+def ask(prompt):
+    with open("/dev/tty", "r") as reader, open("/dev/tty", "w") as writer:
+        print(prompt, end="", file=writer, flush=True)
+        return reader.readline().strip()
+
+
+def confirm(prompt="Go ahead? [y/N] "):
+    return ask(prompt).lower() == "y"
+
+
+def sweep(home):
+    try:
+        found = key_scan.scan(home)
+    except OSError:
+        write_json(warning_path(home), warning())
+        raise
+    write_json(warning_path(home), warning(len(found)))
+    return found
+
+
+def display(finding):
+    location = ascii(str(finding.path))
+    if finding.line is not None:
+        location += f":{finding.line}"
+    return f"{location} [{finding.type}]"
+
+
+def print_findings(found):
+    for finding in found:
+        print(display(finding))
+    print(f"{len(found)} potential unsecured credential location(s).")
+
+
+def client_record(home, client):
+    return xdg(home, "XDG_CONFIG_HOME", ".config") / "clients" / f"{client}.json"
+
+
+def configure_client(home, client, *, prompt):
+    path = client_record(home, client)
+    data = {"schema": 1, "client": client}
+    try:
+        if json.loads(path.read_text()) == data:
+            return 0
+    except FileNotFoundError:
+        pass
+    else:
+        raise ValueError("This client already has a different Item 17 registration")
+    print(f"Connect {client} to this Item 17 installation; no host services or credentials will change.", flush=True)
+    if prompt and not confirm():
+        return 3
+    undo = xdg(home, "XDG_STATE_HOME", ".local/state") / f"undo-client-{client}.sh"
+    write_private(undo, f"#!/bin/bash\nrm -f -- {shlex.quote(str(path))}\n")
+    write_json(path, data)
+    print(f"Client undo saved to {undo}.")
+    return 0
+
+
+def configure_phone(hostname, listen, devices=()):
+    if not hostname or not listen:
+        raise ValueError("Enter the HTTPS hostname and its private IPv4 address")
+    args = [f"--phone-hostname={hostname}", f"--listen={listen}", *(f"--device={d}" for d in devices)]
+    rc = install_host.stage("phone", args)
+    if rc == 0:
+        print(f"Phone approval page: https://{hostname}. Enroll a phone passkey with the installed approve-enroll tool.")
+    return rc
+
+
+def install(root, home, client):
+    installed, _, present, _ = host_status(root)
+    if installed:
+        if client:
+            return configure_client(home, client, prompt=True)
+        print("Item 17 is already installed.")
+        return 0
+    if any(present.values()) or any((root / p).exists() for p in
+                                    ("etc/trailcam", "usr/local/lib/trailcam-fw", "etc/mabus", "etc/item17")):
+        raise ValueError("Existing Item 17 components are incomplete; repair or undo that installation first")
+    supported()
+    with open("/dev/tty", "rb"):
+        pass  # fail before downloading the gateway if the plan cannot be confirmed
+    rc = install_host.install()
+    if rc:
+        return rc
+    if client:
+        configure_client(home, client, prompt=False)
+    found = sweep(home)
+    print_findings(found)
+    if found and confirm("Move selected keys into Item 17 now? [y/N] "):
+        from cli import key_migrate
+        rc = key_migrate.secure(home, found)
+        if rc not in (0, 3):
+            return rc
+    if confirm("Set up the Item 17 phone approval page now? [y/N] "):
+        print("Use the trusted HTTPS hostname and private IPv4 address reachable from your phone.", flush=True)
+        hostname = ask("HTTPS hostname: ")
+        listen = ask("Private IPv4: ")
+        rc = configure_phone(hostname, listen)
+        if rc not in (0, 3):
+            return rc
+    else:
+        print("Phone approval can be configured later with item17 approve-phone.")
+    return 0
+
+
+def parser():
+    cli = argparse.ArgumentParser(prog="item17", description=__doc__, allow_abbrev=False)
+    commands = cli.add_subparsers(dest="action", required=True)
+    for name in ("status", "scan"):
+        commands.add_parser(name, allow_abbrev=False).add_argument("--json", action="store_true")
+    commands.add_parser("install", allow_abbrev=False).add_argument("--client", choices=CLIENTS)
+    commands.add_parser("secure", allow_abbrev=False).add_argument("--undo", metavar="ID")
+    phone = commands.add_parser("approve-phone", allow_abbrev=False)
+    phone.add_argument("--hostname", required=True)
+    phone.add_argument("--listen", required=True)
+    phone.add_argument("--device", action="append", default=[])
+    return cli
+
+
+def main(argv=None, *, root=Path("/"), home=None):
+    args = parser().parse_args(argv)
+    home = home or Path.home()
+    try:
+        if args.action == "status":
+            doc = status_document(root, home)
+            if args.json:
+                print(json.dumps(doc))
+            else:
+                installed = "installed" if doc["installed"] else "incomplete" if any(doc["components"].values()) else "not installed"
+                print(f"Item 17: {installed}; credentials: {doc['unsecured_keys']['state']}")
+            return 0
+        if os.geteuid() == 0:
+            raise ValueError("Run Item 17 as the operating account, not as root")
+        if args.action == "scan":
+            found = sweep(home)
+            if args.json:
+                print(json.dumps({"schema": 1, "findings": [finding.json() for finding in found]}))
+            else:
+                print_findings(found)
+            return 0
+        if args.action == "install":
+            rc = install(root, home, args.client)
+        else:
+            installed, _, _, prefix = host_status(root)
+            if not installed or prefix != "trailcam":
+                raise ValueError("This operation requires the public Item 17 host profile")
+            if args.action == "approve-phone":
+                rc = configure_phone(args.hostname, args.listen, args.device)
+            else:
+                from cli import key_migrate
+                rc = key_migrate.undo(home, args.undo) if args.undo else key_migrate.secure(home, sweep(home))
+        return rc if rc in (0, 3) else 1
+    except (OSError, ValueError, subprocess.SubprocessError, http.client.HTTPException) as error:
+        # Never print arbitrary exception data originating in a file, subprocess, or response body.
+        message = error.args[0] if type(error) is ValueError and len(error.args) == 1 else type(error).__name__
+        print(f"Item 17: {message}", file=sys.stderr)
+        return 1

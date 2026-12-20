@@ -1,0 +1,156 @@
+import contextlib
+import io
+import json
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from cli import installer, key_migrate
+
+
+class InstallerTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name) / "system"
+        self.home = Path(temp.name) / "home"
+        self.root.mkdir()
+        self.home.mkdir()
+        self.addCleanup(patch.stopall)
+        patch.dict(os.environ, {"XDG_STATE_HOME": str(self.home / "state"),
+                                "XDG_CONFIG_HOME": str(self.home / "config")}).start()
+
+    def fixture(self, name, text):
+        path = self.home / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(text)
+        return path
+
+    def host(self, prefix, version=None, *, omit=()):
+        units = self.root / "etc/systemd/system"
+        units.mkdir(parents=True, exist_ok=True)
+        for name in ("mint", "gate", "agw"):
+            if name not in omit:
+                (units / f"{prefix}-{name}.service").touch()
+        etc = self.root / "etc" / prefix
+        etc.mkdir(parents=True, exist_ok=True)
+        (etc / "jobs").mkdir(exist_ok=True)
+        (self.root / "etc/credstore.encrypted" / (prefix + "-agw")).mkdir(parents=True, exist_ok=True)
+        (etc / "stage1-signoff").touch()
+        if version:
+            (etc / "release-version").write_text(version + "\n")
+
+    def invoke(self, *args):
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr), patch("os.geteuid", return_value=1000):
+            rc = installer.main(args, root=self.root, home=self.home)
+        return rc, stdout.getvalue(), stderr.getvalue()
+
+    def test_absent_status_does_not_scan_or_write(self):
+        self.fixture("project/.env", b"API_KEY=fixture-fixture\n")
+        rc, stdout, stderr = self.invoke("status", "--json")
+        self.assertEqual((rc, stderr), (0, ""))
+        self.assertEqual(json.loads(stdout), {"schema": 1, "installed": False, "version": None,
+                                             "components": dict.fromkeys(installer.COMPONENTS, False),
+                                             "unsecured_keys": {"schema": 1, "state": "not_scanned", "count": None}})
+        self.assertFalse(installer.warning_path(self.home).exists())
+
+    def test_real_markers_distinguish_current_and_legacy_installs(self):
+        self.host("mabus")
+        rc, stdout, _ = self.invoke("status", "--json")
+        report = json.loads(stdout)
+        self.assertEqual(rc, 0)
+        self.assertTrue(report["installed"])
+        self.assertIsNone(report["version"])
+        self.host("trailcam", "v9.8.7")
+        report = json.loads(self.invoke("status", "--json")[1])
+        self.assertEqual(report["version"], "v9.8.7")
+        self.assertEqual(report["components"], dict.fromkeys(installer.COMPONENTS, True))
+
+    def test_partial_install_is_not_combined_or_overwritten(self):
+        self.host("trailcam", "v9.8.7", omit=("gate",))
+        self.host("mabus", omit=("mint",))
+        with patch("cli.install_host.install", side_effect=AssertionError("partial host must not elevate")):
+            rc, _, error = self.invoke("install", "--client", "trailcam")
+        self.assertEqual(rc, 1)
+        self.assertIn("incomplete", error)
+        self.assertFalse(installer.client_record(self.home, "trailcam").exists())
+        rc, stdout, _ = self.invoke("status", "--json")
+        self.assertEqual(rc, 0)
+        self.assertFalse(json.loads(stdout)["installed"])
+
+    def test_existing_host_client_only_and_idempotent(self):
+        self.host("trailcam", "v9.8.7")
+        self.fixture("project/.env", b"TOKEN=fixture-fixture\n")
+        with patch("cli.install_host.install", side_effect=AssertionError("existing host must not elevate")), \
+                patch("cli.installer.confirm", return_value=False):
+            self.assertEqual(self.invoke("install", "--client", "hermes")[0], 3)
+        self.assertFalse(installer.client_record(self.home, "hermes").exists())
+        with patch("cli.install_host.install", side_effect=AssertionError("existing host must not elevate")), \
+                patch("cli.installer.confirm", side_effect=[True]):
+            for _ in range(2):
+                self.assertEqual(self.invoke("install", "--client", "hermes")[0], 0)
+        self.assertEqual(json.loads(installer.client_record(self.home, "hermes").read_text()),
+                         {"schema": 1, "client": "hermes"})
+        self.assertFalse(installer.warning_path(self.home).exists())
+
+    def test_scan_reports_only_locations_and_types_and_updates_startup_warning(self):
+        fixture_value = b"fixture-fixture-fixture"
+        fixtures = {".bashrc": (b"# local settings\nexport SOMETHING_TOKEN=" + fixture_value, 2, "environment"),
+                    "work/deep/.env.local": (b"SERVICE_API_KEY='" + fixture_value + b"'\r\n", 1, "environment"),
+                    ".ssh/work": (b"PuTTY-User-Key-File-3: ssh-ed25519\n" + fixture_value, None, "ssh-private-key"),
+                    ".aws/credentials": (b"[default]\naws_access_key_id=" + fixture_value, None, "cloud-credential"),
+                    ".config/gh/hosts.yml": (b"example.invalid:\n  oauth_token: " + fixture_value, None, "app-credential"),
+                    ".netrc": (b"machine example.invalid login test password " + fixture_value, None, "app-credential")}
+        expected = []
+        for name, (data, line, kind) in fixtures.items():
+            path = self.fixture(name, data)
+            expected.append({"path": str(path), "line": line, "type": kind})
+        self.fixture("work/.env.example", b"API_KEY=changeme\nexport OTHER_TOKEN=$FROM_ENV\n")
+        self.fixture("work/node_modules/pkg/.env", b"API_KEY=" + fixture_value)
+        outside = self.root / "outside.env"
+        outside.write_bytes(b"API_KEY=" + fixture_value)
+        (self.home / "link.env").symlink_to(outside)
+        (self.home / "outside-dir").symlink_to(self.root, target_is_directory=True)
+        os.mkfifo(self.home / "fifo.env")
+        rc, stdout, stderr = self.invoke("scan", "--json")
+        self.assertEqual((rc, stderr), (0, ""))
+        self.assertEqual(json.loads(stdout), {"schema": 1, "findings": sorted(expected, key=lambda f: f["path"])})
+        self.assertNotIn(fixture_value.decode(), stdout)
+        warning = json.loads(installer.warning_path(self.home).read_text())
+        self.assertEqual(warning, {"schema": 1, "state": "unsecured", "count": len(expected)})
+        self.assertEqual(json.loads(self.invoke("status", "--json")[1])["unsecured_keys"], warning)
+        for name in fixtures:
+            (self.home / name).unlink()
+        self.assertEqual(json.loads(self.invoke("scan", "--json")[1])["findings"], [])
+        self.assertEqual(json.loads(installer.warning_path(self.home).read_text()),
+                         {"schema": 1, "state": "clear", "count": 0})
+
+    def test_migration_only_replaces_after_sealing_and_undo_preserves_other_lines(self):
+        secret = b"fixture-fixture-fixture"
+        original = b"OTHER=keep-me\r\nexport REPORTS_TOKEN='" + secret + b"'\r\n"
+        source = self.fixture("project/.env", original)
+        proposal = self.fixture("door.json", json.dumps({"v": 2, "door": "reports", "service": "Reports",
+            "account": "reports-reader", "upstream": "https://reports.example.invalid",
+            "auth": {"type": "bearer", "credential": "reports"}, "users": ["session"], "rows": [
+                {"id": "reports-read", "methods": ["GET"], "path": {"exact": "/reports"}, "tier": "free"}]}).encode())
+        finding, = installer.sweep(self.home)
+        with patch("cli.install_host.secret_stage", return_value=(3, None)):
+            self.assertEqual(key_migrate.migrate(self.home, finding, proposal), 3)
+        self.assertEqual(source.read_bytes(), original)
+        printed = io.StringIO()
+        with patch("cli.install_host.secret_stage", return_value=(0, None)) as stage, contextlib.redirect_stdout(printed):
+            self.assertEqual(key_migrate.migrate(self.home, finding, proposal), 0)
+        self.assertEqual(stage.call_args.kwargs["payload"][2], secret)
+        self.assertNotIn(secret, source.read_bytes())
+        self.assertNotIn(secret.decode(), printed.getvalue())
+        self.assertIn(b"item17-door reports", source.read_bytes())
+        self.assertEqual(installer.sweep(self.home), [])
+        tag = stage.call_args.args[1]
+        backup = stage.call_args.kwargs["payload"][1]
+        with patch("cli.install_host.secret_stage", return_value=(0, backup)), patch("cli.key_migrate.confirm", return_value=True):
+            self.assertEqual(key_migrate.undo(self.home, tag), 0)
+        self.assertEqual(source.read_bytes(), original)
+        self.assertEqual(installer.read_warning(self.home)["state"], "unsecured")

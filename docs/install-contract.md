@@ -37,13 +37,13 @@ Reports host installation, not the presence of the CLI on `PATH`. Does not eleva
 
 ## `item17 install [--client {trailcam,hermes}]`
 
-On a new machine this installs the host suite (mint, gate, agentgateway, encrypted credentials and per-job identity support), runs its one end-to-end TEST, then scans as the operator and offers migration now or later. It saves undo before host changes. Supplying `--client` also records setup for that client at `${XDG_CONFIG_HOME:-$HOME/.config}/item17/clients/<client>.json`. The record is `{"schema":1,"client":"trailcam"}` or the equivalent for Hermes; the client itself owns runtime transport and any client-private configuration.
+On a new machine this installs the host suite (mint, gate, agentgateway, encrypted credentials and per-job identity support), runs one live pipe TEST, then scans as the operator and offers migration now or later. It saves undo before host changes. Supplying `--client` also records setup for that client at `${XDG_CONFIG_HOME:-$HOME/.config}/item17/clients/<client>.json`. The record is `{"schema":1,"client":"trailcam"}` or the equivalent for Hermes; the client itself owns runtime transport and any client-private configuration.
 
 If the host suite is already installed, `--client` only sets up that client, with no sudo, service changes, scan, or migration. Without `--client`, an installed host is left untouched. A pre-existing client record for the requested client is success without a prompt.
 
 ## `item17 scan [--json]`
 
-Scans the operator's readable home files: environment files (including home projects), shell initialization files, credential dotfiles, common app and cloud CLI configurations and SSH private keys. It does not follow symlinks, look inside other accounts, or read the process or another program's live environment. Success writes the latest warning state. Findings are detection hints, not proof that unlisted locations contain no secrets.
+Scans the operator's home: environment files (including home projects), shell initialization files, credential dotfiles, common app and cloud CLI configurations and SSH private keys. It skips symlinks, VCS history, dependency trees and caches. It doesn't scan other users or process environments. Success writes the latest warning state; if an I/O error prevents completion, the warning becomes `not_scanned`. Findings are detection hints, not proof that unlisted locations contain no secrets.
 
 ```json
 {
@@ -54,9 +54,11 @@ Scans the operator's readable home files: environment files (including home proj
 
 `findings` is sorted by path, then line, then type. A whole-file finding uses `line: null`. `type` is one of `environment`, `ssh-private-key`, `cloud-credential`, `app-credential`, or `private-key`. Metadata never contains secret values, fingerprints, or matching text.
 
-## `item17 secure`
+## `item17 secure [--undo ID]`
 
-Scans again, shows locations and types, and asks which supported findings to move. It saves rollback information before changing a source. Stores chosen credentials using Item 17's encrypted credential store and replaces plaintext with a gateway reference where a compatible route and file format exist. Anything skipped, unrecognized or lacking a supported route stays in place and keeps the warning active. Never treats a plaintext backup as a secured credential.
+Scans again, shows locations and types, and asks which supported findings to move. For each literal environment assignment, select a reviewed [door definition](doors.md) with a new seal name. Item 17 saves encrypted rollback information, enrolls the door and replaces the plaintext assignment with a comment pointing at the gateway command. An app that used the variable must be reconfigured to make its calls through the door; the comment doesn't substitute a plaintext value. SSH keys, opaque credentials and nonliteral assignments stay in place and keep the warning active. Migration uses the public Item 17 host layout, not the legacy private site profile.
+
+`--undo ID` restores the exact source assignment after confirmation, if the migration comment is still in its recorded location. It updates the warning and intentionally leaves the door installed; use its separate recorded undo when the door is no longer needed. There are no plaintext rollback files.
 
 ## Startup warning
 

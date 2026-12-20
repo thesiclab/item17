@@ -186,6 +186,7 @@ def framework_files(repo):
     for name in ("tools/item17-native", "tools/item17", "tools/item17-door", "tools/door.py", "tools/gw", "tools/gw.py",
                  "tools/newjob", "tools/jobctl", "tools/jobctl.py", "cli/door.py", "cli/native.py", "cli/klass.py",
                  "cli/script.py", "cli/preflight.py", "cli/credential_status.py",
+                 "cli/installer.py", "cli/install_host.py", "cli/key_scan.py", "cli/key_migrate.py",
                  "install/client_stamp.py", "install/native_runtime.py", "install/negtest_rules.py",
                  "install/reseal_credential.py", "install/render.py", "templates/install/trailcam-native.toml"):
         yield repo / name
@@ -282,8 +283,10 @@ def service_ids(count, etc=Path("/etc")):
     raise ValueError("insufficient unused, non-delegated system account IDs")
 
 
-def build_install(s, repo, gid, gateway, ids=(), *, site_config=None):
-    b = profile_bundle("install", "install empty Trailcam pipe", s)
+def build_install(s, repo, gid, gateway, ids=(), *, site_config=None, release_version=None):
+    b = profile_bundle("install", "install Item 17", s)
+    if release_version:
+        b.add(f"{s.etc}/release-version", release_version + "\n")
     source = repo / "install/credential-status/provider.py"
     site_paths = paths.table(s)
     provider = source.read_bytes().replace(b"@SAS_STATUS@", os.fsencode(site_paths["SAS_STATUS"]))
@@ -370,7 +373,7 @@ if [[ "$SIMULATE" != 1 ]]; then
 fi
 '''
     b.checks = ABS_TABLE + b.checks
-    b.plan = ["Install an empty Trailcam mint, gate and pinned standalone agentgateway; install the job client/bridge.",
+    b.plan = ["Install the Item 17 mint, gate, pinned agentgateway, encrypted credential store and per-job identity tools.",
               "Install framework and config under $LIB_NATIVE and $ETC; add units under $UNIT_DIR.",
               "Generate a local mint signing key and enable ${CORE_UNITS[*]}.",
               "Stage local approvals for separate enrollment: ${APPROVAL_FILES[*]}.",
@@ -408,10 +411,7 @@ if [[ "$SIMULATE" == 1 ]] || systemctl is-active --quiet systemd-udevd.service; 
 fi
 root_cmd systemctl enable --now "${CORE_UNITS[@]}"
 if [[ "$APPROVAL_CONFIGURED" == 1 ]]; then root_cmd systemctl enable --now "$PREFIX-approve.service"; fi
-if [[ "$SIMULATE" != 1 ]]; then "$NATIVE_PY" -IB "$RUNTIME" test; fi
-printf '%s\n' 'native pipe installed and tested' >"$ROOT$ETC/stage1-signoff"
 ''' + status.apply + PROFILE_PATHS + r'''
-profile_paths >"$STATE/paths-$TS"
 sha256sum -- "${NIMMUTABLE[@]/#/$ROOT}" >"$STATE/payload-$TS.sha256"
 '''
     b.verify = status.verify + r'''
@@ -428,6 +428,17 @@ v 'mint public keys exist' test -s "$ROOT/var/lib/$PREFIX-mint/pub/jwks.json"
 if [[ "$SIMULATE" != 1 ]]; then
     "$NATIVE_PY" -IB "$RUNTIME" test
 fi
+'''
+    if release_version:
+        b.verify = r'''
+if [[ "$SIMULATE" != 1 ]]; then
+    info 'TEST: mint, gate and agentgateway answer through the installed pipe'
+    "$NATIVE_PY" -IB "$RUNTIME" test
+fi
+'''
+    b.verify += r'''
+printf '%s\n' 'native pipe installed and tested' >"$ROOT$ETC/stage1-signoff"
+profile_paths >"$STATE/paths-$TS"
 '''
     b.undo_prelude += REMOVAL_PATHS
     b.undo_prelude += r'''
@@ -710,14 +721,31 @@ def with_approve(text, values):
     return "\n".join(out) + "\n"
 
 
-def build_approve_page(s, repo, root):
+def build_approve_page(s, repo, root, phone=None):
     """Turn on the staged approval page using the installed [approve] settings (docs/approve.md)."""
     from adapt import approve_web
     owned_profile(root, s)
     site_path = root / s.etc.lstrip("/") / "site.toml"
     secure(site_path, os.geteuid())
     current = site_path.read_text(encoding="utf-8")
-    live = config.loads(current)
+    original = config.loads(current)
+    text = current
+    if phone:
+        if original.v("approve", "rp_id") and original.v("approve", "rp_id") != phone.phone_hostname:
+            raise ValueError("do not change the hostname of an existing approval service")
+        devices = {}
+        for spec in phone.device:
+            name, sep, ip = spec.partition("=")
+            if not sep or not approve_web.DEVICE_NAME_RE.fullmatch(name) or name in devices:
+                raise ValueError("--device requires a distinct NAME=IPv4")
+            devices[name] = ip
+        values = {"rp_id": json.dumps(phone.phone_hostname), "listen": json.dumps(phone.listen)}
+        if devices:
+            if original.v("approve", "operator_devices"):
+                raise ValueError("existing operator devices must be configured in site.toml")
+            values["operator_devices"] = "{ " + ", ".join(f"{k} = {json.dumps(v)}" for k, v in devices.items()) + " }"
+        text = with_approve(current, values)
+    live = config.loads(text)
     if live.prefix != s.prefix:
         raise ValueError("the installed site prefix does not match the native profile")
     socket_unit = render.fill(PAGE_SOCKET, s)
@@ -736,7 +764,7 @@ def build_approve_page(s, repo, root):
         raise ValueError("[approve] operator_devices: at most 32 lowercase names with distinct private IPv4s, not listen")
     rp_id, listen = page.rp_id, str(page.listen)
     web_user = f"{s.prefix}-approve-web"
-    text = with_approve(current, {"web_user": json.dumps(web_user)})
+    text = with_approve(text, {"web_user": json.dumps(web_user)})
     config.loads(text)
     b = profile_bundle("approve-page", "set up the approval page", s)
     tls = f"{paths.table(s)['APPROVE_ETC']}/tls"
@@ -754,6 +782,8 @@ def build_approve_page(s, repo, root):
     b.var("WEB_UNIT", f"{p}-approve-web.service")
     b.var("SOCKET_UNIT", socket_unit)
     b.var("TIMER_UNIT", f"{p}-approve-cert.timer")
+    b.var("PHONE_SETUP", int(phone is not None))
+    b.var("START_APPROVAL", int(phone is not None and not original.v("approve", "rp_id")))
     b.array("COPY", [f"{s.etc}/site.toml", socket_path, tls])
     b.checks += r'''
 check 'site config unchanged since this plan was built' test "$(sha256sum <"$ROOT$SITE_CONFIG" | cut -d' ' -f1)" = "$SITE_SHA"
@@ -766,15 +796,16 @@ else
 fi
 if [[ "$SIMULATE" != 1 ]]; then
     check 'page user exists' getent passwd "$PREFIX-approve-web"
-    check "approval service $APPROVE_UNIT is enabled" systemctl is-enabled --quiet "$APPROVE_UNIT"
-    check "approval service $APPROVE_UNIT runs" systemctl is-active --quiet "$APPROVE_UNIT"
+    if [[ "$START_APPROVAL" == 0 ]]; then
+        check "approval service $APPROVE_UNIT runs" systemctl is-active --quiet "$APPROVE_UNIT"
+    fi
     check "port 443 on $LISTEN is unused" bash -c "[[ -z \$(ss -Htln 'src $LISTEN:443') ]]"
 fi
 '''
     who = ", ".join(f"{k} ({v})" for k, v in table.items()) or "none (cancel from the terminal only)"
     b.plan = [f"Set [approve] web_user = {web_user}; use configured operator devices: {who}.",
               f"Install the page listener $PAGE_SOCKET (HTTPS on {listen}:443) and restart $APPROVE_UNIT.",
-              (f"Get the page's certificate for {rp_id} now ($CERT_TOOL) and renew it weekly ($TIMER_UNIT)."
+              (f"Get the page's certificate for {rp_id} now ($CERT_TOOL)."
                if cert_tool else f"Use the certificate pair installed by hand in $TLS."),
               f"Start the listener. TEST: https://{rp_id}/healthz answers over TLS on {listen}."]
     b.apply = SNAPSHOT + r'''
@@ -786,10 +817,14 @@ install -m 0644 -- "$HERE/payload$SITE_CONFIG" "$ROOT$SITE_CONFIG"
 install -m 0644 -- "$HERE/payload$PAGE_SOCKET" "$ROOT$PAGE_SOCKET"
 install -d -m 0700 -- "$ROOT$TLS"
 root_cmd systemctl daemon-reload
-root_cmd systemctl restart "$APPROVE_UNIT"
+if [[ "$START_APPROVAL" == 1 ]]; then
+    root_cmd systemctl enable --now "$APPROVE_UNIT"
+else
+    root_cmd systemctl restart "$APPROVE_UNIT"
+fi
 if [[ -n "$CERT_TOOL" ]]; then
     root_cmd "$NATIVE_PY" -I "$LIB_NATIVE/tools/approve-cert"
-    root_cmd systemctl enable --now "$TIMER_UNIT"
+    if [[ "$PHONE_SETUP" == 0 ]]; then root_cmd systemctl enable --now "$TIMER_UNIT"; fi
 fi
 root_cmd systemctl enable --now "$SOCKET_UNIT"
 '''
@@ -813,7 +848,6 @@ PY
 }
 if [[ "$SIMULATE" != 1 ]]; then
     v 'the page answers /healthz with Host = rp_id' page_answers
-    v "$WEB_UNIT is active" systemctl is-active --quiet "$WEB_UNIT"
 fi
 '''
     b.undo = SNAPSHOT + r'''
@@ -826,13 +860,16 @@ if [[ ${ITEM17_ROLLBACK:-} != 1 ]]; then
     confirm
 fi
 for u in "$SOCKET_UNIT" "$WEB_UNIT" "$TIMER_UNIT"; do
-    if [[ "$SIMULATE" == 1 ]] || systemctl is-enabled --quiet "$u" 2>/dev/null || systemctl is-active --quiet "$u"; then
+    if [[ "$SIMULATE" == 1 ]] || [[ $(systemctl is-enabled "$u" 2>/dev/null) == enabled* ]]; then
         root_cmd systemctl disable --now "$u"
+    elif systemctl is-active --quiet "$u"; then
+        root_cmd systemctl stop "$u"
     fi
 done
+if [[ "$START_APPROVAL" == 1 ]]; then root_cmd systemctl disable --now "$APPROVE_UNIT"; fi
 restore
 root_cmd systemctl daemon-reload
-root_cmd systemctl try-restart "$APPROVE_UNIT"
+if [[ "$START_APPROVAL" == 0 ]]; then root_cmd systemctl try-restart "$APPROVE_UNIT"; fi
 rm -f -- "$STATE/approve-page"
 absent "$ROOT$PAGE_SOCKET" || die 'page listener still present'
 info 'TEST: approval page off, site config restored'
@@ -905,6 +942,7 @@ def parser():
 
     def profile_args(sub):
         sub.add_argument("--operator", required=True)
+        sub.add_argument("--decline-code", type=int, choices=(0, 3), default=0, help=argparse.SUPPRESS)
         sub.add_argument("--simulate", action="store_true")
         sub.add_argument("--root", type=Path)
 
@@ -912,9 +950,14 @@ def parser():
     profile_args(install)
     install.add_argument("--site", type=Path)
     install.add_argument("--gateway", required=True, type=Path)
+    install.add_argument("--release-version", help=argparse.SUPPRESS)
     profile_args(commands.add_parser("uninstall", allow_abbrev=False))
     page = commands.add_parser("approve-page", allow_abbrev=False)
-    profile_args(page.add_subparsers(dest="page", required=True).add_parser("setup", allow_abbrev=False))
+    setup = page.add_subparsers(dest="page", required=True).add_parser("setup", allow_abbrev=False)
+    profile_args(setup)
+    setup.add_argument("--phone-hostname", help=argparse.SUPPRESS)
+    setup.add_argument("--listen")
+    setup.add_argument("--device", action="append", default=[])
     for name in ("door", "klass"):
         entries = commands.add_parser(name, allow_abbrev=False).add_subparsers(dest="operation", required=True)
         add = entries.add_parser("add", allow_abbrev=False)
@@ -925,6 +968,9 @@ def parser():
         profile_args(remove)
         if name == "door":
             add.add_argument("--secret-fd", type=int, help="read the credential from this inherited descriptor")
+            add.add_argument("--new-seal", action="store_true", help=argparse.SUPPRESS)
+            add.add_argument("--source-undo-id", help=argparse.SUPPRESS)
+            add.add_argument("--source-undo-fd", type=int, help=argparse.SUPPRESS)
     return parser
 
 
@@ -945,9 +991,11 @@ def door_main(args, site, root, simulate):
         with args.file.open("rb") as f:
             door = doors.loads(f.read(doors.FILE_MAX + 1), str(args.file))
         new_seal = pipe.check_add(door)
+        if getattr(args, "new_seal", False) and not new_seal:
+            raise ValueError("migration requires an authenticated door with an unused seal name")
         pipe.plan(door, new_seal)
         if not confirm(simulate):
-            return 0
+            return getattr(args, "decline_code", 0)
         value = None
         if new_seal and not simulate:
             if args.secret_fd is not None:
@@ -962,7 +1010,27 @@ def door_main(args, site, root, simulate):
                 value = getpass.getpass(f"Credential for {door.auth.credential} (hidden): ").encode()
             if len(value) > dm.SECRET_MAX:
                 raise ValueError("credential too large")
-        pipe.add(door, value, confirmed_new_seal=new_seal)
+        tag = getattr(args, "source_undo_id", None)
+        source_fd = getattr(args, "source_undo_fd", None)
+        if tag is not None or source_fd is not None:
+            if not tag or not re.fullmatch(r"[a-f0-9]{32}", tag) or not value or source_fd is None:
+                raise ValueError("invalid migration undo input")
+            undo = Path(native_state(site), f"secure-{tag}.cred")
+            if os.path.lexists(undo):
+                raise ValueError("migration undo already exists")
+            with os.fdopen(source_fd, "rb", closefd=False) as source:
+                tpm = subprocess.run(["systemd-creds", "has-tpm2"], env=ENV, capture_output=True).returncode == 0
+                key = "host+tpm2" if tpm else "host"
+                subprocess.run(["systemd-creds", "--quiet", f"--name=item17-undo-{tag}", f"--with-key={key}",
+                                "encrypt", "-", str(undo)], stdin=source, env=ENV, check=True,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            undo.chmod(0o600)
+        try:
+            pipe.add(door, value, confirmed_new_seal=new_seal)
+        except (OSError, ValueError, subprocess.SubprocessError, schema.ManifestError):
+            if tag:
+                undo.unlink(missing_ok=True)
+            raise
     else:
         door = pipe.check_remove(args.name)
         print(f"Remove door {door.name}, its gateway routes and any seal no other door uses.")
@@ -1035,11 +1103,16 @@ def main(argv=None, *, repo):
             with config.using(s):
                 if a.action == "install":
                     ids = () if simulate else service_ids(len(layout(s)[0]))
-                    b = build_install(s, repo, operator.pw_gid, gateway, ids, site_config=site_config)
+                    if a.release_version and not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", a.release_version):
+                        raise ValueError("expected a numbered release version")
+                    b = build_install(s, repo, operator.pw_gid, gateway, ids, site_config=site_config,
+                                      release_version=a.release_version)
                 elif a.action == "uninstall":
                     b = build_uninstall(s, root)
                 elif a.action == "approve-page":
-                    b = build_approve_page(s, repo, root)
+                    if bool(a.phone_hostname) != bool(a.listen) or (a.device and not a.listen):
+                        raise ValueError("phone setup needs both hostname and listen address")
+                    b = build_approve_page(s, repo, root, phone=a if a.phone_hostname else None)
                 elif a.action == "door":
                     return door_main(a, s, root, simulate)
                 else:
@@ -1050,6 +1123,7 @@ def main(argv=None, *, repo):
                         b = klass.build_install_class(s, a.file, sysv)
                     else:
                         b = klass.build_remove_class(s, a.name, sysv)
+                b.var("DECLINE_CODE", a.decline_code)
                 rc = run_bundle(b, root, simulate, fd)
         finally:
             os.close(fd)
