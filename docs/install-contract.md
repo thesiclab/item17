@@ -1,0 +1,71 @@
+# Item 17 installer contract (v1)
+
+Item 17 runs on Linux with systemd. It keeps credentials behind per-job grants; an agent cannot read the raw keys, and restricted operations require operator approval. Trailcam and Hermes delegate setup to the public `item17` command rather than staging their own host runtime.
+
+Run as the account operating the client, not as root. The installer elevates only host changes. Interactive commands need a controlling terminal; they display a plan and default to No. The bootstrap is the `install-item17.sh` asset of a numbered Item 17 release. Invoke the downloaded script with Bash; it installs the CLI in `~/.local/bin/item17` (use that absolute path if the directory isn't on `PATH`). Clients must pin a numbered release that ships this contract, never `latest` or a mutable branch. Run `item17 install --client trailcam` or `item17 install --client hermes` after bootstrap, not the bootstrap as root.
+
+## Exit status
+
+| Code | Meaning |
+| --- | --- |
+| `0` | Successful query or operation, including an absent result from `status`, nothing to secure, and an already complete host install. |
+| `1` | Operational error, including an unsupported install platform, an incomplete host installation that must not be overwritten, or no terminal for a required prompt. |
+| `2` | Invalid command or flags. |
+| `3` | Operator declined the requested change. Deferring migration at the end of a successful full install is not a failure and returns `0`. |
+
+JSON commands emit exactly one JSON object plus newline to stdout on success. Diagnostics go to stderr. No command emits a credential value. The interactive commands have no JSON mode.
+
+## `item17 status [--json]`
+
+Reports host installation, not the presence of the CLI on `PATH`. Does not elevate, start services, or scan. An incomplete install has `installed: false` but at least one component present; it is not safe to reinstall over it. Components describe presence, not live service health. Version is the installed host release version if known, otherwise `null` (including legacy installations).
+
+```json
+{
+  "schema": 1,
+  "installed": false,
+  "version": null,
+  "components": {
+    "mint": false,
+    "gate": false,
+    "agentgateway": false,
+    "credstore": false,
+    "jobs": false
+  },
+  "unsecured_keys": {"schema": 1, "state": "not_scanned", "count": null}
+}
+```
+
+## `item17 install [--client {trailcam,hermes}]`
+
+On a new machine this installs the host suite (mint, gate, agentgateway, encrypted credentials and per-job identity support), runs its one end-to-end TEST, then scans as the operator and offers migration now or later. It saves undo before host changes. Supplying `--client` also records setup for that client at `${XDG_CONFIG_HOME:-$HOME/.config}/item17/clients/<client>.json`. The record is `{"schema":1,"client":"trailcam"}` or the equivalent for Hermes; the client itself owns runtime transport and any client-private configuration.
+
+If the host suite is already installed, `--client` only sets up that client, with no sudo, service changes, scan, or migration. Without `--client`, an installed host is left untouched. A pre-existing client record for the requested client is success without a prompt.
+
+## `item17 scan [--json]`
+
+Scans the operator's readable home files: environment files (including home projects), shell initialization files, credential dotfiles, common app and cloud CLI configurations and SSH private keys. It does not follow symlinks, look inside other accounts, or read the process or another program's live environment. Success writes the latest warning state. Findings are detection hints, not proof that unlisted locations contain no secrets.
+
+```json
+{
+  "schema": 1,
+  "findings": [{"path":"/home/alex/project/.env","line":2,"type":"environment"}]
+}
+```
+
+`findings` is sorted by path, then line, then type. A whole-file finding uses `line: null`. `type` is one of `environment`, `ssh-private-key`, `cloud-credential`, `app-credential`, or `private-key`. Metadata never contains secret values, fingerprints, or matching text.
+
+## `item17 secure`
+
+Scans again, shows locations and types, and asks which supported findings to move. It saves rollback information before changing a source. Stores chosen credentials using Item 17's encrypted credential store and replaces plaintext with a gateway reference where a compatible route and file format exist. Anything skipped, unrecognized or lacking a supported route stays in place and keeps the warning active. Never treats a plaintext backup as a secured credential.
+
+## Startup warning
+
+Both `status --json` (`unsecured_keys`) and `${XDG_STATE_HOME:-$HOME/.local/state}/item17/unsecured-keys.json` expose the same warning object. The file belongs to the operating account, is replaced atomically, and stores no finding records or credential values.
+
+| `state` | `count` | Client behavior |
+| --- | --- | --- |
+| `not_scanned` | `null` | Warn on each start that keys have not been checked; suggest `item17 scan` or `item17 secure`. Also use when the file is missing or unreadable after client setup. |
+| `unsecured` | positive integer | Warn on each start that keys remain unsecured; suggest `item17 secure`. |
+| `clear` | `0` | No warning. A later scan can set `unsecured` again. |
+
+Do not warn users who did not install or connect Item 17. Do not rescan on each client start; read the state file or use `status --json`.
