@@ -45,7 +45,7 @@ class NewCredential:
     aaguid: str
     be: bool
     bs: bool
-    kind: str             # platform, security-key, or desk
+    kind: str             # platform, security-key, desk, or mobile
 
 
 @dataclass(frozen=True)
@@ -293,12 +293,12 @@ def _load_keys(data, rp):
 def _approvers(path, *, first=False):
     raw = _checked(path, av.APPROVERS_MAX)
     _require(raw is not None or first, "unknown_credential")
-    rp = config.site().v("approve", "rp_id")
-    _require(isinstance(rp, str) and rp, detail="site config [approve] rp_id")
+    rp = config.site().v("approve", "rp_id") or av.MOBILE_RP
     if raw is None:
         return {"v": 1, "rp_id": rp, "credentials": []}
     doc = _json(raw)
     _load_keys(raw, rp)
+    doc["rp_id"] = rp
     return doc
 
 
@@ -320,12 +320,13 @@ def _revoked(path, cid):
 
 
 def add_credential(approvers_path: str, new: NewCredential, label: str, now: int, *, enrolled_by: str) -> dict:
-    _require(isinstance(label, str) and av.LABEL_RE.fullmatch(label) and enrolled_by in ("page", "desk"))
-    _require(new.kind == ("platform" if new.be else "security-key")
-             or (new.kind == "desk" and enrolled_by == "desk" and not new.be))
+    _require(isinstance(label, str) and av.LABEL_RE.fullmatch(label) and enrolled_by in ("page", "desk", "mobile"))
+    _require((new.kind == ("platform" if new.be else "security-key") and enrolled_by != "mobile")
+             or (new.kind == "desk" and enrolled_by == "desk" and not new.be)
+             or (new.kind == "mobile" and enrolled_by == "mobile" and not new.be))
     _require(not new.bs or new.be)
     _require(av.spki_matches_alg(new.spki_der, new.alg), "bad_alg")
-    doc = _approvers(approvers_path, first=enrolled_by == "desk")
+    doc = _approvers(approvers_path, first=enrolled_by in ("desk", "mobile"))
     keys = doc["credentials"]
     _require(not any(c["label"] == label or c["id"] == new.id for c in keys)
              and not _revoked(approvers_path, new.id), "already_enrolled")

@@ -174,7 +174,7 @@ def configure_phone(hostname, listen, devices=(), *, profile):
     args = [f"--phone-hostname={hostname}", f"--listen={listen}", *(f"--device={d}" for d in devices)]
     rc = install_host.stage("phone", args, profile=profile)
     if rc == 0:
-        print(f"Phone approval page: https://{hostname}. Enroll with item17 approvals enroll LABEL.")
+        print(f"Browser approval backup: https://{hostname}. Enroll with item17 approvals enroll --passkey LABEL.")
     return rc
 
 
@@ -185,7 +185,13 @@ def owns_host(root, prefix):
         return False
 
 
-def install(root, home, client, remote=False):
+def mobile_ready(root, prefix):
+    from adapt.approve_mobile_relay import local
+    result = local(root / f"run/{prefix}-approve/approve.sock", "mobile/paired", {})
+    return result.get("ok") is True and result.get("paired") is True
+
+
+def install(root, home, client, remote=False, phone_relay=None):
     if remote:
         from cli import remote as remote_client
         if remote_client.pairing_path(home).is_file():
@@ -195,14 +201,17 @@ def install(root, home, client, remote=False):
                 return configure_client(home, client, prompt=True, remote=True)
         rc = remote_client.pair(home)
         return rc or configure_client(home, client, prompt=False, remote=True)
-    installed, version, present, prefix = host_status(root)
+    installed, _, present, prefix = host_status(root)
     completed = xdg(home, "XDG_STATE_HOME", ".local/state") / "setup-complete.json"
     if installed:
+        mobile = (root / f"etc/systemd/system/{prefix}-approve-mobile-relay.service").is_file()
+        if mobile and not owns_host(root, prefix):
+            raise ValueError("Run phone setup as the Item 17 host operator")
         try:
-            onboarded = json.loads(completed.read_text()) == {"schema": 1}
+            onboarded = json.loads(completed.read_text()) == {"schema": 2}
         except (OSError, ValueError):
             onboarded = False
-        if onboarded or prefix not in layout.NATIVE_PROFILES or version is None or not owns_host(root, prefix):
+        if not mobile or (onboarded and mobile_ready(root, prefix)):
             if client:
                 return configure_client(home, client, prompt=True)
             print("Item 17 is already installed.")
@@ -215,13 +224,13 @@ def install(root, home, client, remote=False):
         supported()
         with open("/dev/tty", "rb"):
             pass  # fail before downloading the gateway if the plan cannot be confirmed
+        if not os.access("/usr/bin/qrencode", os.X_OK):
+            raise ValueError("Install the qrencode system package before running Item 17 setup")
         prefix = layout.DEFAULT_PROFILE
         rc = install_host.install(prefix)
         if rc:
             return rc
         completed.unlink(missing_ok=True)
-    if client:
-        configure_client(home, client, prompt=False)
     found = sweep(home)
     print_findings(found)
     if found and confirm("Move selected keys into Item 17 now? [y/N] "):
@@ -229,18 +238,16 @@ def install(root, home, client, remote=False):
         rc = key_migrate.secure(home, found, profile=prefix)
         if rc not in (0, 3):
             return rc
-    if not (root / f"etc/systemd/system/{prefix}-approve-web.socket").is_file():
-        rc = 3
-        if confirm("Set up the Item 17 phone approval page now? [y/N] "):
-            print("Use the trusted HTTPS hostname and private IPv4 address reachable from your phone.", flush=True)
-            hostname = ask("HTTPS hostname: ")
-            listen = ask("Private IPv4: ")
-            rc = configure_phone(hostname, listen, profile=prefix)
-            if rc not in (0, 3):
-                return rc
-        if rc == 3:
-            print("Configure phone approval later: item17 approve-phone --hostname HOSTNAME --listen PRIVATE_IPV4")
-    write_json(completed, {"schema": 1})
+    print("A paired phone is required to finish Item 17 setup.", flush=True)
+    rc = install_host.stage("setup-mobile", ["phone", *([phone_relay] if phone_relay else [])], profile=prefix)
+    if rc:
+        return rc
+    if not mobile_ready(root, prefix):
+        raise ValueError("Phone pairing is not confirmed; Item 17 setup has not finished")
+    if client:
+        configure_client(home, client, prompt=False)
+    print("Optional browser backup: item17 approve-phone --hostname HOSTNAME --listen PRIVATE_IPV4")
+    write_json(completed, {"schema": 2})
     return 0
 
 
@@ -252,6 +259,7 @@ def parser():
     setup = commands.add_parser("install", allow_abbrev=False)
     setup.add_argument("--client", choices=CLIENTS)
     setup.add_argument("--remote", action="store_true", help="connect only the Hermes client to a remote host")
+    setup.add_argument("--phone-relay", metavar="ORIGIN", help="use a different phone relay (local development)")
     commands.add_parser("secure", allow_abbrev=False).add_argument("--undo", metavar="ID")
     phone = commands.add_parser("approve-phone", allow_abbrev=False)
     phone.add_argument("--hostname", required=True)
@@ -264,7 +272,10 @@ def parser():
         if verb != "list":
             command.add_argument("request")
         command.add_argument("--json", action="store_true")
-    choices.add_parser("enroll", allow_abbrev=False).add_argument("label")
+    enrollment = choices.add_parser("enroll", allow_abbrev=False)
+    enrollment.add_argument("--passkey", action="store_true", help="enroll a passkey for the HTTPS backup page")
+    enrollment.add_argument("label")
+    choices.add_parser("remove", allow_abbrev=False).add_argument("label")
     sas = commands.add_parser("sas", allow_abbrev=False)
     sas.add_argument("operation", choices=("on", "off", "status"))
     sas.add_argument("--json", action="store_true")
@@ -280,6 +291,8 @@ def main(argv=None, *, root=Path("/"), home=None):
     args = cli.parse_args(argv)
     if args.action == "install" and args.remote and args.client != "hermes":
         cli.error("--remote requires --client hermes")
+    if args.action == "install" and args.remote and args.phone_relay:
+        cli.error("--phone-relay sets up the local host and cannot be used with --remote")
     home = home or Path.home()
     try:
         if args.action == "status":
@@ -299,14 +312,17 @@ def main(argv=None, *, root=Path("/"), home=None):
             else:
                 print_findings(found)
             return 0
-        if args.action in {"approvals", "sas"} and args.operation != "enroll":
+        if args.action in {"approvals", "sas"} and args.operation not in ("enroll", "remove"):
             from cli import remote
             doc = (remote.approvals(home, args.operation, getattr(args, "request", None))
                    if args.action == "approvals" else remote.sas(home, args.operation))
             remote.display(doc, args.json)
             return 0
         if args.action == "install":
-            rc = install(root, home, args.client, args.remote)
+            if args.phone_relay:
+                from common.approve_mobile import relay_origin
+                relay_origin(args.phone_relay)
+            rc = install(root, home, args.client, args.remote, args.phone_relay)
         else:
             installed, _, _, prefix = host_status(root)
             if not installed or prefix not in layout.NATIVE_PROFILES:
@@ -314,12 +330,15 @@ def main(argv=None, *, root=Path("/"), home=None):
             if args.action == "approve-phone":
                 rc = configure_phone(args.hostname, args.listen, args.device, profile=prefix)
             elif args.action == "approvals":
-                rc = install_host.stage("enroll", [args.label], profile=prefix)
+                mode = ("enroll-passkey" if args.passkey else "enroll") if args.operation == "enroll" else "remove-key"
+                rc = install_host.stage(mode, [args.label], profile=prefix)
             else:
                 from cli import key_migrate
                 rc = (key_migrate.undo(home, args.undo, profile=prefix) if args.undo else
                       key_migrate.secure(home, sweep(home), profile=prefix))
         return rc if rc in (0, 3) else 1
+    except KeyboardInterrupt:
+        return 3
     except (OSError, ValueError, subprocess.SubprocessError, http.client.HTTPException) as error:
         # Never print arbitrary exception data originating in a file, subprocess, or response body.
         message = error.args[0] if type(error) is ValueError and len(error.args) == 1 else type(error).__name__

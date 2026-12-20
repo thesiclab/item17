@@ -72,7 +72,7 @@ def install_site(repo, operator, source, prefix=profile.DEFAULT_PROFILE):
 def layout(s):
     p = s.prefix
     return (
-        [f"{p}-{suffix}" for suffix in ("mint", "gate", "agw", "approve-touch", "approve-web")],
+        [f"{p}-{suffix}" for suffix in ("mint", "gate", "agw", "approve-touch", "approve-web", "approve-mobile")],
         [f"{p}-{suffix}" for suffix in ("nft.service", "mint.service", "agw.service", "gate.service")],
         [s.etc, s.fw_lib, f"/var/lib/{p}-mint", f"/var/lib/{p}-approve", f"/etc/credstore.encrypted/{p}-agw"],
     )
@@ -83,9 +83,10 @@ PAGE_SOCKET = "@PREFIX@-approve-web.socket"
 
 
 def _approval_paths(b, s):
-    """Approval assets are staged on the empty profile, but not enabled before setup."""
+    """Local approvals and the outbound relay start at install. The backup listener stays off until configured."""
     units = [f"@PREFIX@-{suffix}" for suffix in ("approve.service", "approve-touch.service", "approve-web.service",
-                                                 "approve-cert.service", "approve-cert.timer")] + [PAGE_SOCKET]
+                                                 "approve-cert.service", "approve-cert.timer",
+                                                 "approve-mobile-relay.service")] + [PAGE_SOCKET]
     paths_by_template = {u: f"{UNIT_DIR}/{render.fill(u, s)}" for u in units}
     rule = "72-@PREFIX@-approve-touch.rules"
     paths_by_template[rule] = f"/etc/udev/rules.d/{render.fill(rule, s)}"
@@ -171,7 +172,7 @@ def framework_files(repo):
     for dirname in ("common", "manifest", "mint", "gate", "bridge", "agentgateway", "client/item17_client", "sasmode"):
         yield from sorted((repo / dirname).glob("*.py"))
     for name in ("approve_gate", "approve_exec", "approve_gate_exec", "approve_operator_wire",
-                 "approve_touch", "approve_web", "door_wire"):
+                 "approve_mobile_host", "approve_mobile_relay", "approve_touch", "approve_web", "door_wire"):
         yield repo / f"adapt/{name}.py"
     yield from sorted((repo / "adapt/static").iterdir())
     yield repo / "templates/approve" / PAGE_SOCKET
@@ -303,7 +304,6 @@ def build_install(s, repo, gid, gateway, ids=(), *, site_config=None, release_ve
     b.array("RUNTIME_DIRS", [f"/run/{u}" for u in [*users, f"{s.prefix}-approve"]])
     b.var("AGW_PORT", s.port("agw"))
     b.var("TABLE", f"{s.prefix}_agw")
-    b.var("APPROVAL_CONFIGURED", int(bool(s.v("approve", "rp_id"))))
     for source in framework_files(repo):
         rel = source.relative_to(repo).as_posix()
         if rel == "client/item17_client/_stamp.py":
@@ -371,7 +371,7 @@ fi
     b.plan = ["Install the Item 17 mint, gate, pinned agentgateway, encrypted credential store and per-job identity tools.",
               "Install framework and config under $LIB_NATIVE and $ETC; add units under $UNIT_DIR.",
               "Generate a local mint signing key and enable ${CORE_UNITS[*]}.",
-              "Stage local approvals for separate enrollment: ${APPROVAL_FILES[*]}.",
+              "Start local approvals and the outbound phone relay. Leave the browser backup listener off.",
               "Stage Sas Mode units and install its root command; leave Sas Mode Off.",
               "Create dedicated accounts and restrict local gateway access to the gate; no job, route, or seal is installed.",
               *status.plan]
@@ -405,7 +405,7 @@ if [[ "$SIMULATE" == 1 ]] || systemctl is-active --quiet systemd-udevd.service; 
     root_cmd udevadm control --reload-rules
 fi
 root_cmd systemctl enable --now "${CORE_UNITS[@]}"
-if [[ "$APPROVAL_CONFIGURED" == 1 ]]; then root_cmd systemctl enable --now "$PREFIX-approve.service"; fi
+root_cmd systemctl enable --now "$PREFIX-approve.service" "$PREFIX-approve-mobile-relay.service"
 ''' + status.apply + PROFILE_PATHS + r'''
 sha256sum -- "${NIMMUTABLE[@]/#/$ROOT}" >"$STATE/payload-$TS.sha256"
 '''
@@ -776,7 +776,8 @@ def build_approve_page(s, repo, root, phone=None):
     b.var("SOCKET_UNIT", socket_unit)
     b.var("TIMER_UNIT", f"{p}-approve-cert.timer")
     b.var("PHONE_SETUP", int(phone is not None))
-    b.var("START_APPROVAL", int(phone is not None and not original.v("approve", "rp_id")))
+    has_mobile = (root / UNIT_DIR.lstrip("/") / f"{p}-approve-mobile-relay.service").is_file()
+    b.var("START_APPROVAL", int(phone is not None and not original.v("approve", "rp_id") and not has_mobile))
     b.array("COPY", [f"{s.etc}/site.toml", socket_path, tls])
     b.checks += r'''
 check 'fresh page listener unit' absent "$ROOT$PAGE_SOCKET"

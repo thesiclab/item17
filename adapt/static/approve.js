@@ -70,7 +70,9 @@ function assertionBody(cred) {
 
 // The credentials a page passkey may use: never the desk key (it signs through the touch service only).
 function allowList(approvers) {
-  return ((approvers && approvers.credentials) || []).filter(function (c) { return c.kind !== "desk"; })
+  return ((approvers && approvers.credentials) || []).filter(function (c) {
+    return c.kind === "platform" || c.kind === "security-key";
+  })
     .map(function (c) { return {type: "public-key", id: b64uDecode(c.id)}; });
 }
 

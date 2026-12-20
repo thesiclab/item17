@@ -113,7 +113,7 @@ def pair(home):
         return 3
     destination = ask("SSH destination (operator@host or existing SSH alias): ")
     origin, before = identity(destination)
-    print("On the remote host, run item17 approvals enroll LABEL "
+    print("On the remote host, run item17 approvals enroll --passkey LABEL "
           "with a new label. Keep that terminal open.", flush=True)
     code = _read_code()
     if not code:
@@ -214,7 +214,8 @@ def _host_identity(site, site_paths):
         credentials = {}
     else:
         credentials = av.load_approvers(raw, rp)
-    keys = sorted(hashlib.sha256(c.spki_der).hexdigest() for c in credentials.values() if c.kind != "desk")
+    keys = sorted(hashlib.sha256(c.spki_der).hexdigest() for c in credentials.values()
+                  if c.kind in ("platform", "security-key"))
     return origin, keys
 
 
