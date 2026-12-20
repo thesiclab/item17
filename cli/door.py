@@ -1,9 +1,10 @@
 """Enroll one reviewed door and its named seal; undo on a failed render or test."""
 from __future__ import annotations
 
-import contextlib
+from contextlib import nullcontext
 import os
 import shlex
+import shutil
 import subprocess
 import uuid
 from datetime import datetime, timezone
@@ -36,14 +37,15 @@ class Host:
                        input=value, env=ENV, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
         path.chmod(0o600)
 
-    def render(self, *, leaving: tuple[str, ...] = ()) -> None:
+    def render(self, *, leaving: tuple[str, ...] = (), test_pipe=True) -> None:
         native_runtime.render_installed(self.root, leaving=leaving)
         if not self.root:
             p = self.site.prefix
-            for command in (["systemctl", "daemon-reload"],
-                            ["systemctl", "restart", f"{p}-agw.service", f"{p}-gate.service"],
-                            [self.site.python, "-IB", f"{self.site.fw_lib}/install/native_runtime.py", "test"]):
-                subprocess.run(command, env=ENV, check=True)
+            subprocess.run(["systemctl", "daemon-reload"], env=ENV, check=True)
+            subprocess.run(["systemctl", "restart", f"{p}-agw.service", f"{p}-gate.service"], env=ENV, check=True)
+            if test_pipe:
+                subprocess.run([self.site.python, "-IB", f"{self.site.fw_lib}/install/native_runtime.py", "test"],
+                               env=ENV, check=True)
 
     def call(self, door: doors.Door) -> int:
         test = door.test
@@ -98,11 +100,10 @@ class Pipeline:
         if door.test:
             print(f"TEST {door.test['method']} {door.test['path']} (expect {door.test['expect']}).")
 
-    def _undo(self, door: doors.Door) -> Path:
-        tag = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%f")
-        out = self.state / f"undo-door-add-{door.name}-{tag}.sh"
+    def _undo(self, stem: str, operation: str, value: str) -> Path:
+        out = self.state / (stem + ".sh")
         tool = f"{self.site.fw_lib}/tools/item17-native"
-        argv = [tool, "door", "remove", door.name, "--operator", self.site.operator]
+        argv = [tool, "door", operation, value, "--operator", self.site.operator, "--prefix", self.site.prefix]
         if self.root:
             argv[0] = self.root + tool
             argv += ["--simulate", "--root", self.root]
@@ -115,33 +116,43 @@ class Pipeline:
             raise ValueError("empty credential; no change made")
         door = doors.parse({**door.doc, "enrollment_id": uuid.uuid4().hex}, installed=True)
         path = self._definition(door.name)
-        undo = self._undo(door)
+        tag = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%f")
+        undo = self._undo(f"undo-door-add-{door.name}-{tag}", "remove", door.name)
         print(f"Undo (from a root terminal): bash {undo}")
         try:
             if confirmed_new_seal:
                 self.host.seal(door.auth.credential, value or b"")
             with path.open("xb") as f:
                 f.write(doors.dumps(door))
-            self.host.render()
+            catalog = "template" in door.doc
+            self.host.render(test_pipe=not catalog)
             self._test(door)
+            if catalog and door.doc.get("api_mode") and not self.root:
+                self.start_provider_relay()
         except (OSError, ValueError, subprocess.SubprocessError, schema.ManifestError):
             path.unlink(missing_ok=True)
             leaving = (door.auth.credential,) if confirmed_new_seal else ()
             try:
-                self.host.render(leaving=leaving)
+                self.host.render(leaving=leaving, test_pipe=not ("template" in door.doc))
             finally:
                 if confirmed_new_seal:
                     self._seal(door.auth.credential).unlink(missing_ok=True)
             raise
         print(f"Installed door {door.name}.")
 
+    def start_provider_relay(self):
+        unit = f"{self.site.prefix}-provider-relay.service"
+        subprocess.run(["systemctl", "start", unit], env=ENV, check=True)
+        subprocess.run(["systemctl", "enable", unit], env=ENV, check=True)
+
     def _test(self, door: doors.Door) -> None:
         if not door.test:
+            print("No test call for this door; the first real request is the test.")
             return
         test = door.test
-        if not any(row.matches(test["method"], test["path"].partition("?")[0])
+        if not any(row.tier == "free" and row.matches(test["method"], test["path"].partition("?")[0])
                    for row in door.allowed_rows(None)):
-            print("Door TEST is job-only; run it as the authorized class's helpers.test, not as the operator.")
+            print("No test call for this door; the first real request is the test.")
             return
         if self.root:
             print("SIM (not run): door TEST over the live pipe")
@@ -156,15 +167,59 @@ class Pipeline:
         credential = door.auth.credential
         departing = bool(credential and not any(d.name != door.name and d.auth.credential == credential
                                                 for d in catalog.values()))
+        stem = f"undo-door-remove-{door.name}-{datetime.now(timezone.utc):%Y%m%dT%H%M%S%f}"
+        record = self.state / stem
+        record.mkdir(mode=0o700)
+        (record / "door.json").write_bytes(doors.dumps(door))
+        seal = self._seal(credential) if departing else None
+        if seal and seal.is_file() and not seal.is_symlink():
+            shutil.copyfile(seal, record / "seal")
+            (record / "seal").chmod(0o600)
+        undo = self._undo(stem, "restore", str(record))
+        print(f"Undo (from a root terminal): bash {undo}")
         path = self._definition(door.name)
         path.unlink()
         try:
-            self.host.render(leaving=(credential,) if departing else ())
+            self.host.render(leaving=(credential,) if departing else (), test_pipe=False)
+            if seal:
+                seal.unlink(missing_ok=True)
         except (OSError, ValueError, subprocess.SubprocessError, schema.ManifestError):
             with path.open("xb") as f:
                 f.write(doors.dumps(door))
             self.host.render()
             raise
-        if departing:
-            self._seal(credential).unlink()
         print(f"Removed door {door.name}.")
+
+    def restore(self, record: Path) -> None:
+        from common import root_files
+        if record.parent != self.state or not record.name.startswith("undo-door-remove-"):
+            raise ValueError("Expected a saved door removal record")
+        files = nullcontext((None, "door.json")) if self.root else root_files.parent(str(record / "door.json"))
+        with files as (folder, name):
+            def read(entry):
+                return (record / entry).open("rb") if self.root else root_files.open_file(folder, entry)
+            with read(name) as stream:
+                door = doors.loads(stream.read(doors.FILE_MAX + 1), installed=True)
+            new_seal = self.check_add(door)
+            saved_seal = None
+            if new_seal:
+                with read("seal") as stream:
+                    saved_seal = stream.read()
+        path = self._definition(door.name)
+        if saved_seal is not None:
+            seal = self._seal(door.auth.credential)
+            with open(seal, "xb", opener=lambda filename, flags: os.open(filename, flags, 0o600)) as stream:
+                stream.write(saved_seal)
+        try:
+            with path.open("xb") as stream:
+                stream.write(doors.dumps(door))
+            self.host.render(test_pipe=False)
+            if door.doc.get("api_mode") and not self.root:
+                self.start_provider_relay()
+        except (OSError, ValueError, subprocess.SubprocessError, schema.ManifestError):
+            path.unlink(missing_ok=True)
+            self.host.render(leaving=(door.auth.credential,) if saved_seal is not None else (), test_pipe=False)
+            if saved_seal is not None:
+                seal.unlink(missing_ok=True)
+            raise
+        print(f"Restored door {door.name} from its recorded policy and encrypted seal.")

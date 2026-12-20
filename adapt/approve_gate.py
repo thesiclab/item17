@@ -64,7 +64,7 @@ LINE_MAX = 16 * 1024
 REQUEST_LINE_MAX = 64 * 1024       # an operator or signer line (a finish carries an assertion)
 SAS_FULL_AT = (1, 5, 20)
 
-OPERATOR_OPS = ("reviews", "pending", "state", "status", "approvers", "tiers", "window/begin",
+OPERATOR_OPS = ("reviews", "pending", "state", "status", "approvers", "tiers", "window/begin", "doors/list",
                 "sas/begin", "sas/renew", "sas/off", "sas/status", "lock_up", "cancel", "cancel/all")
 SIGNER_OPS = ("begin", "finish", "finish_batch", "desk_queue")
 WEB_OPS = ("reviews", "pending", "state", "status", "approvers", "tiers", "window/begin",
@@ -322,6 +322,12 @@ class Gate:
             raise Bad("busy", "the executor did not answer")
         return {"v": 1, "ok": True, "window": st["window"], "master": st["master"], "grants_live": st["grants_live"],
                 "now": st["now"], "window_s": self.acfg["window_s"]}
+
+    def op_doors_list(self, body: dict) -> dict:
+        self._keys(body, set())
+        from pathlib import Path
+        from cli.connections import list_doors
+        return {"v": 1, "ok": True, **list_doors(Path("/"), paths.PREFIX)}
 
     def op_approvers(self, body: dict) -> dict:
         """The enrolled keys: id, label and kind only."""

@@ -143,6 +143,26 @@ class RemoteTest(unittest.TestCase):
         self.assertEqual(self.data("sas", "status"), {"schema": 1, "on": True, "until": 1800000000})
         self.assertEqual(self.data("sas", "off"), off)
 
+    def test_local_approvals_and_sas_use_operator_socket_and_same_passkey_page(self):
+        from types import SimpleNamespace
+        path = "/run/item17-approve/approve.sock"
+        site = SimpleNamespace(v=lambda section, key: ("approve.example.org" if key == "rp_id" else "web"))
+        def gate(socket_path, op, body):
+            self.assertEqual(socket_path, path)
+            return self.host.exchange(op, body)
+        with patch("cli.remote.operator_site", return_value=(site, {"APPROVE_SOCKET": path})), \
+                patch("cli.remote._gate", side_effect=gate), \
+                patch("cli.remote.transport", side_effect=AssertionError("local must not use SSH")):
+            self.assertEqual(len(self.data("approvals", "list")["requests"]), 2)
+            self.assertEqual(self.data("approvals", "approve", APPROVE)["url"], ORIGIN + "/r/" + APPROVE)
+            self.assertEqual(self.data("approvals", "deny", DENY)["url"], ORIGIN + "/r/" + DENY + "#deny")
+            self.assertEqual(self.invoke("approvals", "approve", APPROVE)[0], 0)
+            self.assertEqual(self.invoke("approvals", "deny", DENY)[0], 0)
+            self.assertEqual(self.data("approvals", "list")["requests"], [])
+            self.host.browser(self.data("sas", "on")["url"])
+            self.assertTrue(self.data("sas", "status")["on"])
+            self.assertFalse(self.data("sas", "off")["on"])
+
     def test_host_refuses_other_operations_even_for_paired_ssh_client(self):
         doc = {"v": 1, "op": "finish", "body": {}, "origin": ORIGIN, "fingerprint": FINGERPRINT}
         with self.assertRaisesRegex(ValueError, "bad_operation"):

@@ -88,6 +88,19 @@ try:
         raise ValueError('This host profile belongs to another operating account')
     if mode == 'phone':
         sys.exit(run(inst, ['approve-page', 'setup', *args]))
+    if mode == 'door-list':
+        sys.exit(subprocess.run([str(inst / entry), 'door', 'list', '--operator', operator, '--prefix', profile],
+                                cwd=inst, env=env, stdin=subprocess.DEVNULL).returncode)
+    if mode == 'door-remove':
+        if not re.fullmatch(r'[a-z][a-z0-9-]{0,30}', args[0]):
+            raise ValueError('Invalid door name')
+        sys.exit(run(inst, ['door', 'remove', args[0]]))
+    if mode == 'door-add':
+        with tempfile.TemporaryDirectory(prefix='item17-door-', dir='/run') as temp:
+            proposal = Path(temp) / 'door.json'
+            with proposal.open('xb') as out:
+                receive(sys.stdin.buffer, out, 64 << 10)
+            sys.exit(run(inst, ['door', 'add', str(proposal), '--template', args[0]]))
     if mode == 'enroll':
         label, = args
         if not re.fullmatch(r'[a-z0-9-]{1,32}', label):
@@ -144,8 +157,12 @@ def stage(action, args, *, profile, payload=()):
             if payload:
                 with proc.stdin:
                     for source in payload:
-                        proc.stdin.write(os.fstat(source.fileno()).st_size.to_bytes(8, "big"))
-                        shutil.copyfileobj(source, proc.stdin, 1 << 20)
+                        if isinstance(source, bytes):
+                            proc.stdin.write(len(source).to_bytes(8, "big"))
+                            proc.stdin.write(source)
+                        else:
+                            proc.stdin.write(os.fstat(source.fileno()).st_size.to_bytes(8, "big"))
+                            shutil.copyfileobj(source, proc.stdin, 1 << 20)
         except BrokenPipeError:
             pass  # the installer exit is authoritative
         return proc.wait()
