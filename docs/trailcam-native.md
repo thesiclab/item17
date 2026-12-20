@@ -14,13 +14,13 @@ The host setup shows the plan, asks for confirmation, saves its undo, runs one l
 
 The existing approval page is an installable web app, not a separate phone-store app. During fresh setup, enter the HTTPS hostname and private IPv4 address of the host if the phone can reach it. The default certificate tool requires a connected Tailscale host with HTTPS certificates enabled. To configure the page later, run `item17 approve-phone --hostname HOSTNAME --listen PRIVATE_IPV4`; `--device NAME=IPV4` can mark a known private-address device for operator-only actions. The command previews the listener and checks that the page answers over HTTPS. Use your site's trusted certificate configuration if it does not use Tailscale.
 
-From the operator's terminal, run `sudo /usr/local/lib/trailcam-fw/tools/approve-enroll phone` and follow the enrollment instructions. Open the approval page on the phone and add it to the home screen. The phone can approve with its passkey while the page is open. This public setup does not configure Telegram or phone push notifications. For the Tailscale certificate, renew it with `sudo systemctl start trailcam-approve-cert.service` before expiry.
+From the operator's terminal, run `item17 approvals enroll phone` and follow the enrollment instructions. Open the approval page on the phone and add it to the home screen. The phone can approve with its passkey while the page is open. This public setup does not configure Telegram or phone push notifications. For the Tailscale certificate, start the installed profile's `*-approve-cert.service` before expiry.
 
 For Hermes on another machine, use [`item17 install --client hermes --remote`](install-contract.md#remote-pairing-and-transport) to pair that client's browser passkey and use the remote host's approvals and Sas Mode.
 
 ### Release assets
 
-For a reviewed numbered tag, `tools/build-item17-installer vX.Y.Z OUTPUT_DIRECTORY` builds `install-item17.sh` and its pinned `item17.tar` from that tag. Attach both to the same numbered release. The builder does not tag or publish anything.
+For a reviewed numbered tag, `tools/build-item17-installer vX.Y.Z OUTPUT_DIRECTORY` builds `install-item17.sh` and its pinned `item17.tar` from that tag and prints the bootstrap script's SHA-256. Attach both assets to the same numbered release and put that script hash in the release notes. The builder does not tag or publish anything.
 
 ## Existing Trailcam native installer
 

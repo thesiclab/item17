@@ -12,24 +12,23 @@ import tempfile
 import urllib.request
 import uuid
 
-from cli import preflight
+from cli import layout, preflight
 
 REPO = Path(__file__).resolve().parents[1]
 GATEWAY_URL = "https://github.com/agentgateway/agentgateway/releases/download/v1.7.0/agentgateway-linux-amd64"
 GATEWAY_LIMIT = 128 << 20
-NATIVE_LIB = "/usr/local/lib/trailcam-fw"
-STAGE = r'''
+STAGE = f"NATIVE_PROFILES = {layout.NATIVE_PROFILES!r}\nLIB_ROOT = {layout.LIB_ROOT!r}\n" + r'''
 import hashlib, os, pwd, re, socket, stat, struct, subprocess, sys, tempfile
 from pathlib import Path
 
 os.chdir('/')
 os.umask(0o077)
-mode, uid, *args = sys.argv[1:]
-if os.geteuid() != 0 or not int(uid) or os.environ.get('SUDO_UID') != uid:
+mode, uid, profile, *args = sys.argv[1:]
+if os.geteuid() != 0 or not int(uid) or os.environ.get('SUDO_UID') != uid or profile not in NATIVE_PROFILES:
     sys.exit('Run through sudo from the Item 17 operating account.')
 operator = pwd.getpwuid(int(uid)).pw_name
 env = {'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'HOME': '/root', 'LC_ALL': 'C'}
-inst = Path('/usr/local/lib/trailcam-fw')
+inst = Path(LIB_ROOT) / (profile + '-fw')
 entry = 'tools/item17-native'
 
 def trusted(path, directory=False):
@@ -41,11 +40,13 @@ def trusted(path, directory=False):
     if not (stat.S_ISDIR if directory else stat.S_ISREG)(st.st_mode) or st.st_uid or st.st_mode & 0o022:
         raise ValueError('Untrusted installed Item 17 file')
 
-def run(base, argv, fds=()):
+def run_tool(base, tool, argv, fds=()):
     with open('/dev/tty', 'rb', buffering=0) as reader, open('/dev/tty', 'wb', buffering=0) as writer:
-        return subprocess.run([str(base / entry), *argv, '--operator', operator, '--decline-code', '3'],
-                              cwd=base, env=env, stdin=reader, stdout=writer, stderr=writer,
-                              pass_fds=fds, umask=0o022).returncode
+        return subprocess.run([str(base / tool), *argv], cwd=base, env=env, stdin=reader,
+                              stdout=writer, stderr=writer, pass_fds=fds, umask=0o022).returncode
+
+def run(base, argv, fds=()):
+    return run_tool(base, entry, [*argv, '--operator', operator, '--prefix', profile, '--decline-code', '3'], fds)
 
 def receive(source, dst, limit, expect=None):
     size = int.from_bytes(source.read(8), 'big')
@@ -81,13 +82,20 @@ try:
             sys.exit(run(base / 'framework', ['install', '--gateway', str(base / 'gateway'),
                                              '--release-version', version]))
     trusted(inst / entry)
-    owner = Path('/etc/trailcam/native-owner')
+    owner = Path('/etc') / profile / 'native-owner'
     trusted(owner)
     if owner.read_text().strip() != operator:
         raise ValueError('This host profile belongs to another operating account')
     if mode == 'phone':
         sys.exit(run(inst, ['approve-page', 'setup', *args]))
-    journal = Path('/usr/local/lib/trailcam-native-install')
+    if mode == 'enroll':
+        label, = args
+        if not re.fullmatch(r'[a-z0-9-]{1,32}', label):
+            raise ValueError('Invalid passkey label')
+        tool = 'tools/approve-enroll'
+        trusted(inst / tool)
+        sys.exit(run_tool(inst, tool, ['--', label]))
+    journal = Path(LIB_ROOT) / (profile + '-native-install')
     trusted(journal, directory=True)
     tag, address = args
     check_id(tag)
@@ -125,12 +133,12 @@ except (OSError, ValueError, subprocess.SubprocessError):
 '''
 
 
-def sudo_command(action, args):
-    return ["/usr/bin/sudo", "--", "/usr/bin/python3", "-ISB", "-c", STAGE, action, str(os.getuid()), *args]
+def sudo_command(action, args, profile):
+    return ["/usr/bin/sudo", "--", "/usr/bin/python3", "-ISB", "-c", STAGE, action, str(os.getuid()), profile, *args]
 
 
-def stage(action, args, *, payload=()):
-    cmd = sudo_command(action, args)
+def stage(action, args, *, profile, payload=()):
+    cmd = sudo_command(action, args, profile)
     with subprocess.Popen(cmd, cwd="/", stdin=subprocess.PIPE if payload else subprocess.DEVNULL) as proc:
         try:
             if payload:
@@ -143,14 +151,14 @@ def stage(action, args, *, payload=()):
         return proc.wait()
 
 
-def secret_stage(action, tag, *, payload=(), capture=False):
+def secret_stage(action, tag, *, profile, payload=(), capture=False):
     """Move credential bytes over a UID-checked local socket, outside sudo I/O recording."""
     address = uuid.uuid4().hex
     with socket.socket(socket.AF_UNIX) as listener:
         listener.bind("\0item17-" + address)
         listener.listen(1)
         listener.settimeout(0.25)
-        with subprocess.Popen(sudo_command(action, [tag, address]), cwd="/", stdin=subprocess.DEVNULL) as proc:
+        with subprocess.Popen(sudo_command(action, [tag, address], profile), cwd="/", stdin=subprocess.DEVNULL) as proc:
             while True:
                 try:
                     connection, _ = listener.accept()
@@ -190,7 +198,7 @@ def _download(target, url, limit):
     target.seek(0)
 
 
-def install():
+def install(profile):
     path = REPO.parent / "release.json"
     if not path.is_file():
         raise ValueError("Install the CLI from the pinned Item 17 release bootstrap first")
@@ -202,4 +210,4 @@ def install():
             raise ValueError("Item 17 release archive is not a regular file")
         _download(gateway, GATEWAY_URL, GATEWAY_LIMIT)
         return stage("install", [release["version"], release["sha256"], preflight.AGW_SHA256],
-                     payload=(framework, gateway))
+                     profile=profile, payload=(framework, gateway))

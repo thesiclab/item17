@@ -10,7 +10,7 @@ import re
 import stat
 import uuid
 
-from cli import install_host, key_scan
+from cli import install_host, key_scan, layout
 from cli.installer import ask, confirm, display, sweep
 from common import doors
 
@@ -80,14 +80,14 @@ def read_door(path):
     return proposal, door
 
 
-def migrate(home, finding, definition):
+def migrate(home, finding, definition, *, profile):
     proposal, door = read_door(definition)
     with source_line(home, finding.path, finding.line) as (parent, name, source, st, offset, original):
         value = key_scan.literal(original)
         if not value or len(original) > MAX_UNDO_LINE or any(c in value for c in (b"\0", b"\r", b"\n")):
             raise ValueError("This assignment is not a supported literal; left it in place")
         ending = b"\r\n" if original.endswith(b"\r\n") else b"\n" if original.endswith(b"\n") else b""
-        tool = f"{install_host.NATIVE_LIB}/tools/item17-door {door.name}"
+        tool = f"{layout.LIB_ROOT}/{profile}-fw/tools/item17-door {door.name}"
         width = len(original) - len(ending)
         references = (f"# {tool} METHOD PATH", f"# item17-door {door.name}", "# i17")
         replacement = next(text.encode().ljust(width) + ending for text in references if len(text) <= width)
@@ -97,7 +97,7 @@ def migrate(home, finding, definition):
                              "after": base64.b64encode(replacement).decode()}).encode()
         print(f"Move {display(finding)}. Replace the assignment with a reference to {tool}.")
         print("The old app will no longer receive this environment value. Reconfigure it to call the reviewed door.", flush=True)
-        rc, _ = install_host.secret_stage("secure", tag, payload=(proposal, backup, value))
+        rc, _ = install_host.secret_stage("secure", tag, profile=profile, payload=(proposal, backup, value))
         if rc:
             return rc
         print(f"Encrypted undo saved: item17 secure --undo {tag}", flush=True)
@@ -105,7 +105,7 @@ def migrate(home, finding, definition):
     return 0
 
 
-def secure(home, found):
+def secure(home, found, *, profile):
     moved = False
     while found:
         eligible = [f for f in found if f.type == "environment" and f.line is not None]
@@ -122,7 +122,7 @@ def secure(home, found):
         path = ask("Reviewed authenticated door JSON (Enter to stop): ")
         if not path:
             return 0 if moved else 3
-        rc = migrate(home, eligible[int(choice) - 1], Path(path).expanduser())
+        rc = migrate(home, eligible[int(choice) - 1], Path(path).expanduser(), profile=profile)
         if rc:
             return 0 if rc == 3 and moved else rc
         moved = True
@@ -130,13 +130,13 @@ def secure(home, found):
     return 0
 
 
-def undo(home, tag):
+def undo(home, tag, *, profile):
     if not re.fullmatch(r"[a-f0-9]{32}", tag):
         raise ValueError("Invalid Item 17 undo ID")
     print("Restore the original source assignment from the encrypted migration undo. The door stays installed.", flush=True)
     if not confirm():
         return 3
-    rc, data = install_host.secret_stage("undo-read", tag, capture=True)
+    rc, data = install_host.secret_stage("undo-read", tag, profile=profile, capture=True)
     if rc:
         return rc
     try:

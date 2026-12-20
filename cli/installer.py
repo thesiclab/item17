@@ -13,7 +13,7 @@ import subprocess
 import sys
 import tempfile
 
-from cli import install_host, key_scan
+from cli import install_host, key_scan, layout
 
 CLIENTS = ("trailcam", "hermes")
 COMPONENTS = ("mint", "gate", "agentgateway", "credstore", "jobs")
@@ -63,7 +63,7 @@ def read_warning(home):
 def host_status(root):
     # Detect each installed layout as a whole; components from different prefixes must never be combined.
     best = dict.fromkeys(COMPONENTS, False)
-    for prefix in ("trailcam", "mabus", "item17"):
+    for prefix in layout.PROFILES:
         etc = root / "etc" / prefix
         units = root / "etc/systemd/system"
         signed_off = (etc / "stage1-signoff").is_file()
@@ -168,19 +168,19 @@ def configure_client(home, client, *, prompt, remote=False):
     return 0
 
 
-def configure_phone(hostname, listen, devices=()):
+def configure_phone(hostname, listen, devices=(), *, profile):
     if not hostname or not listen:
         raise ValueError("Enter the HTTPS hostname and its private IPv4 address")
     args = [f"--phone-hostname={hostname}", f"--listen={listen}", *(f"--device={d}" for d in devices)]
-    rc = install_host.stage("phone", args)
+    rc = install_host.stage("phone", args, profile=profile)
     if rc == 0:
-        print(f"Phone approval page: https://{hostname}. Enroll a phone passkey with the installed approve-enroll tool.")
+        print(f"Phone approval page: https://{hostname}. Enroll with item17 approvals enroll LABEL.")
     return rc
 
 
-def owns_host(root):
+def owns_host(root, prefix):
     try:
-        return (root / "etc/trailcam/native-owner").read_text().strip() == pwd.getpwuid(os.getuid()).pw_name
+        return (root / "etc" / prefix / "native-owner").read_text().strip() == pwd.getpwuid(os.getuid()).pw_name
     except FileNotFoundError:
         return False
 
@@ -202,20 +202,21 @@ def install(root, home, client, remote=False):
             onboarded = json.loads(completed.read_text()) == {"schema": 1}
         except (OSError, ValueError):
             onboarded = False
-        if onboarded or prefix != "trailcam" or version is None or not owns_host(root):
+        if onboarded or prefix not in layout.NATIVE_PROFILES or version is None or not owns_host(root, prefix):
             if client:
                 return configure_client(home, client, prompt=True)
             print("Item 17 is already installed.")
             return 0
         print("Resume Item 17 setup; host services will not be reinstalled.", flush=True)
     else:
-        if any(present.values()) or any((root / p).exists() for p in
-                                        ("etc/trailcam", "usr/local/lib/trailcam-fw", "etc/mabus", "etc/item17")):
+        if any(present.values()) or any((root / "etc" / p).exists() for p in layout.PROFILES) or any(
+                (root / layout.LIB_ROOT.lstrip("/") / f"{p}-fw").exists() for p in layout.NATIVE_PROFILES):
             raise ValueError("Existing Item 17 components are incomplete; repair or undo that installation first")
         supported()
         with open("/dev/tty", "rb"):
             pass  # fail before downloading the gateway if the plan cannot be confirmed
-        rc = install_host.install()
+        prefix = layout.DEFAULT_PROFILE
+        rc = install_host.install(prefix)
         if rc:
             return rc
         completed.unlink(missing_ok=True)
@@ -225,16 +226,16 @@ def install(root, home, client, remote=False):
     print_findings(found)
     if found and confirm("Move selected keys into Item 17 now? [y/N] "):
         from cli import key_migrate
-        rc = key_migrate.secure(home, found)
+        rc = key_migrate.secure(home, found, profile=prefix)
         if rc not in (0, 3):
             return rc
-    if not (root / "etc/systemd/system/trailcam-approve-web.socket").is_file():
+    if not (root / f"etc/systemd/system/{prefix}-approve-web.socket").is_file():
         rc = 3
         if confirm("Set up the Item 17 phone approval page now? [y/N] "):
             print("Use the trusted HTTPS hostname and private IPv4 address reachable from your phone.", flush=True)
             hostname = ask("HTTPS hostname: ")
             listen = ask("Private IPv4: ")
-            rc = configure_phone(hostname, listen)
+            rc = configure_phone(hostname, listen, profile=prefix)
             if rc not in (0, 3):
                 return rc
         if rc == 3:
@@ -263,6 +264,7 @@ def parser():
         if verb != "list":
             command.add_argument("request")
         command.add_argument("--json", action="store_true")
+    choices.add_parser("enroll", allow_abbrev=False).add_argument("label")
     sas = commands.add_parser("sas", allow_abbrev=False)
     sas.add_argument("operation", choices=("on", "off", "status"))
     sas.add_argument("--json", action="store_true")
@@ -297,7 +299,7 @@ def main(argv=None, *, root=Path("/"), home=None):
             else:
                 print_findings(found)
             return 0
-        if args.action in {"approvals", "sas"}:
+        if args.action in {"approvals", "sas"} and args.operation != "enroll":
             from cli import remote
             doc = (remote.approvals(home, args.operation, getattr(args, "request", None))
                    if args.action == "approvals" else remote.sas(home, args.operation))
@@ -307,13 +309,16 @@ def main(argv=None, *, root=Path("/"), home=None):
             rc = install(root, home, args.client, args.remote)
         else:
             installed, _, _, prefix = host_status(root)
-            if not installed or prefix != "trailcam":
+            if not installed or prefix not in layout.NATIVE_PROFILES:
                 raise ValueError("This operation requires the public Item 17 host profile")
             if args.action == "approve-phone":
-                rc = configure_phone(args.hostname, args.listen, args.device)
+                rc = configure_phone(args.hostname, args.listen, args.device, profile=prefix)
+            elif args.action == "approvals":
+                rc = install_host.stage("enroll", [args.label], profile=prefix)
             else:
                 from cli import key_migrate
-                rc = key_migrate.undo(home, args.undo) if args.undo else key_migrate.secure(home, sweep(home))
+                rc = (key_migrate.undo(home, args.undo, profile=prefix) if args.undo else
+                      key_migrate.secure(home, sweep(home), profile=prefix))
         return rc if rc in (0, 3) else 1
     except (OSError, ValueError, subprocess.SubprocessError, http.client.HTTPException) as error:
         # Never print arbitrary exception data originating in a file, subprocess, or response body.

@@ -17,3 +17,5 @@ digest=${digest%% *}
 git -C "$repo" show "$ref:install/bootstrap.sh.in" | \
     sed -e "s/@VERSION@/$version/g" -e "s/@SHA256@/$digest/g" >"$dest/install-item17.sh"
 printf 'Built %s/item17.tar and %s/install-item17.sh\n' "$dest" "$dest"
+printf 'Pin install-item17.sh SHA-256: '
+sha256sum <"$dest/install-item17.sh" | cut -d' ' -f1

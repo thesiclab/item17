@@ -74,6 +74,12 @@ class InstallerTest(unittest.TestCase):
         self.assertEqual(report["version"], "v9.8.7")
         self.assertEqual(report["components"], dict.fromkeys(installer.COMPONENTS, True))
 
+    def test_host_enrollment_uses_detected_standalone_prefix(self):
+        self.host("item17", "v9.8.7")
+        with patch("cli.install_host.stage", return_value=0) as stage:
+            self.assertEqual(self.invoke("approvals", "enroll", "hermes")[0], 0)
+        stage.assert_called_once_with("enroll", ["hermes"], profile="item17")
+
     def test_partial_install_is_not_combined_or_overwritten(self):
         self.host("trailcam", "v9.8.7", omit=("gate",))
         self.host("mabus", omit=("mint",))
@@ -197,8 +203,8 @@ class InstallerTest(unittest.TestCase):
                          {"schema": 1, "state": "clear", "count": 0})
 
     def test_migration_only_replaces_after_sealing_and_undo_preserves_other_lines(self):
-        secret = b"fixture-fixture-fixture"
-        original = b"OTHER=keep-me\r\nexport REPORTS_TOKEN='" + secret + b"'\r\n"
+        example = b"fixture-fixture-fixture"
+        original = b"OTHER=keep-me\r\nexport REPORTS_TOKEN='" + example + b"'\r\n"
         source = self.fixture("project/.env", original)
         inode = source.stat().st_ino
         proposal = self.fixture("door.json", json.dumps({"v": 2, "door": "reports", "service": "Reports",
@@ -207,14 +213,15 @@ class InstallerTest(unittest.TestCase):
                 {"id": "reports-read", "methods": ["GET"], "path": {"exact": "/reports"}, "tier": "free"}]}).encode())
         finding, = installer.sweep(self.home)
         with patch("cli.install_host.secret_stage", return_value=(3, None)):
-            self.assertEqual(key_migrate.migrate(self.home, finding, proposal), 3)
+            self.assertEqual(key_migrate.migrate(self.home, finding, proposal, profile="item17"), 3)
         self.assertEqual(source.read_bytes(), original)
         printed = io.StringIO()
         with patch("cli.install_host.secret_stage", return_value=(0, None)) as stage, contextlib.redirect_stdout(printed):
-            self.assertEqual(key_migrate.migrate(self.home, finding, proposal), 0)
-        self.assertEqual(stage.call_args.kwargs["payload"][2], secret)
-        self.assertNotIn(secret, source.read_bytes())
-        self.assertNotIn(secret.decode(), printed.getvalue())
+            self.assertEqual(key_migrate.migrate(self.home, finding, proposal, profile="item17"), 0)
+        self.assertEqual(stage.call_args.kwargs["payload"][2], example)
+        self.assertEqual(stage.call_args.kwargs["profile"], "item17")
+        self.assertNotIn(example, source.read_bytes())
+        self.assertNotIn(example.decode(), printed.getvalue())
         self.assertIn(b"item17-door reports", source.read_bytes())
         self.assertEqual(source.stat().st_ino, inode)
         self.assertEqual(list(source.parent.iterdir()), [source])
@@ -222,6 +229,6 @@ class InstallerTest(unittest.TestCase):
         tag = stage.call_args.args[1]
         backup = stage.call_args.kwargs["payload"][1]
         with patch("cli.install_host.secret_stage", return_value=(0, backup)), patch("cli.key_migrate.confirm", return_value=True):
-            self.assertEqual(key_migrate.undo(self.home, tag), 0)
+            self.assertEqual(key_migrate.undo(self.home, tag, profile="item17"), 0)
         self.assertEqual(source.read_bytes(), original)
         self.assertEqual(installer.read_warning(self.home)["state"], "unsecured")

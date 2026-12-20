@@ -4,6 +4,7 @@ import getpass
 import hashlib
 import json
 import os
+from pathlib import Path
 import re
 import shlex
 import socket
@@ -18,7 +19,8 @@ ORIGIN = re.compile(r"https://(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(
 ENROLLMENT = re.compile(r"[A-Za-z0-9_-]{22}")
 FINGERPRINT = re.compile(r"[0-9a-f]{64}")
 REQUEST = re.compile(r"q[0-9]{14}-[0-9a-f]{8}")
-SSH_ENTRY = "/usr/local/lib/trailcam-fw/tools/item17 remote-agent"
+SSH_ENTRY = ('if [ -x "$HOME/.local/bin/item17" ]; then exec "$HOME/.local/bin/item17" remote-agent; fi; '
+             'exec item17 remote-agent')
 LIMIT = 64 << 10
 OPS = {"reviews", "status", "sas/begin", "sas/off", "sas/status"}
 
@@ -111,7 +113,7 @@ def pair(home):
         return 3
     destination = ask("SSH destination (operator@host or existing SSH alias): ")
     origin, before = identity(destination)
-    print("On the remote host, run sudo /usr/local/lib/trailcam-fw/tools/approve-enroll LABEL "
+    print("On the remote host, run item17 approvals enroll LABEL "
           "with a new label. Keep that terminal open.", flush=True)
     code = _read_code()
     if not code:
@@ -253,11 +255,18 @@ def host_request(packet, origin, fingerprints, exchange):
 
 def serve():
     import pwd
+    from cli import layout
+    from cli.installer import host_status
     from common import approve_verify as av, config, paths
     try:
-        site = config.load("/etc/trailcam/site.toml")
+        root = Path("/")
+        installed, _, _, prefix = host_status(root)
+        if not installed or prefix not in layout.NATIVE_PROFILES:
+            raise ValueError("item17_host_unavailable")
+        source = str(root / "etc" / prefix / "site.toml")
+        site = config.loads(av.read_checked(source, 0, LIMIT).decode(), source)
         uid = os.getuid()
-        if uid == 0 or pwd.getpwnam(site.operator).pw_uid != uid or site.prefix != "trailcam":
+        if uid == 0 or pwd.getpwnam(site.operator).pw_uid != uid or site.prefix != prefix:
             raise ValueError("operator_only")
         raw = sys.stdin.buffer.readline(4097)
         if len(raw) > 4096 or not raw.endswith(b"\n"):

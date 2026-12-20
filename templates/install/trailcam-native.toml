@@ -1,8 +1,8 @@
 schema = 1
 
 [site]
-name = "trailcam"
-prefix = "trailcam"
+name = "@PREFIX@"
+prefix = "@PREFIX@"
 
 [operator]
 user = "@OPERATOR@"
@@ -12,4 +12,4 @@ agw = 16100
 
 [approve]
 rp_id = ""
-signer_users = ["trailcam-approve-touch"]
+signer_users = ["@PREFIX@-approve-touch"]

@@ -175,17 +175,20 @@ with config.using(site), patch("cli.door.Host", return_value=host):
                     native.door_main(args, None, self.root, False)
                 self.assertEqual(pipeline.return_value.add.call_args.args[1], expected)
 
-    def test_phone_setup_accepts_crlf_site_config(self):
-        self.run_native("install", "--gateway", self.gateway)
-        site = self.etc / "site.toml"
+    def test_standalone_phone_setup_accepts_crlf_site_config(self):
+        self.run_native("install", "--gateway", self.gateway, "--prefix", "item17")
+        etc = self.root / "etc/item17"
+        site = etc / "site.toml"
         site.write_bytes((site.read_text() + '\ncert_tool = ""\n').replace("\n", "\r\n").encode())
-        tls = self.etc / "approve/tls"
+        tls = etc / "approve/tls"
         tls.mkdir()
         for name in ("cert.pem", "key.pem"):
             (tls / name).write_text("simulation fixture")
         listen = "10.0.0.0/8".partition("/")[0]
-        self.run_native("approve-page", "setup", "--phone-hostname", "approve.example.org", "--listen", listen)
+        self.run_native("approve-page", "setup", "--prefix", "item17", "--phone-hostname", "approve.example.org",
+                        "--listen", listen)
         self.assertIn('rp_id = "approve.example.org"', site.read_text())
+        self.assertTrue((self.root / "etc/systemd/system/item17-approve-web.socket").is_file())
 
     def test_uninstall_snapshot_allows_inactive_static_service(self):
         units = self.root / "etc/systemd/system"

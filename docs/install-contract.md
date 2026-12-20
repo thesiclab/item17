@@ -4,6 +4,12 @@ Item 17 runs on Linux with systemd. It keeps credentials behind per-job grants; 
 
 Run as the account operating the client, not as root. The installer elevates only host changes. Interactive commands need a controlling terminal; they display a plan and default to No. The bootstrap is the `install-item17.sh` asset of a numbered Item 17 release. It calls `item17 install` with any supplied flags and keeps the CLI at `~/.local/bin/item17` only after setup succeeds. If the host plan is declined, neither the host nor the CLI is installed. Pin a numbered release that ships this contract, never `latest` or a mutable branch.
 
+Clients use an exact numbered release URL and a SHA-256 pin for that release's **bootstrap script**, published with the reviewed release. Substitute those two pins before providing this one-line command; do not fetch the expected hash at install time. Use `--client trailcam` instead for Trailcam, append `--remote` for remote Hermes, or omit the client flags for standalone setup.
+
+```sh
+( asset=$(mktemp) && trap 'rm -f -- "$asset"' EXIT && curl -fsSL --proto '=https' --proto-redir '=https' -o "$asset" 'https://github.com/thesiclab/item17/releases/download/vX.Y.Z/install-item17.sh' && printf '%s  %s\n' 'PINNED_SHA256' "$asset" | sha256sum --check --status && bash "$asset" --client hermes )
+```
+
 ## Exit status
 
 | Code | Meaning |
@@ -48,12 +54,14 @@ On a host that was previously set up, `--client` only sets up that client, with 
 The remote host must run this Item 17 release, have its HTTPS approval page configured, and be reachable both by the browser and over SSH, for example on a tailnet. The client uses your existing SSH login as the configured Item 17 operator. Set up that SSH login, agent/key and trusted host key before pairing; the client never accepts an unknown host key or forwards your SSH agent. No additional listener, SSH key, or sudo grant is installed.
 
 1. Start `item17 install --client hermes --remote` on the client and enter the SSH destination.
-2. On the remote host, run `sudo /usr/local/lib/trailcam-fw/tools/approve-enroll LABEL` with a new label. Enter the one-time HTTPS enrollment link it prints at the private client prompt.
+2. On the remote host, run `item17 approvals enroll LABEL` as its configured operator, with a new label. Enter the one-time HTTPS enrollment link it prints at the private client prompt.
 3. Create a passkey in the browser, confirm its displayed fingerprint in the remote host terminal, then type the same fingerprint at the client prompt.
 
 The client saves the SSH destination, verified HTTPS origin and enrolled key fingerprint in `${XDG_CONFIG_HOME:-$HOME/.config}/item17/remote.json`; it never saves the enrollment link or private key. Removing that passkey on the host invalidates this pairing. SSH provides operator metadata and starts or ends a Sas request via the existing local approval socket. Approvals, Deny, and Sas activation continue to be signed only on the existing HTTPS passkey page.
 
 ### Remote commands
+
+`item17 approvals enroll LABEL` is the host-side, interactive enrollment command. It finds the installed public native profile, elevates the existing passkey enrollment tool and issues its one-time link. It has no `--json` mode.
 
 - `item17 approvals list [--json]` lists waiting requests. JSON: `{"schema":1,"requests":[{"id":"q20261220090000-a1b2c3d4","who":"job","operation":"Read report","tier":"touch"}]}`.
 - `item17 approvals approve REQUEST [--json]` and `item17 approvals deny REQUEST [--json]` open the existing request page, where the user signs for that action. The Deny URL ends in `#deny`.

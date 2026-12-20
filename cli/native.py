@@ -15,6 +15,7 @@ import tempfile
 import tomllib
 
 from cli import credential_status, preflight
+from cli import layout as profile
 from cli.script import Bundle
 from common import config, paths
 from install import client_stamp, native_runtime, render
@@ -55,13 +56,8 @@ def runtime(s):
     return f"{s.fw_lib}/install/native_runtime.py"
 
 
-def site_text(repo, operator):
-    template = repo / "templates/install/trailcam-native.toml"
-    return template.read_text(encoding="utf-8").replace("@OPERATOR@", operator)
-
-
-def install_site(repo, operator, source):
-    default = site_text(repo, operator)
+def install_site(repo, operator, source, prefix=profile.DEFAULT_PROFILE):
+    default = profile.site_text(repo, operator, prefix)
     expected = config.loads(default)
     if source is None:
         return expected, None
@@ -186,6 +182,7 @@ def framework_files(repo):
                  "tools/newjob", "tools/jobctl", "tools/jobctl.py", "cli/door.py", "cli/native.py", "cli/klass.py",
                  "cli/script.py", "cli/preflight.py", "cli/credential_status.py",
                  "cli/installer.py", "cli/install_host.py", "cli/key_scan.py", "cli/key_migrate.py", "cli/remote.py",
+                 "cli/layout.py",
                  "install/client_stamp.py", "install/native_runtime.py", "install/negtest_rules.py",
                  "install/reseal_credential.py", "install/render.py", "templates/install/trailcam-native.toml"):
         yield repo / name
@@ -316,7 +313,7 @@ def build_install(s, repo, gid, gateway, ids=(), *, site_config=None, release_ve
             mode = 0o755 if executable else 0o644
             b.add(f"{s.fw_lib}/{rel}", source.read_bytes(), mode)
     b.add(f"{s.fw_lib}/SITE", f"{s.etc}/site.toml\n")
-    b.add(f"{s.etc}/site.toml", site_config if site_config is not None else site_text(repo, s.operator))
+    b.add(f"{s.etc}/site.toml", site_config if site_config is not None else profile.site_text(repo, s.operator, s.prefix))
     if site_config is not None:
         b.add(f"{s.fw_lib}/install/native-site.toml", site_config)
     b.add(f"{s.etc}/native-owner", s.operator + "\n")
@@ -934,6 +931,7 @@ def parser():
 
     def profile_args(sub):
         sub.add_argument("--operator", required=True)
+        sub.add_argument("--prefix", choices=profile.NATIVE_PROFILES, default=profile.DEFAULT_PROFILE, help=argparse.SUPPRESS)
         sub.add_argument("--decline-code", type=int, choices=(0, 3), default=0, help=argparse.SUPPRESS)
         sub.add_argument("--simulate", action="store_true")
         sub.add_argument("--root", type=Path)
@@ -1071,9 +1069,9 @@ def main(argv=None, *, repo):
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             if a.action == "install":
-                s, site_config = install_site(repo, a.operator, a.site)
+                s, site_config = install_site(repo, a.operator, a.site, a.prefix)
             else:
-                s = config.loads(site_text(repo, a.operator))
+                s = config.loads(profile.site_text(repo, a.operator, a.prefix))
                 owned_profile(root, s)
                 # Select staged assets from the install config rather than mutable live settings.
                 baseline = root / s.fw_lib.lstrip("/") / "install/native-site.toml"
@@ -1090,7 +1088,7 @@ def main(argv=None, *, repo):
                 site_path = root / s.etc.lstrip("/") / "site.toml"
                 secure(site_path, os.geteuid())
                 s = config.load(site_path)
-                if s.operator != a.operator or s.prefix != "trailcam":
+                if s.operator != a.operator or s.prefix != a.prefix:
                     raise ValueError("native site configuration does not belong to this profile")
             with config.using(s):
                 if a.action == "install":
