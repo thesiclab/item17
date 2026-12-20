@@ -4,16 +4,16 @@ import json
 from pathlib import Path
 import re
 import stat
-import urllib.request
 from urllib.parse import urlsplit
 
 from bridge.providers import PORT
 from cli import install_host
 from common import doors
 
-REVISION = "804224b1054275948080920d27f34b9cc6e1de65"
-CATALOG = "https://raw.githubusercontent.com/thesiclab/item17-doors/" + REVISION + "/doors/"
+CATALOG = Path(__file__).resolve().parents[1] / "catalog"
 FIELD = re.compile(r"\{\{(host|account|seal)\}\}")
+LABELS = {"host": "HTTPS host", "account": "Account label", "seal": "Seal name", "credential": "Service credential"}
+EXAMPLES = {"host": "api.example.org", "account": "My account", "seal": "provider-key"}
 
 
 def list_doors(root, prefix):
@@ -74,15 +74,14 @@ def show(root, home):
     return 0
 
 
-def template(name):
+def template(name, catalog=None):
     if not doors.NAME_RE.fullmatch(name):
         raise ValueError("Invalid template name")
-    url = CATALOG + name + "/door.json"
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    with opener.open(url, timeout=15) as response:
-        if response.geturl() != url:
-            raise ValueError("Unexpected catalog redirect")
-        raw = response.read(doors.FILE_MAX + 1)
+    try:
+        with ((catalog or CATALOG) / "doors" / name / "door.json").open("rb") as stream:
+            raw = stream.read(doors.FILE_MAX + 1)
+    except FileNotFoundError:
+        raise ValueError("The named template is not in this Item 17 release") from None
     if len(raw) > doors.FILE_MAX:
         raise ValueError("Door template is too large")
     doc = json.loads(raw)
@@ -91,7 +90,7 @@ def template(name):
     return doc
 
 
-def fill(document, settings, ask):
+def defaults_for(document):
     auth = document.get("auth", {})
     upstream = document.get("upstream")
     if not isinstance(upstream, str) or not isinstance(auth, dict):
@@ -102,6 +101,32 @@ def fill(document, settings, ask):
         defaults["seal"] = credential
     if "{{host}}" in upstream:
         defaults["host"] = ""
+    return defaults
+
+
+def templates(catalog=None):
+    catalog = catalog or CATALOG
+    try:
+        descriptions = json.loads((catalog / "catalog.json").read_bytes())
+    except FileNotFoundError:
+        raise ValueError("This installation does not have the bundled Item 17 door catalog") from None
+    entries = []
+    for name, description in sorted(descriptions.items()):
+        document = template(name, catalog)
+        fields = []
+        defaults = defaults_for(document)
+        for key, default in defaults.items():
+            example = default if default and not FIELD.fullmatch(default) else EXAMPLES[key]
+            fields.append({"key": key, "label": LABELS[key], "example": example, "secret": False})
+        if "seal" in defaults:
+            fields.append({"key": "credential", "label": LABELS["credential"], "example": None, "secret": True})
+        entries.append({"name": name, "title": document["service"], "description": description, "fields": fields})
+    return {"schema": 1, "templates": entries}
+
+
+def fill(document, settings, ask):
+    defaults = defaults_for(document)
+    auth, upstream = document["auth"], document["upstream"]
     supplied = {}
     for setting in settings:
         key, sep, value = setting.partition("=")
@@ -114,7 +139,7 @@ def fill(document, settings, ask):
             hint = f" [{default}]" if default else ""
             supplied[field] = ask(f"{field}{hint}: ") or default
     document = {**document, "account": supplied["account"], "auth": {**auth}}
-    if credential is not None:
+    if "seal" in supplied:
         document["auth"]["credential"] = supplied["seal"]
     if "host" in supplied:
         host = supplied["host"]

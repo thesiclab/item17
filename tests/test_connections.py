@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import patch
 
 from bridge import providers
-from cli import connections, door, layout
+from cli import connections, door, installer, layout
 from common import config, doors, paths
 from common.httpmini import HttpError
 
@@ -31,6 +31,37 @@ class ConnectionsTests(unittest.TestCase):
         self.assertNotIn("test", doc)
         with self.assertRaises(ValueError):
             connections.fill(provider_template(), ["api_key=not-a-template-field"], self.fail)
+
+    def test_catalog_discovery_and_add_use_same_bundled_policy(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        with tempfile.TemporaryDirectory() as temp:
+            catalog = Path(temp)
+            template = catalog / "doors/reports/door.json"
+            template.parent.mkdir(parents=True)
+            template.write_text(json.dumps(provider_template()))
+            (catalog / "catalog.json").write_text('{"reports":"Use the reports provider."}')
+            with patch.object(connections, "CATALOG", catalog), \
+                    patch("cli.installer.host_status", side_effect=AssertionError("must not look up host")), \
+                    patch("cli.install_host.stage", return_value=0) as stage:
+                out = StringIO()
+                with redirect_stdout(out):
+                    self.assertEqual(installer.main(["doors", "templates", "--json"]), 0)
+                self.assertEqual(json.loads(out.getvalue()), {"schema": 1, "templates": [{
+                    "name": "reports", "title": "Reports inference", "description": "Use the reports provider.",
+                    "fields": [
+                        {"key": "account", "label": "Account label", "example": "My account", "secret": False},
+                        {"key": "seal", "label": "Seal name", "example": "provider-key", "secret": False},
+                        {"key": "host", "label": "HTTPS host", "example": "api.example.org", "secret": False},
+                        {"key": "credential", "label": "Service credential", "example": None, "secret": True}]}]})
+                self.assertEqual(connections.add("item17", "reports", ["host=reports.example.org",
+                                                                       "account=Example", "seal=reports"], self.fail), 0)
+                sent, = stage.call_args.kwargs["payload"]
+                self.assertEqual(json.loads(sent)["upstream"], "https://reports.example.org")
+                self.assertNotIn("test", json.loads(sent))
+                with self.assertRaises(ValueError):
+                    connections.add("item17", "reports", ["credential=fixture-fixture"], self.fail)
+                stage.assert_called_once()
 
     def test_list_reduce_policy_to_public_fields_and_report_missing_seal(self):
         with tempfile.TemporaryDirectory() as temp:

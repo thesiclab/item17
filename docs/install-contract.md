@@ -82,7 +82,13 @@ For commands requiring a passkey, `--json` returns `{"schema":1,"request":"q2026
 
 Status is `ok`, `missing credential`, or `error`. It reports policy and seal presence, not upstream health. A hand-written door has `template: null`; Unix upstreams have `upstream_host: null`. Invalid policy rows show `error` and null metadata. Values, private paths and seal names are never emitted. Provider doors have two additional fields: `base_url` is the local loopback relay URL and `api_mode` is `chat_completions` or `anthropic_messages`. Use the URL only on the host running that relay; a remote inventory's loopback URL is not a local provider.
 
-`item17 doors add TEMPLATE [--set key=value ...]` reads the named template from the pinned [public catalog](https://github.com/thesiclab/item17-doors/tree/804224b1054275948080920d27f34b9cc6e1de65/doors). Set `account` (display label), `seal` (unused seal name, when authenticated) and `host` (trusted HTTPS hostname, optional port, when the template has `{{host}}`). Fields not set are prompted; existing template literals are defaults. Use the hidden terminal prompt, never `--set`, for the credential. Review the plan and approve it before enrollment. A declared safe operator TEST is called once; when absent, the first real request is the test.
+`item17 doors templates --json` reads the bundled catalog without a host install, SSH, network access, or elevation. Releases bundle the public catalog at the commit in `install/catalog-revision`; clients never fetch templates at run time. Results are sorted by template name.
+
+```json
+{"schema":1,"templates":[{"name":"umami","title":"Umami Cloud analytics","description":"List websites visible to an Umami Cloud API key.","fields":[{"key":"account","label":"Account label","example":"Umami Cloud API key","secret":false},{"key":"seal","label":"Seal name","example":"umami-cloud-read","secret":false},{"key":"credential","label":"Service credential","example":null,"secret":true}]}]}
+```
+
+`item17 doors add NAME [--set key=value ...]` enrolls the named bundled template. Set `account` (display label), `seal` (unused seal name, when authenticated) and `host` (trusted HTTPS hostname, optional port, when the template has `{{host}}`). Fields not set are prompted; existing template literals are defaults. Never include fields with `secret: true` in `--set`; the CLI asks for the credential in a hidden terminal prompt. Review the plan and approve it before enrollment. A declared safe operator TEST is called once; without one the door still enrolls and the CLI says the first real request is the test.
 
 `item17 doors remove NAME` removes the policy and any unshared seal after confirmation, saving a root-only undo that restores the policy and encrypted seal. Run add and remove at the Item 17 host's terminal, including for paired installations.
 

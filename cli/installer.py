@@ -269,7 +269,8 @@ def parser():
     sas.add_argument("operation", choices=("on", "off", "status"))
     sas.add_argument("--json", action="store_true")
     connections = commands.add_parser("doors", allow_abbrev=False).add_subparsers(dest="operation", required=True)
-    connections.add_parser("list", allow_abbrev=False).add_argument("--json", action="store_true", required=True)
+    for verb in ("list", "templates"):
+        connections.add_parser(verb, allow_abbrev=False).add_argument("--json", action="store_true", required=True)
     add = connections.add_parser("add", allow_abbrev=False)
     add.add_argument("template")
     add.add_argument("--set", action="append", default=[])
@@ -295,6 +296,10 @@ def main(argv=None, *, root=Path("/"), home=None):
             else:
                 installed = "installed" if doc["installed"] else "incomplete" if any(doc["components"].values()) else "not installed"
                 print(f"Item 17: {installed}; credentials: {doc['unsecured_keys']['state']}")
+            return 0
+        if args.action == "doors" and args.operation == "templates":
+            from cli.connections import templates
+            print(json.dumps(templates()))
             return 0
         if os.geteuid() == 0:
             raise ValueError("Run Item 17 as the operating account, not as root")

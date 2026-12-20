@@ -168,6 +168,11 @@ fi
 
 
 def framework_files(repo):
+    catalog = repo / "catalog"
+    if catalog.is_dir():
+        yield catalog / "catalog.json"
+        yield catalog / "LICENSE"
+        yield from sorted((catalog / "doors").glob("*/*"))
     for dirname in ("common", "manifest", "mint", "gate", "bridge", "agentgateway", "client/item17_client", "sasmode"):
         yield from sorted((repo / dirname).glob("*.py"))
     for name in ("approve_gate", "approve_exec", "approve_gate_exec", "approve_operator_wire",
