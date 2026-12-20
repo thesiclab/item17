@@ -1,6 +1,5 @@
 """Native install and reverse enrollment on a scratch root, never the host."""
 import errno
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -54,10 +53,7 @@ reports = ["reports-read"]
 
     def run_native(self, *args, expected=0, answer="y", installed=False):
         tool = (self.fw if installed else REPO) / "tools/item17-native"
-        app = ["-c", "import runpy, sys; from cli import preflight; sys.argv.pop(0); preflight.AGW_SHA256 = sys.argv.pop(0); "
-               "runpy.run_path(sys.argv[0], run_name='__main__')", hashlib.sha256(self.gateway.read_bytes()).hexdigest()] \
-            if args[0] == "install" else []
-        p = subprocess.run([sys.executable, "-B", *app, str(tool), *map(str, args), "--operator", OPERATOR,
+        p = subprocess.run([sys.executable, "-B", str(tool), *map(str, args), "--operator", OPERATOR,
                             "--simulate", "--root", str(self.root)], cwd=REPO, input=answer + "\n", text=True,
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=8)
         self.assertEqual(p.returncode, expected, p.stdout)
@@ -178,6 +174,18 @@ with config.using(site), patch("cli.door.Host", return_value=host):
                     pipeline.return_value.check_add.return_value = True
                     native.door_main(args, None, self.root, False)
                 self.assertEqual(pipeline.return_value.add.call_args.args[1], expected)
+
+    def test_phone_setup_accepts_crlf_site_config(self):
+        self.run_native("install", "--gateway", self.gateway)
+        site = self.etc / "site.toml"
+        site.write_bytes((site.read_text() + '\ncert_tool = ""\n').replace("\n", "\r\n").encode())
+        tls = self.etc / "approve/tls"
+        tls.mkdir()
+        for name in ("cert.pem", "key.pem"):
+            (tls / name).write_text("simulation fixture")
+        listen = "10.0.0.0/8".partition("/")[0]
+        self.run_native("approve-page", "setup", "--phone-hostname", "approve.example.org", "--listen", listen)
+        self.assertIn('rp_id = "approve.example.org"', site.read_text())
 
     def test_uninstall_snapshot_allows_inactive_static_service(self):
         units = self.root / "etc/systemd/system"

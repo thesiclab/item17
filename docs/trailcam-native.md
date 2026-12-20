@@ -2,11 +2,10 @@
 
 ## Standalone or from an agent
 
-On an x86-64 Linux host with systemd, pick a numbered [Item 17 release](https://github.com/thesiclab/item17/releases) that includes `install-item17.sh`. Download and run that asset as the account that will operate Item 17. It fetches the `item17.tar` archive pinned in the script and installs only the CLI. Then run:
+On an x86-64 Linux host with systemd, pick a numbered [Item 17 release](https://github.com/thesiclab/item17/releases) that includes `install-item17.sh`. Download and run that asset as the account that will operate Item 17. It fetches the pinned archive, runs the install and keeps the CLI only if setup succeeds:
 
 ```sh
 bash install-item17.sh
-~/.local/bin/item17 install
 ```
 
 The host setup shows the plan, asks for confirmation, saves its undo, runs one live pipe TEST, then offers to move credentials found in your home. If you defer, run `item17 secure` later. The scan reports locations and types, never values. See the [installer contract](install-contract.md) for client setup, warning state and supported migrations.

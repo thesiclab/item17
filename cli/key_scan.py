@@ -4,7 +4,9 @@ import errno
 import os
 from pathlib import Path
 import re
+import sqlite3
 import stat
+from contextlib import closing
 from dataclasses import dataclass
 
 ASSIGNMENT = re.compile(rb"^[ \t]*(?:export[ \t]+)?([A-Za-z_][A-Za-z_0-9]*)[ \t]*=[ \t]*(.*)$")
@@ -46,6 +48,8 @@ def content_kind(parts):
         return "cloud-credential"
     if parts[0] == ".ssh":
         return "ssh-private-key"
+    if name == "agent.db":
+        return "agent-db"
     if name in STARTUP or name in {".env", ".envrc"} or name.startswith(".env.") or name.endswith(".env"):
         return "environment"
     if (name in OPAQUE or name in APP_NAMES or parts in {(".docker", "config.json"), (".kube", "config")} or
@@ -91,7 +95,31 @@ def open_regular(name, dir_fd):
     return os.fdopen(fd, "rb")
 
 
+def has_plaintext_rows(source):
+    if source.read(16) != b"SQLite format 3\0":
+        return False
+    # Use the pinned descriptor. SQLite resolves it to the database path and
+    # sees transactions in an active WAL. Query flags, never the value columns.
+    uri = f"file:/proc/self/fd/{source.fileno()}?mode=ro"
+    try:
+        with closing(sqlite3.connect(uri, uri=True, timeout=1)) as db:
+            db.execute("PRAGMA trusted_schema=OFF")
+            for table in ("auth_credentials", "user_secrets"):
+                columns = {row[1] for row in db.execute(f"PRAGMA table_info({table})")}
+                if "data" in columns:
+                    condition = " WHERE salt IS NULL" if "salt" in columns else ""
+                    if db.execute(f"SELECT 1 FROM {table}{condition} LIMIT 1").fetchone():
+                        return True
+    except sqlite3.Error:
+        raise OSError("Could not read the agent database credential metadata") from None
+    return False
+
+
 def inspect(path, source, kind):
+    if kind == "agent-db":
+        if has_plaintext_rows(source):
+            yield Finding(path, None, "app-credential")
+        return
     for number, line in enumerate(iter(lambda: source.readline(MAX_LINE + 1), b""), 1):
         if len(line) > MAX_LINE:
             # An opaque selected configuration still deserves a warning. Never scan chunks as lines.

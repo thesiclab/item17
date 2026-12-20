@@ -2,7 +2,7 @@
 
 Item 17 runs on Linux with systemd. It keeps credentials behind per-job grants; an agent cannot read the raw keys, and restricted operations require operator approval. Trailcam and Hermes delegate setup to the public `item17` command rather than staging their own host runtime.
 
-Run as the account operating the client, not as root. The installer elevates only host changes. Interactive commands need a controlling terminal; they display a plan and default to No. The bootstrap is the `install-item17.sh` asset of a numbered Item 17 release. Invoke the downloaded script with Bash; it installs the CLI in `~/.local/bin/item17` (use that absolute path if the directory isn't on `PATH`). Clients must pin a numbered release that ships this contract, never `latest` or a mutable branch. Run `item17 install --client trailcam` or `item17 install --client hermes` after bootstrap, not the bootstrap as root.
+Run as the account operating the client, not as root. The installer elevates only host changes. Interactive commands need a controlling terminal; they display a plan and default to No. The bootstrap is the `install-item17.sh` asset of a numbered Item 17 release. It calls `item17 install` with any supplied flags and keeps the CLI at `~/.local/bin/item17` only after setup succeeds. If the host plan is declined, neither the host nor the CLI is installed. Pin a numbered release that ships this contract, never `latest` or a mutable branch.
 
 ## Exit status
 
@@ -35,15 +35,17 @@ Reports host installation, not the presence of the CLI on `PATH`. Does not eleva
 }
 ```
 
-## `item17 install [--client {trailcam,hermes}]`
+## `item17 install [--client {trailcam,hermes}] [--remote]`
 
 On a new machine this installs the host suite (mint, gate, agentgateway, encrypted credentials and per-job identity support), runs one live pipe TEST, then scans as the operator and offers migration now or later. It saves undo before host changes. Supplying `--client` also records setup for that client at `${XDG_CONFIG_HOME:-$HOME/.config}/item17/clients/<client>.json`. The record is `{"schema":1,"client":"trailcam"}` or the equivalent for Hermes; the client itself owns runtime transport and any client-private configuration.
 
-If the host suite is already installed, `--client` only sets up that client, with no sudo, service changes, scan, or migration. Without `--client`, an installed host is left untouched. A pre-existing client record for the requested client is success without a prompt.
+On a host that was previously set up, `--client` only sets up that client, with no sudo, service changes, scan, or migration. Without `--client`, an installed host is left untouched. If this release's host install succeeded but its initial setup was interrupted, re-run the same install command as the installing account to resume client setup, scanning, migration and phone setup without reinstalling the host. Deferring migration or phone setup completes initial setup; either can be run later. A matching client record is success without a prompt.
+
+`--remote` is valid only with `--client hermes`. It enables Hermes client-side setup for remote approvals and Sas Mode: no local host detection, service changes or scan. The registration is `{"schema":1,"client":"hermes","remote":true}` in the same `clients/hermes.json` file. The plugin owns the remote transport and does not show the local scan warning in this mode.
 
 ## `item17 scan [--json]`
 
-Scans the operator's home: environment files (including home projects), shell initialization files, credential dotfiles, common app and cloud CLI configurations and SSH private keys. It skips symlinks, VCS history, dependency trees and caches. It doesn't scan other users or process environments. Success writes the latest warning state; if an I/O error prevents completion, the warning becomes `not_scanned`. Findings are detection hints, not proof that unlisted locations contain no secrets.
+Scans the operator's home: environment files (including home projects), shell initialization files, credential dotfiles, common app and cloud CLI configurations, Trailcam agent databases and SSH private keys. An agent database is reported once if its credential schema indicates plaintext rows. It skips symlinks, VCS history, dependency trees and caches. It doesn't scan other users or process environments. Success writes the latest warning state; if an I/O error prevents completion, the warning becomes `not_scanned`. Findings are detection hints, not proof that unlisted locations contain no secrets.
 
 ```json
 {
@@ -56,7 +58,7 @@ Scans the operator's home: environment files (including home projects), shell in
 
 ## `item17 secure [--undo ID]`
 
-Scans again, shows locations and types, and asks which supported findings to move. For each literal environment assignment, select a reviewed [door definition](doors.md) with a new seal name. Item 17 saves encrypted rollback information, enrolls the door and replaces the plaintext assignment with a comment pointing at the gateway command. An app that used the variable must be reconfigured to make its calls through the door; the comment doesn't substitute a plaintext value. SSH keys, opaque credentials and nonliteral assignments stay in place and keep the warning active. Migration uses the public Item 17 host layout, not the legacy private site profile.
+Scans again, shows locations and types, and asks which supported findings to move. For each literal environment assignment, select a reviewed [door definition](doors.md) with a new seal name. Item 17 saves an encrypted undo, enrolls the door and replaces only the selected assignment in place. It prints the gateway command and adds a source comment with a reference if there is room. Apps that used the variable must be reconfigured to call the door. SSH keys, opaque credentials and nonliteral assignments stay in place and keep the warning active. Migration uses the public Item 17 host layout, not the legacy private site profile.
 
 `--undo ID` restores the exact source assignment after confirmation, if the migration comment is still in its recorded location. It updates the warning and intentionally leaves the door installed; use its separate recorded undo when the door is no longer needed. There are no plaintext rollback files.
 

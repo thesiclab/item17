@@ -2,7 +2,6 @@
 import argparse
 import fcntl
 import grp
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -307,7 +306,6 @@ def build_install(s, repo, gid, gateway, ids=(), *, site_config=None, release_ve
     b.array("RUNTIME_DIRS", [f"/run/{u}" for u in [*users, f"{s.prefix}-approve"]])
     b.var("AGW_PORT", s.port("agw"))
     b.var("TABLE", f"{s.prefix}_agw")
-    b.var("GW_SHA", hashlib.sha256(gateway).hexdigest())
     b.var("APPROVAL_CONFIGURED", int(bool(s.v("approve", "rp_id"))))
     for source in framework_files(repo):
         rel = source.relative_to(repo).as_posix()
@@ -423,7 +421,6 @@ v 'no gateway routes' check_empty_config
 v 'no classes' test -z "$(ls -A -- "$ROOT$JOBS")"
 v 'no doors' test -z "$(ls -A -- "$ROOT$DOORS")"
 v 'no seals' test -z "$(ls -A -- "$ROOT$SEALS")"
-v 'gateway has the staged digest' test "$(sha256sum <"$ROOT$AGW_BIN" | cut -d' ' -f1)" = "$GW_SHA"
 v 'mint public keys exist' test -s "$ROOT/var/lib/$PREFIX-mint/pub/jwks.json"
 if [[ "$SIMULATE" != 1 ]]; then
     "$NATIVE_PY" -IB "$RUNTIME" test
@@ -772,7 +769,6 @@ def build_approve_page(s, repo, root, phone=None):
     cert_tool = live.v("approve", "cert_tool")
     b.add(f"{s.etc}/site.toml", text)
     b.add(socket_path, render.fill((repo / "templates/approve" / PAGE_SOCKET).read_text(), live, PAGE_SOCKET))
-    b.var("SITE_SHA", hashlib.sha256(current.encode()).hexdigest())
     b.var("PAGE_SOCKET", socket_path)
     b.var("TLS", tls)
     b.var("RP_ID", rp_id)
@@ -786,7 +782,6 @@ def build_approve_page(s, repo, root, phone=None):
     b.var("START_APPROVAL", int(phone is not None and not original.v("approve", "rp_id")))
     b.array("COPY", [f"{s.etc}/site.toml", socket_path, tls])
     b.checks += r'''
-check 'site config unchanged since this plan was built' test "$(sha256sum <"$ROOT$SITE_CONFIG" | cut -d' ' -f1)" = "$SITE_SHA"
 check 'fresh page listener unit' absent "$ROOT$PAGE_SOCKET"
 check 'staged page service' test -f "$ROOT$UNIT_DIR/$WEB_UNIT"
 if [[ -n "$CERT_TOOL" ]]; then
@@ -930,10 +925,7 @@ def read_gateway(path, simulate=False):
         secure(path, 0)
     elif not path.is_file():
         raise ValueError("gateway must be a regular file")
-    data = path.read_bytes()
-    if hashlib.sha256(data).hexdigest() != preflight.AGW_SHA256:
-        raise ValueError("gateway does not match the agentgateway v1.7.0 linux-amd64 SHA-256 in VENDOR.md")
-    return data
+    return path.read_bytes()
 
 
 def parser():

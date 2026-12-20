@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import pwd
 import re
 import shlex
 import subprocess
@@ -141,21 +142,27 @@ def client_record(home, client):
     return xdg(home, "XDG_CONFIG_HOME", ".config") / "clients" / f"{client}.json"
 
 
-def configure_client(home, client, *, prompt):
+def configure_client(home, client, *, prompt, remote=False):
     path = client_record(home, client)
-    data = {"schema": 1, "client": client}
+    local = {"schema": 1, "client": client}
+    data = {**local, "remote": True} if remote else local
     try:
-        if json.loads(path.read_text()) == data:
-            return 0
+        previous = json.loads(path.read_text())
     except FileNotFoundError:
-        pass
+        previous = None
     else:
-        raise ValueError("This client already has a different Item 17 registration")
-    print(f"Connect {client} to this Item 17 installation; no host services or credentials will change.", flush=True)
+        if previous == data:
+            return 0
+        if client != "hermes" or previous not in (local, {**local, "remote": True}):
+            raise ValueError("This client already has a different Item 17 registration")
+    site = "a remote Item 17 host for approvals and Sas Mode" if remote else "this Item 17 installation"
+    print(f"Connect {client} to {site}; no host services or credentials will change.", flush=True)
     if prompt and not confirm():
         return 3
     undo = xdg(home, "XDG_STATE_HOME", ".local/state") / f"undo-client-{client}.sh"
-    write_private(undo, f"#!/bin/bash\nrm -f -- {shlex.quote(str(path))}\n")
+    target = shlex.quote(str(path))
+    restore = f"rm -f -- {target}" if previous is None else f"printf '%s\\n' {shlex.quote(json.dumps(previous))} > {target}"
+    write_private(undo, f"#!/bin/bash\n{restore}\n")
     write_json(path, data)
     print(f"Client undo saved to {undo}.")
     return 0
@@ -171,22 +178,40 @@ def configure_phone(hostname, listen, devices=()):
     return rc
 
 
-def install(root, home, client):
-    installed, _, present, _ = host_status(root)
+def owns_host(root):
+    try:
+        return (root / "etc/trailcam/native-owner").read_text().strip() == pwd.getpwuid(os.getuid()).pw_name
+    except FileNotFoundError:
+        return False
+
+
+def install(root, home, client, remote=False):
+    if remote:
+        return configure_client(home, client, prompt=True, remote=True)
+    installed, version, present, prefix = host_status(root)
+    completed = xdg(home, "XDG_STATE_HOME", ".local/state") / "setup-complete.json"
     if installed:
-        if client:
-            return configure_client(home, client, prompt=True)
-        print("Item 17 is already installed.")
-        return 0
-    if any(present.values()) or any((root / p).exists() for p in
-                                    ("etc/trailcam", "usr/local/lib/trailcam-fw", "etc/mabus", "etc/item17")):
-        raise ValueError("Existing Item 17 components are incomplete; repair or undo that installation first")
-    supported()
-    with open("/dev/tty", "rb"):
-        pass  # fail before downloading the gateway if the plan cannot be confirmed
-    rc = install_host.install()
-    if rc:
-        return rc
+        try:
+            onboarded = json.loads(completed.read_text()) == {"schema": 1}
+        except (OSError, ValueError):
+            onboarded = False
+        if onboarded or prefix != "trailcam" or version is None or not owns_host(root):
+            if client:
+                return configure_client(home, client, prompt=True)
+            print("Item 17 is already installed.")
+            return 0
+        print("Resume Item 17 setup; host services will not be reinstalled.", flush=True)
+    else:
+        if any(present.values()) or any((root / p).exists() for p in
+                                        ("etc/trailcam", "usr/local/lib/trailcam-fw", "etc/mabus", "etc/item17")):
+            raise ValueError("Existing Item 17 components are incomplete; repair or undo that installation first")
+        supported()
+        with open("/dev/tty", "rb"):
+            pass  # fail before downloading the gateway if the plan cannot be confirmed
+        rc = install_host.install()
+        if rc:
+            return rc
+        completed.unlink(missing_ok=True)
     if client:
         configure_client(home, client, prompt=False)
     found = sweep(home)
@@ -196,15 +221,18 @@ def install(root, home, client):
         rc = key_migrate.secure(home, found)
         if rc not in (0, 3):
             return rc
-    if confirm("Set up the Item 17 phone approval page now? [y/N] "):
-        print("Use the trusted HTTPS hostname and private IPv4 address reachable from your phone.", flush=True)
-        hostname = ask("HTTPS hostname: ")
-        listen = ask("Private IPv4: ")
-        rc = configure_phone(hostname, listen)
-        if rc not in (0, 3):
-            return rc
-    else:
-        print("Phone approval can be configured later with item17 approve-phone.")
+    if not (root / "etc/systemd/system/trailcam-approve-web.socket").is_file():
+        rc = 3
+        if confirm("Set up the Item 17 phone approval page now? [y/N] "):
+            print("Use the trusted HTTPS hostname and private IPv4 address reachable from your phone.", flush=True)
+            hostname = ask("HTTPS hostname: ")
+            listen = ask("Private IPv4: ")
+            rc = configure_phone(hostname, listen)
+            if rc not in (0, 3):
+                return rc
+        if rc == 3:
+            print("Configure phone approval later: item17 approve-phone --hostname HOSTNAME --listen PRIVATE_IPV4")
+    write_json(completed, {"schema": 1})
     return 0
 
 
@@ -213,7 +241,9 @@ def parser():
     commands = cli.add_subparsers(dest="action", required=True)
     for name in ("status", "scan"):
         commands.add_parser(name, allow_abbrev=False).add_argument("--json", action="store_true")
-    commands.add_parser("install", allow_abbrev=False).add_argument("--client", choices=CLIENTS)
+    setup = commands.add_parser("install", allow_abbrev=False)
+    setup.add_argument("--client", choices=CLIENTS)
+    setup.add_argument("--remote", action="store_true", help="connect only the Hermes client to a remote host")
     commands.add_parser("secure", allow_abbrev=False).add_argument("--undo", metavar="ID")
     phone = commands.add_parser("approve-phone", allow_abbrev=False)
     phone.add_argument("--hostname", required=True)
@@ -223,7 +253,10 @@ def parser():
 
 
 def main(argv=None, *, root=Path("/"), home=None):
-    args = parser().parse_args(argv)
+    cli = parser()
+    args = cli.parse_args(argv)
+    if args.action == "install" and args.remote and args.client != "hermes":
+        cli.error("--remote requires --client hermes")
     home = home or Path.home()
     try:
         if args.action == "status":
@@ -244,7 +277,7 @@ def main(argv=None, *, root=Path("/"), home=None):
                 print_findings(found)
             return 0
         if args.action == "install":
-            rc = install(root, home, args.client)
+            rc = install(root, home, args.client, args.remote)
         else:
             installed, _, _, prefix = host_status(root)
             if not installed or prefix != "trailcam":

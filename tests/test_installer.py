@@ -1,8 +1,13 @@
 import contextlib
+import hashlib
 import io
 import json
 import os
 from pathlib import Path
+import pwd
+import sqlite3
+import subprocess
+import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -96,6 +101,79 @@ class InstallerTest(unittest.TestCase):
                          {"schema": 1, "client": "hermes"})
         self.assertFalse(installer.warning_path(self.home).exists())
 
+    def test_interrupted_host_onboarding_resumes_without_reinstalling(self):
+        self.host("trailcam", "v9.8.7")
+        (self.root / "etc/trailcam/native-owner").write_text(pwd.getpwuid(os.getuid()).pw_name + "\n")
+        self.fixture("project/.env", b"TOKEN=fixture-fixture\n")
+        with patch("cli.install_host.install", side_effect=AssertionError("do not reinstall the host")):
+            with patch("cli.installer.sweep", side_effect=OSError("scan unavailable")):
+                self.assertEqual(self.invoke("install", "--client", "trailcam")[0], 1)
+            with patch("cli.installer.confirm", side_effect=[False, False]):
+                rc, output, _ = self.invoke("install", "--client", "trailcam")
+            self.assertEqual(rc, 0)
+            self.assertIn("item17 approve-phone --hostname HOSTNAME --listen PRIVATE_IPV4", output)
+            self.assertEqual(installer.read_warning(self.home)["state"], "unsecured")
+            with patch("cli.installer.sweep", side_effect=AssertionError("do not rescan a completed host")):
+                self.assertEqual(self.invoke("install", "--client", "trailcam")[0], 0)
+
+    def test_remote_hermes_skips_local_host_and_scan(self):
+        self.fixture("project/.env", b"TOKEN=fixture-fixture\n")
+        with patch("cli.installer.host_status", side_effect=AssertionError("remote must not inspect local host")), \
+                patch("cli.installer.confirm", side_effect=[True]):
+            self.assertEqual(self.invoke("install", "--client", "hermes", "--remote")[0], 0)
+            self.assertEqual(self.invoke("install", "--client", "hermes", "--remote")[0], 0)
+        self.assertEqual(json.loads(installer.client_record(self.home, "hermes").read_text()),
+                         {"schema": 1, "client": "hermes", "remote": True})
+        self.assertFalse(installer.warning_path(self.home).exists())
+
+    def test_bootstrap_decline_does_not_install_cli(self):
+        if os.geteuid() == 0:
+            self.skipTest("bootstrap never runs as root")
+        scripts = self.root / "framework/tools"
+        scripts.mkdir(parents=True)
+        entry = scripts / "item17"
+        entry.write_text("#!/bin/bash\n[[ $* == 'install --client trailcam' ]] || exit 2\nexit 3\n")
+        entry.chmod(0o755)
+        archive = self.root / "fixture.tar"
+        with tarfile.open(archive, "w") as tar:
+            tar.add(self.root / "framework", arcname="framework")
+        # The release endpoint isn't contacted: serve the fixture archive to the real bootstrap.
+        curl = self.root / "curl"
+        curl.write_text('#!/bin/bash\nwhile [[ $1 != -o ]]; do shift; done\ncp -- "$FIXTURE_ARCHIVE" "$2"\n')
+        curl.chmod(0o755)
+        source = Path(__file__).resolve().parents[1] / "install/bootstrap.sh.in"
+        script = source.read_text().replace("@VERSION@", "v9.8.7").replace(
+            "@SHA256@", hashlib.sha256(archive.read_bytes()).hexdigest()).replace(
+                "export PATH=/usr", 'export PATH="$FIXTURE_ROOT":/usr')
+        result = subprocess.run(["bash", "-s", "--", "--client", "trailcam"], input=script,
+                                env={**os.environ, "HOME": str(self.home), "FIXTURE_ROOT": str(self.root),
+                                     "FIXTURE_ARCHIVE": str(archive)}, capture_output=True, text=True, timeout=5)
+        self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
+        self.assertFalse((self.home / ".local").exists())
+
+    def test_scan_detects_plaintext_agent_db_in_active_wal_without_returning_values(self):
+        database = self.home / ".trailcam/agent/agent.db"
+        database.parent.mkdir(parents=True)
+        db = sqlite3.connect(database)
+        self.addCleanup(db.close)
+        db.execute("PRAGMA journal_mode=WAL")
+        for table in ("auth_credentials", "user_secrets"):
+            db.execute(f"CREATE TABLE {table} (data TEXT, salt TEXT)")
+            db.execute(f"INSERT INTO {table} VALUES (?, ?)", ("fixture-sealed", "fixture-salt"))
+        db.commit()
+        self.assertEqual(json.loads(self.invoke("scan", "--json")[1])["findings"], [])
+        for table in ("auth_credentials", "user_secrets"):
+            with self.subTest(table=table):
+                db.execute(f"INSERT INTO {table} VALUES (?, NULL)", ("fixture-fixture-fixture",))
+                db.commit()
+                rc, output, error = self.invoke("scan", "--json")
+                self.assertEqual((rc, error), (0, ""))
+                self.assertEqual(json.loads(output)["findings"],
+                                 [{"path": str(database), "line": None, "type": "app-credential"}])
+                self.assertNotIn("fixture-fixture-fixture", output + error)
+                db.execute(f"DELETE FROM {table} WHERE salt IS NULL")
+                db.commit()
+
     def test_scan_reports_only_locations_and_types_and_updates_startup_warning(self):
         fixture_value = b"fixture-fixture-fixture"
         fixtures = {".bashrc": (b"# local settings\nexport SOMETHING_TOKEN=" + fixture_value, 2, "environment"),
@@ -132,6 +210,7 @@ class InstallerTest(unittest.TestCase):
         secret = b"fixture-fixture-fixture"
         original = b"OTHER=keep-me\r\nexport REPORTS_TOKEN='" + secret + b"'\r\n"
         source = self.fixture("project/.env", original)
+        inode = source.stat().st_ino
         proposal = self.fixture("door.json", json.dumps({"v": 2, "door": "reports", "service": "Reports",
             "account": "reports-reader", "upstream": "https://reports.example.invalid",
             "auth": {"type": "bearer", "credential": "reports"}, "users": ["session"], "rows": [
@@ -147,6 +226,8 @@ class InstallerTest(unittest.TestCase):
         self.assertNotIn(secret, source.read_bytes())
         self.assertNotIn(secret.decode(), printed.getvalue())
         self.assertIn(b"item17-door reports", source.read_bytes())
+        self.assertEqual(source.stat().st_ino, inode)
+        self.assertEqual(list(source.parent.iterdir()), [source])
         self.assertEqual(installer.sweep(self.home), [])
         tag = stage.call_args.args[1]
         backup = stage.call_args.kwargs["payload"][1]
