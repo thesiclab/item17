@@ -41,7 +41,26 @@ On a new machine this installs the host suite (mint, gate, agentgateway, encrypt
 
 On a host that was previously set up, `--client` only sets up that client, with no sudo, service changes, scan, or migration. Without `--client`, an installed host is left untouched. If this release's host install succeeded but its initial setup was interrupted, re-run the same install command as the installing account to resume client setup, scanning, migration and phone setup without reinstalling the host. Deferring migration or phone setup completes initial setup; either can be run later. A matching client record is success without a prompt.
 
-`--remote` is valid only with `--client hermes`. It enables Hermes client-side setup for remote approvals and Sas Mode: no local host detection, service changes or scan. The registration is `{"schema":1,"client":"hermes","remote":true}` in the same `clients/hermes.json` file. The plugin owns the remote transport and does not show the local scan warning in this mode.
+`--remote` is valid only with `--client hermes`. It pairs the local client to a remote host for approvals and Sas Mode, without local host detection, service changes or scan. On successful pairing the registration is `{"schema":1,"client":"hermes","remote":true}` in the same `clients/hermes.json` file. The plugin does not show the local scan warning in this mode.
+
+### Remote pairing and transport
+
+The remote host must run this Item 17 release, have its HTTPS approval page configured, and be reachable both by the browser and over SSH, for example on a tailnet. The client uses your existing SSH login as the configured Item 17 operator. Set up that SSH login, agent/key and trusted host key before pairing; the client never accepts an unknown host key or forwards your SSH agent. No additional listener, SSH key, or sudo grant is installed.
+
+1. Start `item17 install --client hermes --remote` on the client and enter the SSH destination.
+2. On the remote host, run `sudo /usr/local/lib/trailcam-fw/tools/approve-enroll LABEL` with a new label. Enter the one-time HTTPS enrollment link it prints at the private client prompt.
+3. Create a passkey in the browser, confirm its displayed fingerprint in the remote host terminal, then type the same fingerprint at the client prompt.
+
+The client saves the SSH destination, verified HTTPS origin and enrolled key fingerprint in `${XDG_CONFIG_HOME:-$HOME/.config}/item17/remote.json`; it never saves the enrollment link or private key. Removing that passkey on the host invalidates this pairing. SSH provides operator metadata and starts or ends a Sas request via the existing local approval socket. Approvals, Deny, and Sas activation continue to be signed only on the existing HTTPS passkey page.
+
+### Remote commands
+
+- `item17 approvals list [--json]` lists waiting requests. JSON: `{"schema":1,"requests":[{"id":"q20261220090000-a1b2c3d4","who":"job","operation":"Read report","tier":"touch"}]}`.
+- `item17 approvals approve REQUEST [--json]` and `item17 approvals deny REQUEST [--json]` open the existing request page, where the user signs for that action. The Deny URL ends in `#deny`.
+- `item17 sas on [--json]` requests a lease on the paired host using its configured default duration and opens the same passkey page. It does not activate the lease until signed.
+- `item17 sas off [--json]` ends the lease via the authenticated operator socket. `item17 sas status [--json]` reads the lease. Both return `{"schema":1,"on":false,"until":null}` when off; `until` is Unix seconds when on.
+
+For commands requiring a passkey, `--json` returns `{"schema":1,"request":"q20261220090000-a1b2c3d4","state":"awaiting_passkey","url":"https://approve.example.org/r/q20261220090000-a1b2c3d4"}` instead of opening the browser. Exit `0` means the handoff is ready, not that the user signed it. Each SSH call times out after 60 seconds.
 
 ## `item17 scan [--json]`
 
