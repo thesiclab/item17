@@ -1,0 +1,61 @@
+#!/bin/bash
+set -euo pipefail
+readonly VERSION='@VERSION@' SHA256='@SHA256@'
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+umask 077
+
+if (( EUID == 0 )) || [[ $(uname -s) != Linux || $(uname -m) != x86_64 ]]; then
+    echo 'Run as your operating account on x86-64 Linux with systemd, not as root.' >&2
+    exit 1
+fi
+if [[ -z ${HOME:-} || $HOME != /* ]]; then
+    echo 'Item 17 bootstrap requires an absolute home directory.' >&2
+    exit 1
+fi
+if ! /usr/bin/python3 -I -c 'import sys; sys.exit(sys.version_info < (3, 11))'; then
+    echo 'Item 17 requires system Python 3.11 or later.' >&2
+    exit 1
+fi
+
+base=$HOME/.local/lib/item17
+package=$base/$VERSION
+link=$HOME/.local/bin/item17
+entry=$package/framework/tools/item17
+if [[ -x $entry && -L $link && $(readlink -- "$link") == "$entry" ]]; then
+    exec "$link" install "$@"
+fi
+if [[ -e $package || -L $package || ( -e $link && ! -L $link ) ]]; then
+    echo 'Another Item 17 CLI occupies the install destination; move it before bootstrapping.' >&2
+    exit 1
+fi
+staging=$(mktemp -d)
+trap 'rm -rf -- "$staging"' EXIT
+printf 'Download the pinned Item 17 %s archive.\n' "$VERSION"
+curl -q --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+    --max-time 120 --max-filesize 33554432 -o "$staging/item17.tar" \
+    "https://github.com/thesiclab/item17/releases/download/$VERSION/item17.tar"
+printf '%s  %s\n' "$SHA256" "$staging/item17.tar" | sha256sum --check --status
+tar --extract --file "$staging/item17.tar" --no-same-owner --no-same-permissions --directory "$staging"
+printf '{"version":"%s","sha256":"%s"}\n' "$VERSION" "$SHA256" >"$staging/release.json"
+printf 'Item 17 CLI %s will be kept at %s only after setup succeeds.\n' "$VERSION" "$link"
+"$staging/framework/tools/item17" install "$@"
+mkdir -p -- "$base" "$(dirname "$link")"
+{
+    printf '#!/bin/bash\nset -euo pipefail\n'
+    printf 'link=%q\nentry=%q\npackage=%q\n' "$link" "$entry" "$package"
+    printf 'if [[ -L $link && $(readlink -- "$link") == "$entry" ]]; then\n'
+    if [[ -L $link ]]; then
+        printf '    ln -sfnT -- %q "$link"\n' "$(readlink -- "$link")"
+    else
+        printf '    rm -- "$link"\n'
+    fi
+    printf 'fi\nrm -rf -- "$package"\n'
+} >"$staging/undo.sh"
+chmod 0700 "$staging/undo.sh"
+printf 'Undo saved to %s/undo.sh.\n' "$package"
+mv --no-target-directory -- "$staging" "$package"
+if ! ln -sfnT -- "$entry" "$link"; then
+    /bin/bash "$package/undo.sh"
+    exit 1
+fi
+printf 'Item 17 CLI is ready at %s.\n' "$link"

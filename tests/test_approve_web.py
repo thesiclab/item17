@@ -172,11 +172,11 @@ class PageScript(unittest.TestCase):
 
 class PageUnits(unittest.TestCase):
     def test_the_listener_renders_only_with_a_listen_address(self):
-        from cli import native
+        from cli import layout
         from common import config
         from install import render
         from tests.helpers import ROOT
-        text = native.site_text(Path(ROOT), "nobody")
+        text = layout.site_text(Path(ROOT), "nobody", layout.DEFAULT_PROFILE)
         self.assertNotIn("approve/trailcam-approve-web.socket", render.render(config.loads(text)))
         out = render.render(config.loads(text.replace('rp_id = ""', 'rp_id = "approve.example.com"\nlisten = "100.64.0.1"')))
         self.assertIn("ListenStream=100.64.0.1:443", out["approve/trailcam-approve-web.socket"])

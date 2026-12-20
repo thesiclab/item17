@@ -1,0 +1,21 @@
+#!/bin/bash
+# Build the two standalone installer assets from the exact tagged commit. Does not publish anything.
+set -euo pipefail
+if [[ $# != 2 || ! $1 =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    echo 'Usage: tools/build-item17-installer vX.Y.Z OUTPUT_DIRECTORY' >&2
+    exit 2
+fi
+version=$1
+dest=$(realpath -m -- "$2")
+repo=$(cd -- "$(dirname -- "$0")/.." && pwd)
+ref="refs/tags/$version"
+git -C "$repo" rev-parse --verify "$ref^{commit}" >/dev/null
+mkdir -p -- "$dest"
+git -C "$repo" archive --format=tar --prefix=framework/ --output="$dest/item17.tar" "$ref"
+digest=$(sha256sum <"$dest/item17.tar")
+digest=${digest%% *}
+git -C "$repo" show "$ref:install/bootstrap.sh.in" | \
+    sed -e "s/@VERSION@/$version/g" -e "s/@SHA256@/$digest/g" >"$dest/install-item17.sh"
+printf 'Built %s/item17.tar and %s/install-item17.sh\n' "$dest" "$dest"
+printf 'Pin install-item17.sh SHA-256: '
+sha256sum <"$dest/install-item17.sh" | cut -d' ' -f1

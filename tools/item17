@@ -1,2 +1,13 @@
-#!/usr/bin/env bash
-exec "$(dirname "$(readlink -f "$0")")/item17-native" "$@"
+#!/usr/bin/python3 -IB
+import os
+from pathlib import Path
+import sys
+
+repo = Path(__file__).resolve().parents[1]
+if sys.argv[1:2] and sys.argv[1] in {"approve-page", "door", "klass", "uninstall"}:
+    native = str(repo / "tools/item17-native")
+    os.execv(native, [native, *sys.argv[1:]])
+sys.path.insert(0, str(repo))
+from cli.installer import main
+
+sys.exit(main())

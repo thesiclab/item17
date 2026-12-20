@@ -101,7 +101,7 @@ confirm() {
 		else
 			{ IFS= read -r ans </dev/tty; } 2>/dev/null || ans=
 		fi
-		[[ "$ans" == y || "$ans" == Y ]] || { echo "Stopped. Nothing was changed."; exit 0; }
+		[[ "$ans" == y || "$ans" == Y ]] || { echo "Stopped. Nothing was changed."; exit "${DECLINE_CODE:-0}"; }
 	fi
 }
 """

@@ -462,7 +462,7 @@ Page.prototype.homeTiers = function (sec) {
 
 Page.prototype.enroll = function (token) {
   var self = this, m = this.clear(), sec = this.el("section");
-  sec.appendChild(this.el("h2", "Enrol this phone's passkey"));
+  sec.appendChild(this.el("h2", "Enrol this device's passkey"));
   sec.appendChild(this.el("p", "Create the passkey, then type the fingerprint shown here at the terminal."));
   sec.appendChild(this.button("Create the passkey", function (b) {
     b.disabled = true;

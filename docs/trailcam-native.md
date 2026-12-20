@@ -1,5 +1,29 @@
 # Install and uninstall
 
+## Standalone or from an agent
+
+On an x86-64 Linux host with systemd, pick a numbered [Item 17 release](https://github.com/thesiclab/item17/releases) that includes `install-item17.sh`. Download and run that asset as the account that will operate Item 17. It fetches the pinned archive, runs the install and keeps the CLI only if setup succeeds:
+
+```sh
+bash install-item17.sh
+```
+
+The host setup shows the plan, asks for confirmation, saves its undo, runs one live pipe TEST, then offers to move credentials found in your home. If you defer, run `item17 secure` later. The scan reports locations and types, never values. See the [installer contract](install-contract.md) for client setup, warning state and supported migrations.
+
+### Phone approvals
+
+The existing approval page is an installable web app, not a separate phone-store app. During fresh setup, enter the HTTPS hostname and private IPv4 address of the host if the phone can reach it. The default certificate tool requires a connected Tailscale host with HTTPS certificates enabled. To configure the page later, run `item17 approve-phone --hostname HOSTNAME --listen PRIVATE_IPV4`; `--device NAME=IPV4` can mark a known private-address device for operator-only actions. The command previews the listener and checks that the page answers over HTTPS. Use your site's trusted certificate configuration if it does not use Tailscale.
+
+From the operator's terminal, run `item17 approvals enroll phone` and follow the enrollment instructions. Open the approval page on the phone and add it to the home screen. The phone can approve with its passkey while the page is open. This public setup does not configure Telegram or phone push notifications. For the Tailscale certificate, start the installed profile's `*-approve-cert.service` before expiry.
+
+For Hermes on another machine, use [`item17 install --client hermes --remote`](install-contract.md#remote-pairing-and-transport) to pair that client's browser passkey and use the remote host's approvals and Sas Mode.
+
+### Release assets
+
+For a reviewed numbered tag, `tools/build-item17-installer vX.Y.Z OUTPUT_DIRECTORY` builds `install-item17.sh` and its pinned `item17.tar` from that tag and prints the bootstrap script's SHA-256. Attach both assets to the same numbered release and put that script hash in the release notes. The builder does not tag or publish anything.
+
+## Existing Trailcam native installer
+
 On a supported Linux x64 host with Trailcam installed, run these commands as the operator who will use Item 17:
 
 ```sh

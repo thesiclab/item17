@@ -4,7 +4,7 @@ import configparser
 from pathlib import Path
 import unittest
 
-from cli import native
+from cli import layout, native
 from common import config
 from install import render
 
@@ -14,7 +14,7 @@ REPO = Path(__file__).resolve().parents[1]
 class SasOneHourInstallTests(unittest.TestCase):
     def test_staged_units_order_and_revoke_the_lease(self):
         prefix = 'deskbox'
-        site = config.loads(native.site_text(REPO, 'nobody').replace('trailcam', prefix))
+        site = config.loads(layout.site_text(REPO, 'nobody', prefix))
         with config.using(site):
             payload = native.build_install(site, REPO, 65534, b'test gateway payload').files
 

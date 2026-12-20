@@ -112,14 +112,14 @@ def test_class(name):
 
 def check_site(path, operator):
     fw = Path(__file__).resolve().parents[1]
+    from cli.layout import site_text
+    current = config.load(path)
     baseline = fw / "install/native-site.toml"
     if baseline.exists():
         expected = config.load(baseline).data
     else:
-        template = fw / "templates/install/trailcam-native.toml"
-        expected = config.loads(template.read_text().replace("@OPERATOR@", operator)).data
-    current = config.load(path).data
-    return all(current[k] == v for k, v in expected.items() if k != "approve")
+        expected = config.loads(site_text(fw, operator, current.prefix)).data
+    return all(current.data[k] == v for k, v in expected.items() if k != "approve")
 
 
 def main():
