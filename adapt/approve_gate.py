@@ -35,6 +35,7 @@ if __name__ == "__main__":  # the installed entry point runs with python3 -I
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from adapt import approve_exec as ax  # noqa: E402
+from adapt.approve_mobile_host import Phone  # noqa: E402
 from adapt.approve_gate_exec import parse_gate_state, read_gate_file  # noqa: E402
 from common import approve_canon as canon  # noqa: E402
 from common import approve_enroll as enroll  # noqa: E402
@@ -67,6 +68,7 @@ SAS_FULL_AT = (1, 5, 20)
 OPERATOR_OPS = ("reviews", "pending", "state", "status", "approvers", "tiers", "window/begin",
                 "sas/begin", "sas/renew", "sas/off", "sas/status", "lock_up", "cancel", "cancel/all")
 SIGNER_OPS = ("begin", "finish", "finish_batch", "desk_queue")
+MOBILE_ROOT = ("mobile/start", "mobile/status", "mobile/confirm", "mobile/cancel")
 WEB_OPS = ("reviews", "pending", "state", "status", "approvers", "tiers", "window/begin",
            "lock_up", "cancel", "cancel/all", "begin", "finish", "finish_batch", "deny", "key/add/start",
            "key/add/attest", "key/remove/begin")
@@ -150,19 +152,22 @@ class Bad(Exception):
 class Gate:
     def __init__(self, executor: ax.Executor, acfg: dict, *, state_path: str, door_uids=frozenset(),
                  operator_uid: int, signer_uids=frozenset(), web_uid: int | None = None, log: Log | None = None,
-                 clock=time.time, spawn=None, catalog=None):
+                 clock=time.time, spawn=None, catalog=None, mobile_uid: int | None = None):
         self.ex = executor
         self.acfg = dict(acfg, origin="https://" + acfg["rp_id"])
         self.state_path = state_path
         self.door_uids, self.operator_uid = frozenset(door_uids), operator_uid
         self.signer_uids = frozenset(signer_uids) | {0}
         self.web_uid = web_uid
+        self.mobile_uid = mobile_uid
         if self.door_uids & (self.signer_uids | {operator_uid}):
             raise ValueError("a door user may not also be the operator, root or a signer")
         if operator_uid != 0 and operator_uid in self.signer_uids:
             raise ValueError("the operator may not also be a signer")
         if web_uid is not None and web_uid in self.door_uids | self.signer_uids | {operator_uid}:
             raise ValueError("the page's user may not also be a door, a signer, root or the operator")
+        if mobile_uid is not None and mobile_uid in self.door_uids | self.signer_uids | {operator_uid, web_uid}:
+            raise ValueError("the phone relay must have a dedicated service account")
         self.log = log or Log("approve")
         self.clock = clock
         self.spawn = spawn or (lambda fn, *a: threading.Thread(target=fn, args=a, daemon=True).start())
@@ -174,6 +179,7 @@ class Gate:
         self.owner = executor.owner
         self.window_path = os.path.join(p.gate_dir, "window.json")
         self.lockup_path = os.path.join(p.gate_dir, "lockup.json")
+        self.phone = Phone(self) if mobile_uid is not None else None
 
     # -------------------------------------------------------------- state
 
@@ -228,6 +234,8 @@ class Gate:
         return int(self.clock())
 
     def link(self, rid: str) -> str:
+        if self.acfg["rp_id"] == av.MOBILE_RP and self.phone and self.phone.state:
+            return f"item17://approve/{self.phone.host_id}/{rid}"
         return f"https://{self.acfg['rp_id']}/r/{rid}"
 
     def call(self, header: dict, payload: bytes = b"") -> ax.Answer:
@@ -477,7 +485,8 @@ class Gate:
     def make_record(self, rid: str, r: dict, now: int) -> dict:
         return {"v": av.VERSION, "kind": r["kind"], "request": rid, "host": self.ex.cfg["host"],
                 "target_credential": r["target"], "subject": r["subject"], "issued": now,
-                "not_after": now + av.RECORD_LIFE_S, "nonce": os.urandom(16).hex(), "rp_id": self.acfg["rp_id"],
+                "not_after": min(now + av.RECORD_LIFE_S, r["not_after"]),
+                "nonce": os.urandom(16).hex(), "rp_id": self.acfg["rp_id"],
                 "origin": self.acfg["origin"]}
 
     def op_begin(self, body: dict) -> dict:
@@ -509,7 +518,7 @@ class Gate:
             raise
         flags, _count = av.check_authenticator_data(a["authenticator_data"], self.acfg["rp_id"])
         cred = self.ex._approvers().get(a["credential_id"])
-        if cred is None:
+        if cred is None or cred.kind == "mobile":
             raise av.Refused("unknown_credential")
         if cred.alg not in av.ALGS:
             raise av.Refused("bad_alg")
@@ -540,11 +549,10 @@ class Gate:
         return cred
 
     def op_finish(self, body: dict) -> dict:
-        """One proof for one begun request: {"request", "assertion"|"desk"}. The recovery phrase is never taken
-        here: it only enrols a key, typed at the terminal (tools/approve-enroll)."""
+        """One proof for one begun request. Mobile proofs enter only through authenticated mobile dispatch."""
         now = self.now()
         with self.lock:
-            rid, r = self._find(body, (("request", "assertion"), ("request", "desk")))
+            rid, r = self._find(body, (("request", "assertion"), ("request", "desk"), ("request", "mobile")))
             rec = r["record"]
             if rec is None or r["state"] != "begun":
                 raise Bad("not_eligible", f"request is {r['state']}")
@@ -553,6 +561,9 @@ class Gate:
             if "desk" in body:
                 cred = self.desk_precheck(av.challenge_of(rec), body["desk"])
                 proof = body["desk"]
+            elif "mobile" in body:
+                proof = body["mobile"]
+                cred = av.check_mobile_proof(proof, av.challenge_of(rec), self.ex._approvers(), self.ex.state)
             else:
                 try:
                     cred = self.precheck(av.challenge_of(rec), body["assertion"])
@@ -731,10 +742,8 @@ class Gate:
                     "reason": r["result"] if r["state"] == "refused" else None}
 
     def op_deny(self, body: dict) -> dict:
-        """A signed Deny of the exact live record: a phone passkey or security key (never the desk key, never the
-        recovery phrase) signs SHA-256(DENY_PREFIX + canonical(record)). Nothing goes to the executor: a Deny only
-        removes power. A denied parked call stays refused for its request's life, whatever its tier becomes."""
-        self._keys(body, {"request", "assertion"})
+        """An enrolled browser or mobile key signs the domain-separated Deny of the exact live record."""
+        self._keys(body, {"request", "mobile"} if "mobile" in body else {"request", "assertion"})
         rid = body["request"]
         if not isinstance(rid, str) or not REQUEST_RE.fullmatch(rid):
             raise Bad("bad_shape", "request")
@@ -745,14 +754,24 @@ class Gate:
             rec = r["record"]
             if self.now() >= min(rec["not_after"], r["not_after"]):
                 raise Bad("expired", "record or request expired")
-            try:
-                cred = self.precheck(hashlib.sha256(DENY_PREFIX + canon.canonical(rec)).digest(), body["assertion"])
-            except av.Refused as e:
-                raise Bad(e.reason, e.detail) from None
-            if cred.kind not in ("platform", "security-key"):
-                raise Bad("desk_only", "a Deny is signed with a phone passkey or a security key")
-            r["state"], r["result"] = "refused", DENIED
-            self.save()
+            challenge = hashlib.sha256(DENY_PREFIX + canon.canonical(rec)).digest()
+            if "mobile" in body:
+                # Serialize the signature check and refusal with terminal/executor revocation.
+                with self.ex.state.locked():
+                    cred = av.check_mobile_proof(body["mobile"], challenge, self.ex._approvers(), self.ex.state)
+                    if self.now() >= min(rec["not_after"], r["not_after"]):
+                        raise Bad("expired", "record or request expired")
+                    r["state"], r["result"] = "refused", DENIED
+                    self.save()
+            else:
+                try:
+                    cred = self.precheck(challenge, body["assertion"])
+                except av.Refused as e:
+                    raise Bad(e.reason, e.detail) from None
+                if cred.kind not in ("platform", "security-key"):
+                    raise Bad("desk_only", "a Deny is signed with a browser passkey or a security key")
+                r["state"], r["result"] = "refused", DENIED
+                self.save()
         self.ev("request_denied", request=rid, credential_label=cred.label)
         return {"v": 1, "ok": True, "state": "refused"}
 
@@ -860,6 +879,34 @@ class Gate:
 
     # -------------------------------------------------------------- the one socket
 
+    def mobile_dispatch(self, pid, pair, op, body):
+        """Called only with a locally verified, fresh command and a durable delivery reservation."""
+        try:
+            if op == "begin":
+                return self.op_begin(body)
+            if op in ("approve", "deny"):
+                self._keys(body, {"request", "proof"})
+                cid, _ = av.parse_mobile_proof(body["proof"])
+                if cid != pair["credential_id"]:
+                    raise Bad("unknown_credential", "phone proof does not belong to this pairing")
+                decision = {"request": body["request"], "mobile": body["proof"]}
+                return self.op_finish(decision) if op == "approve" else self.op_deny(decision)
+            if op == "sas_on":
+                return self.op_sas_begin(body)
+            if op == "sas_off":
+                return self.op_sas_off(body)
+            if op == "sas_status":
+                return self.op_sas_status(body)
+            if op == "unpair":
+                self._keys(body, {"pair_id"})
+                if body["pair_id"] != pid:
+                    raise Bad("not_eligible", "only the sending device can unpair itself")
+                return self.phone.revoke(pair)
+            raise Bad("bad_shape", "unknown mobile operation")
+        except (Bad, av.Refused, ax.Refuse, enroll.EnrollRefused) as error:
+            reason = error.reason if error.reason in av.REASONS else "bad_shape"
+            return {"v": 1, "ok": False, "reason": reason}
+
     def role(self, uid: int | None) -> str | None:
         if uid in self.door_uids:
             return "door"
@@ -869,6 +916,8 @@ class Gate:
             return "operator"
         if uid is not None and uid == self.web_uid:
             return "web"
+        if uid is not None and uid == self.mobile_uid:
+            return "mobile"
         return None
 
     def handle_line(self, line: bytes, uid: int | None) -> dict:
@@ -889,6 +938,18 @@ class Gate:
             if set(msg) != {"v", "op", "body"} or not isinstance(msg["body"], dict):
                 raise Bad("bad_shape", "line keys")
             op = msg["op"]
+            if role == "mobile":
+                if op == "mobile/next":
+                    return self.phone.next(msg["body"])
+                if op == "mobile/receive":
+                    return self.phone.receive(msg["body"])
+                raise Bad("not_eligible", "the relay only moves mobile messages")
+            if self.phone is not None and op == "mobile/paired" and uid in (0, self.operator_uid):
+                return self.phone.root(op, msg["body"])
+            if uid == 0 and self.phone is not None and op in MOBILE_ROOT:
+                return self.phone.root(op, msg["body"])
+            if "mobile" in msg["body"]:
+                raise Bad("not_eligible", "mobile proofs must arrive as signed phone commands")
             if op in ("sas/begin", "sas/renew") and uid != self.operator_uid:
                 raise Bad("not_eligible", "Sas transitions must be requested by the operator")
             if role == "web":
@@ -903,7 +964,7 @@ class Gate:
             return getattr(self, "op_" + op.replace("/", "_"))(msg["body"])
         except Bad as e:
             return {"v": 1, "ok": False, "reason": e.reason, "text": printable(e.text, 200), **e.details}
-        except av.Refused as e:
+        except (av.Refused, ax.Refuse, enroll.EnrollRefused) as e:
             return {"v": 1, "ok": False, "reason": e.reason}
         except canon.CanonError:
             return {"v": 1, "ok": False, "reason": "bad_shape"}
@@ -1071,17 +1132,23 @@ def main(argv=None) -> int:
         return 2
     os.umask(0o077)
     s = config.site()
-    if not s.v("approve", "rp_id"):
+    try:
+        mobile_uid = _uid(f"{paths.PREFIX}-approve-mobile")
+    except KeyError:
+        mobile_uid = None
+    if not s.v("approve", "rp_id") and mobile_uid is None:
         print("approve: site config [approve] rp_id is empty", file=sys.stderr)
         return 2
     log = Log("approve")
     ex = ax.Executor(ax.Paths.site(), ax.site_config(), log=log,
                      alert=lambda counts: log.event("approve_alert", **{"counts": json.dumps(counts)}))
-    gate = Gate(ex, {k: s.v("approve", k) for k in ("rp_id", "window_s", "request_life_s", "max_pending")},
+    settings = {k: s.v("approve", k) for k in ("window_s", "request_life_s", "max_pending")}
+    gate = Gate(ex, {**settings, "rp_id": ex.cfg["rp_id"]},
                 state_path=paths.APPROVE_STATE + "/state.json",
                 door_uids={_uid(f"{paths.PREFIX}-gate")}, operator_uid=_uid(s.operator),
                 signer_uids={_uid(n) for n in s.v("approve", "signer_users")},
-                web_uid=_uid(s.v("approve", "web_user")) if s.v("approve", "web_user") else None, log=log)
+                web_uid=_uid(s.v("approve", "web_user")) if s.v("approve", "web_user") else None, log=log,
+                mobile_uid=mobile_uid)
     srv = serve(gate, a.socket or paths.APPROVE_SOCKET)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     log.event("approve_ready", socket=a.socket or paths.APPROVE_SOCKET, operator=s.operator, doors=len(gate.door_uids))

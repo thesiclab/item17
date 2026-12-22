@@ -7,7 +7,7 @@ import hmac
 from common import approve_canon as canon
 
 
-_PROOFS = ("webauthn", "desk", "master")
+_PROOFS = ("webauthn", "desk", "master", "mobile")
 _WINDOW = frozenset("v opened not_after by proof request record_b64u credential_id".split())
 _GRANT = frozenset("v request action args_sha256 door granted not_after used by proof".split())
 

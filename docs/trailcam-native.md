@@ -12,9 +12,9 @@ The host setup shows the plan, asks for confirmation, saves its undo, runs one l
 
 ### Phone approvals
 
-The existing approval page is an installable web app, not a separate phone-store app. During fresh setup, enter the HTTPS hostname and private IPv4 address of the host if the phone can reach it. The default certificate tool requires a connected Tailscale host with HTTPS certificates enabled. To configure the page later, run `item17 approve-phone --hostname HOSTNAME --listen PRIVATE_IPV4`; `--device NAME=IPV4` can mark a known private-address device for operator-only actions. The command previews the listener and checks that the page answers over HTTPS. Use your site's trusted certificate configuration if it does not use Tailscale.
+Fresh setup requires the `qrencode` system package and the Item 17 app on iPhone or Android. Scan the terminal QR, or enter its one-time code, and compare the fingerprint shown on both screens before confirming. Setup cannot finish without a paired phone. To add another phone later, run `item17 approvals enroll LABEL`.
 
-From the operator's terminal, run `item17 approvals enroll phone` and follow the enrollment instructions. Open the approval page on the phone and add it to the home screen. The phone can approve with its passkey while the page is open. This public setup does not configure Telegram or phone push notifications. For the Tailscale certificate, start the installed profile's `*-approve-cert.service` before expiry.
+Keep the browser passkey as a backup. Run `item17 approve-phone --hostname HOSTNAME --listen PRIVATE_IPV4`, then `item17 approvals enroll --passkey LABEL`. The browser must be able to reach the host over trusted HTTPS. The default certificate tool requires a connected Tailscale host with HTTPS certificates enabled; use your site's trusted certificate configuration otherwise. `--device NAME=IPV4` can mark a known private-address device for operator-only actions. For a Tailscale certificate, start the installed profile's `*-approve-cert.service` before expiry.
 
 For Hermes on another machine, use [`item17 install --client hermes --remote`](install-contract.md#remote-pairing-and-transport) to pair that client's browser passkey and use the remote host's approvals and Sas Mode.
 

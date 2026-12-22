@@ -5,6 +5,7 @@ key); list or remove enrolled keys (docs/approve.md).
   approve-enroll LABEL             open https://<rp_id>/e/<token> on the phone, create the passkey there, type the
                                    8-hex fingerprint the page shows (the approval page must be running)
   approve-enroll --desk LABEL      touch the key to create it, then once more to prove it (before it is enrolled)
+  approve-enroll --mobile LABEL    pair a phone with the one-time terminal QR code
   approve-enroll --list
   approve-enroll --remove LABEL | --remove-all
 
@@ -27,6 +28,7 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+from adapt.approve_mobile_relay import local
 from common import approve_canon as canon, approve_enroll as enroll, approve_verify as av, config, paths
 from common.approve_desk_tool import DeskTool, ToolError
 
@@ -128,10 +130,74 @@ def service_approvers(tool):
     return {a.get('id') for a in answer['approvers'] if isinstance(a, dict)}
 
 
+def mobile_key(args, tool):
+    socket_path = tool.path(paths.APPROVE_SOCKET)
+
+    def ask(op, body):
+        answer = local(socket_path, f'mobile/{op}', body, owner=tool.owner)
+        if answer.get('ok') is not True:
+            reason = answer.get('reason')
+            if reason not in av.REASONS:
+                reason = 'bad_shape'
+            raise ToolError(f'Phone pairing did not finish ({reason}). Run the command again for a new code.')
+        return answer
+
+    start = ask('start', {'label': args.mobile, 'relay': args.relay, 'ensure': args.ensure})
+    if start['state'] == 'paired':
+        print('Item 17 phone pairing is complete.', flush=True)
+        return 0
+    attempt = {'pair_id': start['pair_id']}
+    try:
+        if start['state'] == 'waiting':
+            expires = start['expires_at']
+            print('Connecting to the phone approval relay…', flush=True)
+            current = start
+            while not current.get('registered'):
+                if time.time() >= expires:
+                    raise ToolError('The relay did not accept the pairing offer; run the command again.')
+                current = ask('status', attempt)
+                if not current.get('registered'):
+                    time.sleep(1)
+            offer = start['offer']
+            qr = run(tool, 'qrencode', '-t', 'ANSIUTF8', '-o', '-', input=canon.canonical(offer))
+            print('Open Item 17 on your phone and scan this QR, or enter the one-time code.', flush=True)
+            sys.stdout.buffer.write(qr)
+            sys.stdout.buffer.flush()
+            print(f"One-time code: {offer['code']}", flush=True)
+            while current['state'] != 'claimed':
+                time.sleep(1)
+                current = ask('status', attempt)
+            print(f"Phone fingerprint: {current['fingerprint']}", flush=True)
+            print('Compare all 64 characters with the phone. Enter them here only if they match.', flush=True)
+            typed = input('Matching phone fingerprint (Enter cancels): ').strip().lower()
+            if not typed:
+                return 3
+            confirmed = ask('confirm', {**attempt, 'fingerprint': typed})
+            if confirmed['undo']:
+                print(f"Undo saved: {confirmed['undo']}", flush=True)
+            if confirmed['credential_id'] not in service_approvers(tool):
+                raise ToolError('The host approval service did not load the paired key')
+        print('Waiting for the relay to confirm pairing…', flush=True)
+        deadline = time.monotonic() + 30
+        while ask('status', attempt)['state'] != 'paired':
+            if time.monotonic() >= deadline:
+                raise ToolError('Phone confirmation is still pending. Run the command again to resume setup.')
+            time.sleep(1)
+        print('Item 17 phone pairing is complete.', flush=True)
+        return 0
+    finally:
+        try:
+            local(socket_path, 'mobile/cancel', attempt, owner=tool.owner)
+        except (OSError, ValueError):
+            pass  # an unconfirmed offer still expires and cannot enroll any key
+
+
 def execute(args, tool):
-    rp_id = config.site().v('approve', 'rp_id')
-    if not rp_id:
-        raise ToolError('site config [approve] rp_id is empty')
+    if args.mobile is not None:
+        return mobile_key(args, tool)
+    rp_id = config.site().v('approve', 'rp_id') or av.MOBILE_RP
+    if rp_id == av.MOBILE_RP and args.label is not None:
+        raise ToolError('Set up the HTTPS backup page before enrolling a browser passkey')
     path = tool.path(ETC + 'approvers.json')
     state = av.State(tool.path(STATE))
 
@@ -254,18 +320,24 @@ def main(argv=None):
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument('label', nargs='?', help='label for a phone passkey or security key, enrolled on the page')
     group.add_argument('--desk', metavar='LABEL')
+    group.add_argument('--mobile', metavar='LABEL')
     group.add_argument('--remove', metavar='LABEL')
     group.add_argument('--remove-all', action='store_true')
     group.add_argument('--list', action='store_true')
+    parser.add_argument('--relay', metavar='ORIGIN')
+    parser.add_argument('--ensure', action='store_true', help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
+    if (args.relay or args.ensure) and args.mobile is None:
+        parser.error('--relay and --ensure require --mobile')
     try:
-        execute(args, DeskTool())
+        return execute(args, DeskTool()) or 0
+    except KeyboardInterrupt:
+        return 3
     except (ToolError, av.Refused, av.FileCheck, enroll.EnrollRefused, OSError, ValueError, EOFError,
             subprocess.SubprocessError, KeyError, TypeError, ImportError) as exc:
         # Exception payloads from malformed input and binary output must not disclose key material.
         print(f'approve-enroll: {exc if isinstance(exc, ToolError) else type(exc).__name__}', file=sys.stderr)
         return 1
-    return 0
 
 
 if __name__ == '__main__':

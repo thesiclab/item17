@@ -216,5 +216,5 @@ class Executor(GateExec):
 def site_config() -> dict:
     """The executor's settings from this site's config (common/config.py [approve], [operator] host_label)."""
     s = config.site()
-    return {"host": s.v("operator", "host_label") or s.name, "rp_id": s.v("approve", "rp_id"),
+    return {"host": s.v("operator", "host_label") or s.name, "rp_id": s.v("approve", "rp_id") or av.MOBILE_RP,
             "window_s": s.v("approve", "window_s"), "grant_life_s": s.v("approve", "grant_life_s")}

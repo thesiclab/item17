@@ -88,13 +88,23 @@ try:
         raise ValueError('This host profile belongs to another operating account')
     if mode == 'phone':
         sys.exit(run(inst, ['approve-page', 'setup', *args]))
-    if mode == 'enroll':
-        label, = args
-        if not re.fullmatch(r'[a-z0-9-]{1,32}', label):
-            raise ValueError('Invalid passkey label')
+    if mode in ('enroll', 'enroll-passkey', 'setup-mobile', 'remove-key'):
+        label, *relay = args
+        if not re.fullmatch(r'[a-z0-9-]{1,32}', label) or len(relay) > int(mode == 'setup-mobile'):
+            raise ValueError('Invalid approval label or relay input')
+        if mode == 'enroll-passkey':
+            flags = ['--', label]
+        elif mode == 'remove-key':
+            flags = ['--remove', label]
+        else:
+            flags = ['--mobile', label]
+            if mode == 'setup-mobile':
+                flags.append('--ensure')
+                if relay:
+                    flags.append('--relay=' + relay[0])
         tool = 'tools/approve-enroll'
         trusted(inst / tool)
-        sys.exit(run_tool(inst, tool, ['--', label]))
+        sys.exit(run_tool(inst, tool, flags))
     journal = Path(LIB_ROOT) / (profile + '-native-install')
     trusted(journal, directory=True)
     tag, address = args

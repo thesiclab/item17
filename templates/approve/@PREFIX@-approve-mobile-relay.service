@@ -1,0 +1,32 @@
+[Unit]
+Description=@PREFIX_TITLE@ outbound phone approval relay
+Wants=network-online.target
+Requires=@PREFIX@-approve.service
+After=network-online.target @PREFIX@-approve.service
+
+[Service]
+Type=simple
+User=@PREFIX@-approve-mobile
+Group=@PREFIX@-approve-mobile
+ExecStart=@PY@ -I @FW_LIB@/adapt/approve_mobile_relay.py
+Restart=always
+RestartSec=2
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+InaccessiblePaths=-/etc/@PREFIX@/approve -/var/lib/@PREFIX@-approve
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+LimitCORE=0
+Environment=PYTHONDONTWRITEBYTECODE=1 PYTHONNOUSERSITE=1
+
+[Install]
+WantedBy=multi-user.target

@@ -46,6 +46,8 @@ VERSION = 2                 # record v2 (a subject), envelope v2 (a proof)
 OPENSSL = "/usr/bin/openssl"
 CHALLENGE_PREFIX = b"item17-approve/v2\n"
 ENROLL_PREFIX = b"item17-approve-enroll/v1\n"
+MOBILE_RP = "item17.invalid"  # record binding on hosts that have not configured a browser RP
+MOBILE_PROOF_KEYS = frozenset(("kind", "credential_id", "signature"))
 # One touch for several waiting items: the assertion signs SHA-256(BATCH_PREFIX + challenge_1 + ... + challenge_n),
 # each challenge_i = challenge_of(record_i). Only the kinds in BATCH_KINDS may be approved this way (a touch item whose
 # row is fixed, tier changes and keys stay one touch each); every member is still its own envelope with its own nonce,
@@ -123,7 +125,7 @@ CREDENTIAL_KEYS = frozenset(("id", "label", "kind", "alg", "spki_pem", "spki_sha
                              "bs_at_enroll", "enrolled", "enrolled_by", "proven"))
 # who enrolled a key: the desk tool (a key enrolled at the terminal) or the page (a key added with another factor or
 # the recovery phrase); the executor refuses any other pair, and the whole file with it
-PROVENANCE = (("desk", "enroll-desk"), ("page", "page-add"))
+PROVENANCE = (("desk", "enroll-desk"), ("page", "page-add"), ("mobile", "enroll-mobile"))
 
 
 class Refused(Exception):
@@ -191,7 +193,7 @@ class Verified:
     be: bool
     bs: bool
     approver_ids: list = field(default_factory=list)   # every id enrolled here (kind key-remove counts what remains)
-    proof: str = "webauthn"                       # webauthn | desk | master
+    proof: str = "webauthn"                       # webauthn | desk | master | mobile
     master_password: str | None = field(default=None, repr=False)   # proof master only; never logged
     new_key: dict | None = None                   # kind key-add: the new key's attestation, as relayed
     batch: str | None = None                      # a batch proof: hex of the batch challenge it signed
@@ -267,12 +269,13 @@ def subject_id8(subject) -> str:
 class Envelope:
     record: dict
     record_bytes: bytes
-    proof: str                       # webauthn | desk | master
+    proof: str                       # webauthn | desk | master | mobile
     assertion: dict | None
     master_password: str | None
     new_key: dict | None
     desk_sig: bytes | None = None
     batch: list | None = None        # the member challenges (raw 32 bytes each) of a batch proof, in order
+    mobile: dict | None = None
 
 
 def _printable(s, lo: int, hi: int) -> bool:
@@ -285,7 +288,7 @@ def envelope_limit(record: dict) -> int:
 
 def parse_envelope(b: bytes) -> Envelope:
     """Envelope v2: canonical JSON {"v":2,"record":{...},"proof":{...}} plus, for kind key-add only, "new_key".
-    Proofs carry a WebAuthn assertion, a desk assertion and co-signature, or the master password.
+    Proofs carry a WebAuthn assertion, a desk assertion and co-signature, a mobile signature, or the master password.
     At most 16 KiB; kind key-add at most 32 KiB."""
     if not isinstance(b, (bytes, bytearray)):
         raise Refused("bad_shape", "envelope type")
@@ -328,10 +331,33 @@ def parse_envelope(b: bytes) -> Envelope:
             raise Refused("bad_shape", "assertion keys")
         sig = _b64u(proof["desk_sig"], 86, 86)  # 64 bytes in unpadded, canonical base64url
         return Envelope(rec, canon.canonical(rec), "desk", assertion, None, new_key, sig, batch)
+    if proof.get("kind") == "mobile":
+        parse_mobile_proof(proof)
+        return Envelope(rec, canon.canonical(rec), "mobile", None, None, new_key, mobile=proof)
     if proof.get("kind") == "master" and set(proof) == {"kind", "password"} and \
             _printable(proof["password"], 1, MASTER_MAX):
         return Envelope(rec, canon.canonical(rec), "master", None, proof["password"], new_key)
     raise Refused("bad_shape", "envelope proof")
+
+
+def parse_mobile_proof(proof: dict) -> tuple[str, bytes]:
+    if not isinstance(proof, dict) or proof.keys() != MOBILE_PROOF_KEYS or proof["kind"] != "mobile":
+        raise Refused("bad_shape", "mobile proof")
+    cid = proof["credential_id"]
+    _b64u(cid, 43, 43)
+    return cid, _b64u(proof["signature"], 11, 96)
+
+
+def check_mobile_proof(proof: dict, challenge: bytes, approvers: dict[str, Credential],
+                       state: State) -> Credential:
+    cid, signature = parse_mobile_proof(proof)
+    cred = approvers.get(cid)
+    if cred is None or cred.kind != "mobile":
+        raise Refused("unknown_credential")
+    if cid in revoked_ids(state):
+        raise Refused("revoked")
+    verify_signature(ALG_ES256, cred.spki_der, challenge, signature)
+    return cred
 
 
 def check_subject(kind: str, subj, cfg: Config) -> None:
@@ -552,11 +578,14 @@ def load_approvers(b: bytes, rp_id: str, *, sas_labels: bool = False) -> dict[st
         raise Refused("bad_shape", "approvers keys")
     if doc["v"] != 1 or not _is_int(doc["v"]):
         raise Refused("bad_version", "approvers")
-    if doc["rp_id"] != rp_id:
-        raise Refused("bad_rpid", "approvers rp_id")
     creds = doc["credentials"]
     if not isinstance(creds, list):        # no count cap: the 64 KiB file size is the limit
         raise Refused("bad_shape", "approvers credentials")
+    # Changing between mobile-only and browser backup does not change a mobile key's relying-party binding.
+    if doc["rp_id"] != rp_id and not (
+            MOBILE_RP in (doc["rp_id"], rp_id) and isinstance(doc["rp_id"], str) and doc["rp_id"]
+            and all(isinstance(c, dict) and c.get("kind") == "mobile" for c in creds)):
+        raise Refused("bad_rpid", "approvers rp_id")
     out: dict[str, Credential] = {}
     for c in creds:
         if not isinstance(c, dict) or set(c) != CREDENTIAL_KEYS:
@@ -567,7 +596,7 @@ def load_approvers(b: bytes, rp_id: str, *, sas_labels: bool = False) -> dict[st
         if not (_printable(c["label"], 1, 80) if sas_labels else
                 isinstance(c["label"], str) and LABEL_RE.fullmatch(c["label"])):
             raise Refused("bad_shape", "approvers label")
-        if c["kind"] not in ("platform", "security-key", "desk"):
+        if c["kind"] not in ("platform", "security-key", "desk", "mobile"):
             raise Refused("bad_shape", "approvers kind")
         if not _is_int(c["alg"]):
             raise Refused("bad_shape", "approvers alg")
@@ -582,10 +611,14 @@ def load_approvers(b: bytes, rp_id: str, *, sas_labels: bool = False) -> dict[st
             raise Refused("bad_shape", "approvers aaguid")
         if not isinstance(c["be"], bool) or not isinstance(c["bs_at_enroll"], bool) or not _is_int(c["enrolled"]):
             raise Refused("bad_shape", "approvers flags")
-        if (c["enrolled_by"], c["proven"]) not in PROVENANCE:   # desk (first key) or page (added with a factor)
+        if (c["enrolled_by"], c["proven"]) not in PROVENANCE:
             raise Refused("bad_shape", "approvers provenance")
         if c["kind"] == "desk" and (c["enrolled_by"] != "desk" or c["be"]):
             raise Refused("bad_shape", "desk credential provenance or backup eligibility")
+        if (c["kind"] == "mobile") != (c["enrolled_by"] == "mobile") or (
+                c["kind"] == "mobile" and (c["alg"] != ALG_ES256 or c["be"] or c["bs_at_enroll"] or c["aaguid"]
+                                           or c["id"] != canon.b64u_encode(hashlib.sha256(der).digest()))):
+            raise Refused("bad_shape", "mobile credential provenance or key")
         if c["label"] in {x.label for x in out.values()}:
             raise Refused("bad_shape", "approvers duplicate label")
         out[c["id"]] = Credential(c["id"], c["label"], c["kind"], c["alg"], der, c["be"])
@@ -882,7 +915,7 @@ def _check_state(name: str, d) -> None:
         for e in d["revoked"]:
             if not isinstance(e, dict) or set(e) != {"credential_id", "at", "by", "record_nonce"} or \
                     not isinstance(e["credential_id"], str) or not canon.B64U_RE.fullmatch(e["credential_id"]) or \
-                    not _is_int(e["at"]) or e["by"] not in ("page", "desk") or \
+                    not _is_int(e["at"]) or e["by"] not in ("page", "desk", "mobile") or \
                     not (e["record_nonce"] is None or (isinstance(e["record_nonce"], str)
                                                        and HEX32_RE.fullmatch(e["record_nonce"]))):
                 raise bad
@@ -935,6 +968,12 @@ def verify(envelope: bytes, cfg: Config, approvers: dict[str, Credential], state
                         sign_count=0, uv=False, be=False, bs=False,
                         approver_ids=sorted(approvers), proof="master", master_password=env.master_password,
                         new_key=env.new_key)
+    if env.proof == "mobile":
+        cred = check_mobile_proof(env.mobile, chal, approvers, state)
+        _check_kind_pure(rec, cred, approvers)
+        return Verified(record=rec, record_bytes=env.record_bytes, challenge=chal, credential=cred,
+                        sign_count=0, uv=False, be=False, bs=False,
+                        approver_ids=sorted(approvers), proof="mobile", new_key=env.new_key)
     a = parse_assertion(env.assertion)
     desk = env.proof == "desk"
     cred = approvers.get(a["credential_id"])                                      # step 4
@@ -944,6 +983,8 @@ def verify(envelope: bytes, cfg: Config, approvers: dict[str, Credential], state
         raise Refused("revoked")
     if cred.alg not in ALGS:
         raise Refused("bad_alg")
+    if cred.kind == "mobile":
+        raise Refused("unknown_credential")
     if desk != (cred.kind == "desk"):
         raise Refused("desk_only")
     check_client_data(a["client_data_json"], signed_chal, cfg.origin, desk=desk)
@@ -992,14 +1033,15 @@ def _check_kind_pure(rec: dict, cred: Credential, approvers: dict) -> None:
 def commit(v: Verified, state: State, lock: StateLock, now: int) -> Committed:
     """Steps 6 and 5 plus a repeat of the expiry and revocation checks, under the lock the caller holds, then the
     nonce and counter written and fsynced. Refused: nothing is written. A recovery-phrase proof has no counter
-    (step 5 is skipped); the caller checked the phrase before it called commit."""
+    (step 5 is skipped); mobile proofs have no WebAuthn counter either."""
     if not isinstance(v, Verified) or lock is None or not lock.held or lock.state is not state:
         raise Refused("bad_shape", "commit without the state lock")
     rec, cred = v.record, v.credential
     kind = rec["kind"]
     master = v.proof == "master"
-    if (v.proof not in ("master", "webauthn", "desk") or master != (cred is MASTER)
-            or (v.proof == "desk") != (cred.kind == "desk")):
+    counted = v.proof in ("webauthn", "desk")
+    if (v.proof not in ("master", "webauthn", "desk", "mobile") or master != (cred is MASTER)
+            or (v.proof == "desk") != (cred.kind == "desk") or (v.proof == "mobile") != (cred.kind == "mobile")):
         raise Refused("bad_shape", "proof and credential disagree")
     check_time(rec, now)                                               # step 1 again
     revoked = state.read("revoked.json")
@@ -1011,19 +1053,19 @@ def commit(v: Verified, state: State, lock: StateLock, now: int) -> Committed:
     if rec["nonce"] in nonces["nonces"]:
         raise Refused("nonce_used")
 
-    counters = state.read("counters.json")                             # step 5
-    prev = counters["credentials"].get(cred.id) if not master else None
+    counters = state.read("counters.json") if counted else None        # step 5
+    prev = counters["credentials"].get(cred.id) if counted else None
     stored = prev["count"] if prev else 0
     # a batch proof: every member carries the same assertion, so its count may equal the stored one exactly when an
     # earlier member of THIS batch (same batch challenge, same credential, same count) was committed here
     batches = state.read("batches.json") if v.batch is not None else None
-    if batches is not None and (v.batch is None or not HEX64_RE.fullmatch(v.batch) or master or
+    if batches is not None and (v.batch is None or not HEX64_RE.fullmatch(v.batch) or not counted or
                                 kind not in BATCH_KINDS):
         raise Refused("bad_shape", "batch in commit")
     seen = batches["batches"].get(v.batch) if batches is not None else None
     same_batch = seen is not None and seen["credential_id"] == cred.id and seen["count"] == v.sign_count and \
         seen["until"] >= now
-    if not master and kind != "key-remove" and not same_batch:
+    if counted and kind != "key-remove" and not same_batch:
         new = v.sign_count
         if (stored != 0 or new != 0) and new <= stored:
             raise Refused("clone_signal", alert=True)
@@ -1048,11 +1090,11 @@ def commit(v: Verified, state: State, lock: StateLock, now: int) -> Committed:
         lst = list(revoked["revoked"]) + [{"credential_id": rec["target_credential"], "at": now, "by": "page",
                                            "record_nonce": rec["nonce"]}]
         state.write(lock, "revoked.json", {"v": 1, "revoked": lst})
-        if not master and v.sign_count > stored:   # a delayed removal is accepted; its counter is still observed
+        if counted and v.sign_count > stored:   # a delayed removal is accepted; its counter is still observed
             cs = dict(counters["credentials"])
             cs[cred.id] = {"count": v.sign_count, "last": now}
             state.write(lock, "counters.json", {"v": 1, "credentials": cs})
-    elif not master and not same_batch:
+    elif counted and not same_batch:
         if batches is not None:   # before the counter: a crash between the two leaves the batch's members usable
             bs = {k: e for k, e in batches["batches"].items() if e["until"] >= now}
             bs[v.batch] = {"credential_id": cred.id, "count": v.sign_count, "until": now + BATCH_KEEP_S}

@@ -107,20 +107,30 @@ class InstallerTest(unittest.TestCase):
                          {"schema": 1, "client": "hermes"})
         self.assertFalse(installer.warning_path(self.home).exists())
 
-    def test_interrupted_host_onboarding_resumes_without_reinstalling(self):
+    def test_interrupted_host_onboarding_requires_confirmed_pairing_before_completion(self):
         self.host("trailcam", "v9.8.7")
         (self.root / "etc/trailcam/native-owner").write_text(pwd.getpwuid(os.getuid()).pw_name + "\n")
+        (self.root / "etc/systemd/system/trailcam-approve-mobile-relay.service").touch()
         self.fixture("project/.env", b"TOKEN=fixture-fixture\n")
-        with patch("cli.install_host.install", side_effect=AssertionError("do not reinstall the host")):
+        completed = self.home / "state/item17/setup-complete.json"
+        with patch("cli.install_host.install", side_effect=AssertionError("do not reinstall the host")), \
+                patch("cli.installer.confirm", return_value=False):
             with patch("cli.installer.sweep", side_effect=OSError("scan unavailable")):
                 self.assertEqual(self.invoke("install", "--client", "trailcam")[0], 1)
-            with patch("cli.installer.confirm", side_effect=[False, False]):
+            with patch("cli.install_host.stage", return_value=3):
+                self.assertEqual(self.invoke("install", "--client", "trailcam")[0], 3)
+            with patch("cli.install_host.stage", return_value=0), patch("cli.installer.mobile_ready", return_value=False):
+                self.assertEqual(self.invoke("install", "--client", "trailcam")[0], 1)
+            self.assertFalse(completed.exists())
+            self.assertFalse(installer.client_record(self.home, "trailcam").exists())
+            with patch("cli.install_host.stage", return_value=0), patch("cli.installer.mobile_ready", return_value=True):
                 rc, output, _ = self.invoke("install", "--client", "trailcam")
-            self.assertEqual(rc, 0)
-            self.assertIn("item17 approve-phone --hostname HOSTNAME --listen PRIVATE_IPV4", output)
-            self.assertEqual(installer.read_warning(self.home)["state"], "unsecured")
-            with patch("cli.installer.sweep", side_effect=AssertionError("do not rescan a completed host")):
-                self.assertEqual(self.invoke("install", "--client", "trailcam")[0], 0)
+                self.assertEqual(rc, 0)
+                self.assertIn("Optional browser backup", output)
+                self.assertEqual(installer.read_warning(self.home)["state"], "unsecured")
+                with patch("cli.installer.sweep", side_effect=AssertionError("do not rescan a completed host")):
+                    self.assertEqual(self.invoke("install", "--client", "trailcam")[0], 0)
+        self.assertEqual(json.loads(completed.read_text()), {"schema": 2})
 
     def test_bootstrap_decline_does_not_install_cli(self):
         if os.geteuid() == 0:

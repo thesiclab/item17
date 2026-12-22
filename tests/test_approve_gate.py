@@ -33,6 +33,8 @@ def decide_msg(row, h="ab" * 32, *, approval=None, caller="session:operator", su
 
 
 class Base(unittest.TestCase):
+    mobile_uid = None
+
     def setUp(self):
         self.w = World(self)
         self.enterContext(mock.patch.object(gx.operator_wire, "lock_up"))
@@ -55,7 +57,7 @@ class Base(unittest.TestCase):
                                    "max_pending": 50},
                        state_path=self.state_path, door_uids={DOOR, OTHER_DOOR}, operator_uid=OPERATOR,
                        clock=lambda: self.w.now, spawn=lambda fn, *a: fn(*a), log=quiet_log("approve"),
-                       catalog=self.catalog)
+                       catalog=self.catalog, mobile_uid=self.mobile_uid)
 
     def op(self, op, body=None, uid=OPERATOR):
         line = canon.canonical({"v": 1, "op": op, "body": {} if body is None else body}) + b"\n"

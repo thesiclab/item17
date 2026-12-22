@@ -2,7 +2,7 @@
 
 Item 17 runs on Linux with systemd. It keeps credentials behind per-job grants; an agent cannot read the raw keys, and restricted operations require operator approval. Trailcam and Hermes delegate setup to the public `item17` command rather than staging their own host runtime.
 
-Run as the account operating the client, not as root. The installer elevates only host changes. Interactive commands need a controlling terminal; they display a plan and default to No. The bootstrap is the `install-item17.sh` asset of a numbered Item 17 release. It calls `item17 install` with any supplied flags and keeps the CLI at `~/.local/bin/item17` only after setup succeeds. If the host plan is declined, neither the host nor the CLI is installed. Pin a numbered release that ships this contract, never `latest` or a mutable branch.
+Run as the account operating the client, not as root. The installer elevates only host changes. Interactive commands need a controlling terminal and default to no change. Local setup requires the `qrencode` system package and an iPhone or Android phone with the Item 17 app. The bootstrap is the `install-item17.sh` asset of a numbered Item 17 release. It calls `item17 install` with any supplied flags and keeps the CLI at `~/.local/bin/item17` only after setup succeeds. If the host plan is declined, neither the host nor the CLI is installed. Pin a numbered release that ships this contract, never `latest` or a mutable branch.
 
 Clients use an exact numbered release URL and a SHA-256 pin for that release's **bootstrap script**, published with the reviewed release. Substitute those two pins before providing this one-line command; do not fetch the expected hash at install time. Use `--client trailcam` instead for Trailcam, append `--remote` for remote Hermes, or omit the client flags for standalone setup.
 
@@ -15,15 +15,15 @@ Clients use an exact numbered release URL and a SHA-256 pin for that release's *
 | Code | Meaning |
 | --- | --- |
 | `0` | Successful query or operation, including an absent result from `status`, nothing to secure, and an already complete host install. |
-| `1` | Operational error, including an unsupported install platform, an incomplete host installation that must not be overwritten, or no terminal for a required prompt. |
+| `1` | Operational error, including unsupported platform, incomplete host services that must not be overwritten, no terminal for a required prompt, or unsuccessful phone pairing. |
 | `2` | Invalid command or flags. |
-| `3` | Operator declined the requested change. Deferring migration at the end of a successful full install is not a failure and returns `0`. |
+| `3` | Operator declined the requested change or canceled phone pairing. Deferring credential migration is not a failure; setup still requires a paired phone. |
 
 JSON commands emit exactly one JSON object plus newline to stdout on success. Diagnostics go to stderr. No command emits a credential value. The interactive commands have no JSON mode.
 
 ## `item17 status [--json]`
 
-Reports host installation, not the presence of the CLI on `PATH`. Does not elevate, start services, or scan. An incomplete install has `installed: false` but at least one component present; it is not safe to reinstall over it. Components describe presence, not live service health. Version is the installed host release version if known, otherwise `null` (including legacy installations).
+Reports installed host services, not the presence of the CLI on `PATH` or whether interactive setup finished. Does not elevate, start services, or scan. An incomplete host installation has `installed: false` but at least one component present; it is not safe to reinstall over it. Components describe presence, not live service health. Version is the installed host release version if known, otherwise `null` (including legacy installations).
 
 ```json
 {
@@ -41,11 +41,15 @@ Reports host installation, not the presence of the CLI on `PATH`. Does not eleva
 }
 ```
 
-## `item17 install [--client {trailcam,hermes}] [--remote]`
+## `item17 install [--client {trailcam,hermes}] [--remote] [--phone-relay ORIGIN]`
 
-On a new machine this installs the host suite (mint, gate, agentgateway, encrypted credentials and per-job identity support), runs one live pipe TEST, then scans as the operator and offers migration now or later. It saves undo before host changes. Supplying `--client` also records setup for that client at `${XDG_CONFIG_HOME:-$HOME/.config}/item17/clients/<client>.json`. The record is `{"schema":1,"client":"trailcam"}` or the equivalent for Hermes; the client itself owns runtime transport and any client-private configuration.
+On a new machine this installs the host suite (mint, gate, agentgateway, encrypted credentials and per-job identity support), saves undo and runs one live pipe TEST. Then it scans as the operator, offers optional migration and requires phone pairing. Successful setup records any selected client at `${XDG_CONFIG_HOME:-$HOME/.config}/item17/clients/<client>.json`. The record is `{"schema":1,"client":"trailcam"}` or the equivalent for Hermes; the client owns its runtime transport and private configuration.
 
-On a host that was previously set up, `--client` only sets up that client, with no sudo, service changes, scan, or migration. Without `--client`, an installed host is left untouched. If this release's host install succeeded but its initial setup was interrupted, re-run the same install command as the installing account to resume client setup, scanning, migration and phone setup without reinstalling the host. Deferring migration or phone setup completes initial setup; either can be run later. A matching client record is success without a prompt.
+In the Item 17 phone app, scan the terminal QR or enter its displayed one-time code. Compare the full fingerprint on both screens before confirming on the host terminal. Setup waits for confirmation; there is no skip. If interrupted, canceled, or expired, run the same install command as the installing account to resume without reinstalling host services. Unconfirmed codes expire after ten minutes; a host-confirmed pairing waiting for the relay can finish on resume. A client is not registered until phone pairing succeeds. For local development, `--phone-relay ORIGIN` uses an alternate relay and includes its URL in the QR; omit it for the normal service.
+
+On a previously completed host, `--client` only sets up that client, with no sudo, service changes, scan, or migration. Without `--client`, the host is left untouched. A matching client record succeeds without a prompt.
+
+Review waiting requests in the Item 17 app on your paired phone. You can also open an `item17://approve/…` request link on that phone. For a browser backup, run `item17 approve-phone --hostname HOSTNAME --listen PRIVATE_IPV4`, then `item17 approvals enroll --passkey LABEL`. Use a trusted HTTPS hostname reachable by your browser. The backup is independent of the phone relay; it does not satisfy initial phone setup.
 
 `--remote` is valid only with `--client hermes`. It pairs the local client to a remote host for approvals and Sas Mode, without local host detection, service changes or scan. On successful pairing the registration is `{"schema":1,"client":"hermes","remote":true}` in the same `clients/hermes.json` file. The plugin does not show the local scan warning in this mode.
 
@@ -54,14 +58,14 @@ On a host that was previously set up, `--client` only sets up that client, with 
 The remote host must run this Item 17 release, have its HTTPS approval page configured, and be reachable both by the browser and over SSH, for example on a tailnet. The client uses your existing SSH login as the configured Item 17 operator. Set up that SSH login, agent/key and trusted host key before pairing; the client never accepts an unknown host key or forwards your SSH agent. No additional listener, SSH key, or sudo grant is installed.
 
 1. Start `item17 install --client hermes --remote` on the client and enter the SSH destination.
-2. On the remote host, run `item17 approvals enroll LABEL` as its configured operator, with a new label. Enter the one-time HTTPS enrollment link it prints at the private client prompt.
+2. On the remote host, run `item17 approvals enroll --passkey LABEL` as its configured operator, with a new label. Enter the one-time HTTPS enrollment link it prints at the private client prompt.
 3. Create a passkey in the browser, confirm its displayed fingerprint in the remote host terminal, then type the same fingerprint at the client prompt.
 
 The client saves the SSH destination, verified HTTPS origin and enrolled key fingerprint in `${XDG_CONFIG_HOME:-$HOME/.config}/item17/remote.json`; it never saves the enrollment link or private key. Removing that passkey on the host invalidates this pairing. SSH provides operator metadata and starts or ends a Sas request via the existing local approval socket. Approvals, Deny, and Sas activation continue to be signed only on the existing HTTPS passkey page.
 
 ### Remote commands
 
-`item17 approvals enroll LABEL` is the host-side, interactive enrollment command. It finds the installed public native profile, elevates the existing passkey enrollment tool and issues its one-time link. It has no `--json` mode.
+`item17 approvals enroll LABEL` pairs an additional phone using the same terminal QR, code and fingerprint confirmation as setup. Use `--passkey` for the browser backup's one-time link instead. `item17 approvals remove LABEL` revokes a lost device on the host even if the relay is unavailable; removing the last key requires the existing recovery phrase. These commands have no `--json` mode.
 
 - `item17 approvals list [--json]` lists waiting requests. JSON: `{"schema":1,"requests":[{"id":"q20261220090000-a1b2c3d4","who":"job","operation":"Read report","tier":"touch"}]}`.
 - `item17 approvals approve REQUEST [--json]` and `item17 approvals deny REQUEST [--json]` open the existing request page, where the user signs for that action. The Deny URL ends in `#deny`.
