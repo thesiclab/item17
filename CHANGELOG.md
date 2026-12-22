@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Setup in your browser: on a desktop, `item17 install` (and the one-line installer) opens a local setup page with the same steps, plan, undo and TEST as the terminal. Admin rights come from the system password window, so the password never passes through the page. `--terminal` keeps the terminal flow, which is also used automatically without a desktop. A partly finished install can be undone from the page with the undo it saved.
+
 ## 0.3.1 (2026-12-22)
 
 - `item17 doors list`, `templates`, `add` and `remove` manage Connections doors without printing credential values ([#237](https://github.com/thesiclab/item17/pull/237)). `add` fills a reviewed template from the bundled [item17-doors](https://github.com/thesiclab/item17-doors) catalog, asks for the key at a hidden terminal prompt and runs the door's TEST; `remove` saves an undo that restores the door and its sealed key. `item17 approvals` and `item17 sas` work on a local host as well as a paired one.

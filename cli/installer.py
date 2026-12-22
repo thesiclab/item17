@@ -115,6 +115,51 @@ def confirm(prompt="Go ahead? [y/N] "):
     return ask(prompt).lower() == "y"
 
 
+class Terminal:
+    """Today's terminal questions. The setup page (cli/setup_page.py) answers the same calls in the browser."""
+    output = None  # root-side lines stay on the terminal
+
+    def say(self, text):
+        print(text, flush=True)
+
+    def connect(self, client, message):
+        print(message, flush=True)
+        return confirm()
+
+    def refresh(self, version, prefix):
+        print(f"Refresh the Item 17 host from {version} to this release; doors, keys and settings stay.", flush=True)
+        return install_host.refresh(prefix)
+
+    def resume(self):
+        print("Resume Item 17 setup; host services will not be reinstalled.", flush=True)
+        return True
+
+    def check(self):
+        supported()
+        with open("/dev/tty", "rb"):
+            pass  # fail before downloading the gateway if the plan cannot be confirmed
+        return True
+
+    def repair(self, prefix):
+        raise ValueError("Existing Item 17 components are incomplete; repair or undo that installation first")
+
+    def elevate(self, step, prefix, what="install"):
+        return step(prefix)
+
+    def keys(self, found):
+        print_findings(found)
+        return bool(found) and confirm("Move selected keys into Item 17 now? [y/N] ")
+
+    def phone(self):
+        if not confirm("Set up the Item 17 phone approval page now? [y/N] "):
+            return None
+        print("Use the trusted HTTPS hostname and private IPv4 address reachable from your phone.", flush=True)
+        return ask("HTTPS hostname: "), ask("Private IPv4: ")
+
+    def finish(self, rc):
+        return rc
+
+
 def sweep(home):
     try:
         found = key_scan.scan(home)
@@ -142,7 +187,7 @@ def client_record(home, client):
     return xdg(home, "XDG_CONFIG_HOME", ".config") / "clients" / f"{client}.json"
 
 
-def configure_client(home, client, *, prompt, remote=False):
+def configure_client(home, client, *, prompt, remote=False, io=None):
     path = client_record(home, client)
     local = {"schema": 1, "client": client}
     data = {**local, "remote": True} if remote else local
@@ -156,9 +201,12 @@ def configure_client(home, client, *, prompt, remote=False):
         if client != "hermes" or previous not in (local, {**local, "remote": True}):
             raise ValueError("This client already has a different Item 17 registration")
     site = "a remote Item 17 host for approvals and Sas Mode" if remote else "this Item 17 installation"
-    print(f"Connect {client} to {site}; no host services or credentials will change.", flush=True)
-    if prompt and not confirm():
-        return 3
+    message = f"Connect {client} to {site}; no host services or credentials will change."
+    if prompt:
+        if not (io or Terminal()).connect(client, message):
+            return 3
+    else:
+        print(message, flush=True)
     undo = xdg(home, "XDG_STATE_HOME", ".local/state") / f"undo-client-{client}.sh"
     target = shlex.quote(str(path))
     restore = f"rm -f -- {target}" if previous is None else f"printf '%s\\n' {shlex.quote(json.dumps(previous))} > {target}"
@@ -168,14 +216,22 @@ def configure_client(home, client, *, prompt, remote=False):
     return 0
 
 
-def configure_phone(hostname, listen, devices=(), *, profile):
+def configure_phone(hostname, listen, devices=(), *, profile, output=None):
     if not hostname or not listen:
         raise ValueError("Enter the HTTPS hostname and its private IPv4 address")
     args = [f"--phone-hostname={hostname}", f"--listen={listen}", *(f"--device={d}" for d in devices)]
-    rc = install_host.stage("phone", args, profile=profile)
+    rc = install_host.stage("phone", args, profile=profile, output=output)
     if rc == 0:
         print(f"Phone approval page: https://{hostname}. Enroll with item17 approvals enroll LABEL.")
     return rc
+
+
+def partial_profile(root):
+    """The public profile an interrupted host install left behind, if any (host_status() says not installed)."""
+    for prefix in layout.NATIVE_PROFILES:
+        if (root / "etc" / prefix).exists() or (root / layout.LIB_ROOT.lstrip("/") / f"{prefix}-fw").exists():
+            return prefix
+    return None
 
 
 def owns_host(root, prefix):
@@ -196,7 +252,12 @@ def older_host(version, root, prefix):
             and owns_host(root, prefix) and numbers(version) < numbers(new))
 
 
-def install(root, home, client, remote=False):
+def install(root, home, client, remote=False, io=None):
+    io = io or Terminal()
+    return io.finish(_install(root, home, client, remote, io))
+
+
+def _install(root, home, client, remote, io):
     if remote:
         from cli import remote as remote_client
         if remote_client.pairing_path(home).is_file():
@@ -209,8 +270,7 @@ def install(root, home, client, remote=False):
     installed, version, present, prefix = host_status(root)
     completed = xdg(home, "XDG_STATE_HOME", ".local/state") / "setup-complete.json"
     if installed and older_host(version, root, prefix):
-        print(f"Refresh the Item 17 host from {version} to this release; doors, keys and settings stay.", flush=True)
-        rc = install_host.refresh(prefix)
+        rc = io.refresh(version, prefix)
         if rc:
             return rc
     if installed:
@@ -220,38 +280,39 @@ def install(root, home, client, remote=False):
             onboarded = False
         if onboarded or prefix not in layout.NATIVE_PROFILES or version is None or not owns_host(root, prefix):
             if client:
-                return configure_client(home, client, prompt=True)
-            print("Item 17 is already installed.")
+                return configure_client(home, client, prompt=True, io=io)
+            io.say("Item 17 is already installed.")
             return 0
-        print("Resume Item 17 setup; host services will not be reinstalled.", flush=True)
+        if not io.resume():
+            return 3
     else:
-        if any(present.values()) or any((root / "etc" / p).exists() for p in layout.PROFILES) or any(
-                (root / layout.LIB_ROOT.lstrip("/") / f"{p}-fw").exists() for p in layout.NATIVE_PROFILES):
+        partial = partial_profile(root)
+        if partial:
+            rc = io.repair(partial)
+            if rc:
+                return rc
+        elif any(present.values()) or any((root / "etc" / p).exists() for p in layout.PROFILES):
             raise ValueError("Existing Item 17 components are incomplete; repair or undo that installation first")
-        supported()
-        with open("/dev/tty", "rb"):
-            pass  # fail before downloading the gateway if the plan cannot be confirmed
+        if not io.check():
+            return 3
         prefix = layout.DEFAULT_PROFILE
-        rc = install_host.install(prefix)
+        rc = io.elevate(install_host.install, prefix)  # terminal: sudo; page: the system password window
         if rc:
             return rc
         completed.unlink(missing_ok=True)
     if client:
         configure_client(home, client, prompt=False)
     found = sweep(home)
-    print_findings(found)
-    if found and confirm("Move selected keys into Item 17 now? [y/N] "):
+    if io.keys(found):
         from cli import key_migrate
         rc = key_migrate.secure(home, found, profile=prefix)
         if rc not in (0, 3):
             return rc
     if not (root / f"etc/systemd/system/{prefix}-approve-web.socket").is_file():
         rc = 3
-        if confirm("Set up the Item 17 phone approval page now? [y/N] "):
-            print("Use the trusted HTTPS hostname and private IPv4 address reachable from your phone.", flush=True)
-            hostname = ask("HTTPS hostname: ")
-            listen = ask("Private IPv4: ")
-            rc = configure_phone(hostname, listen, profile=prefix)
+        answer = io.phone()
+        if answer:
+            rc = io.elevate(lambda p, **kw: configure_phone(*answer, profile=p, **kw), prefix, "phone")
             if rc not in (0, 3):
                 return rc
         if rc == 3:
@@ -268,6 +329,9 @@ def parser():
     setup = commands.add_parser("install", allow_abbrev=False)
     setup.add_argument("--client", choices=CLIENTS)
     setup.add_argument("--remote", action="store_true", help="connect only the Hermes client to a remote host")
+    where = setup.add_mutually_exclusive_group()
+    where.add_argument("--page", action="store_true", help="set up in a page in your browser (default on a desktop)")
+    where.add_argument("--terminal", action="store_true", help="set up in this terminal")
     commands.add_parser("secure", allow_abbrev=False).add_argument("--undo", metavar="ID")
     phone = commands.add_parser("approve-phone", allow_abbrev=False)
     phone.add_argument("--hostname", required=True)
@@ -336,7 +400,11 @@ def main(argv=None, *, root=Path("/"), home=None):
             from cli import connections
             return connections.show(root, home)
         if args.action == "install":
-            rc = install(root, home, args.client, args.remote)
+            from cli import setup_page
+            if setup_page.wanted(args):
+                rc = setup_page.run(root, home, args.client)
+            else:
+                rc = install(root, home, args.client, args.remote)
         else:
             installed, _, _, prefix = host_status(root)
             if not installed or prefix not in layout.NATIVE_PROFILES:
