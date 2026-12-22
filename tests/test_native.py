@@ -235,6 +235,36 @@ systemctl() {
                     if mode.startswith("enabled"):
                         link.unlink()
 
+    def test_refresh_keeps_doors_and_undo_and_uninstall_leave_nothing(self):
+        self.run_native("install", "--gateway", self.gateway, "--release-version", "v0.3.0")
+        relay = self.root / "etc/systemd/system/trailcam-provider-relay.service"
+        relay.unlink()  # a v0.3.0 host had no relay unit
+        self.run_native("door", "add", self.definition, installed=True)
+        door = (self.etc / "doors/reports.json").read_bytes()
+        self.run_native("refresh", "--release-version", "v0.3.1")
+        self.assertEqual((self.etc / "release-version").read_text(), "v0.3.1\n")
+        self.assertTrue(relay.is_file())
+        self.assertEqual((self.etc / "doors/reports.json").read_bytes(), door)
+        self.assertTrue((self.seals / "reports-reader").is_file())
+
+        undo, = self.state.glob("undo-native-refresh-*.sh")
+        env = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "NATIVE_SIM_PY": sys.executable,
+               "SIMULATE": "1", "ROOT": str(self.root)}
+        result = subprocess.run(["bash", str(undo), "--yes"], env=env, capture_output=True, text=True, timeout=8)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual((self.etc / "release-version").read_text(), "v0.3.0\n")
+        self.assertFalse(relay.exists())
+
+        time.sleep(1)  # undo names carry a one-second timestamp
+        self.run_native("refresh", "--release-version", "v0.3.1")
+        undo, = self.state.glob("undo-door-add-reports-*.sh")
+        result = subprocess.run(["bash", str(undo)], input="y\n", capture_output=True, text=True, timeout=8)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.run_native("uninstall", installed=True)
+        self.assertFalse(relay.exists())
+        self.assertFalse(self.fw.exists())
+        self.assertFalse(self.etc.exists())
+
     def test_empty_install_door_and_class_then_undo(self):
         self.run_native("install", "--gateway", self.gateway)
         self.assertEqual(self.route_rows(), [])

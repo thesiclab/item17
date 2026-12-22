@@ -185,6 +185,17 @@ def owns_host(root, prefix):
         return False
 
 
+def older_host(version, root, prefix):
+    """True when this owner's host runs an older numbered release than this CLI."""
+    try:
+        new = json.loads((install_host.REPO.parent / "release.json").read_text())["version"]
+    except (OSError, ValueError, KeyError):
+        return False  # a checkout, not a release: never refresh from it
+    numbers = lambda v: tuple(int(n) for n in v[1:].split("."))  # noqa: E731
+    return (version is not None and VERSION.fullmatch(new) is not None and prefix in layout.NATIVE_PROFILES
+            and owns_host(root, prefix) and numbers(version) < numbers(new))
+
+
 def install(root, home, client, remote=False):
     if remote:
         from cli import remote as remote_client
@@ -197,6 +208,11 @@ def install(root, home, client, remote=False):
         return rc or configure_client(home, client, prompt=False, remote=True)
     installed, version, present, prefix = host_status(root)
     completed = xdg(home, "XDG_STATE_HOME", ".local/state") / "setup-complete.json"
+    if installed and older_host(version, root, prefix):
+        print(f"Refresh the Item 17 host from {version} to this release; doors, keys and settings stay.", flush=True)
+        rc = install_host.refresh(prefix)
+        if rc:
+            return rc
     if installed:
         try:
             onboarded = json.loads(completed.read_text()) == {"schema": 1}

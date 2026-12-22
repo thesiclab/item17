@@ -98,6 +98,16 @@ try:
         raise ValueError('This host profile belongs to another operating account')
     if mode == 'phone':
         sys.exit(run(inst, ['approve-page', 'setup', *args]))
+    if mode == 'refresh':
+        version, framework_sha, address = args
+        with tempfile.TemporaryDirectory(prefix='item17-', dir='/var/lib') as temp, connect(address) as peer, \
+                peer.makefile('rb') as source:
+            base = Path(temp)
+            with (base / 'source.tar').open('xb') as tar:
+                receive(source, tar, 32 << 20, framework_sha)
+            subprocess.run(['/usr/bin/tar', '--no-same-owner', '--no-same-permissions', '-xf',
+                            str(base / 'source.tar'), '-C', temp], env=env, check=True, umask=0o022)
+            sys.exit(run(base / 'framework', ['refresh', '--release-version', version]))
     if mode == 'door-list':
         sys.exit(subprocess.run([str(inst / entry), 'door', 'list', '--operator', operator, '--prefix', profile],
                                 cwd=inst, env=env, stdin=subprocess.DEVNULL).returncode)
@@ -214,17 +224,32 @@ def _download(target, url, limit):
     target.seek(0)
 
 
-def install(profile):
+def release():
     path = REPO.parent / "release.json"
     if not path.is_file():
         raise ValueError("Install the CLI from the pinned Item 17 release bootstrap first")
-    release = json.loads(path.read_text())
+    return json.loads(path.read_text())
+
+
+def refresh(profile):
+    """Replace the installed host software with this CLI's release; doors and keys stay."""
+    info = release()
+    fd = os.open(REPO.parent / "item17.tar", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as framework:
+        if not stat.S_ISREG(os.fstat(framework.fileno()).st_mode):
+            raise ValueError("Item 17 release archive is not a regular file")
+        rc, _ = secret_stage("refresh", [info["version"], info["sha256"]], profile=profile, payload=(framework,))
+        return rc
+
+
+def install(profile):
+    release_info = release()
     print("Preparing the pinned Item 17 gateway release.", flush=True)
     fd = os.open(REPO.parent / "item17.tar", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as framework, tempfile.TemporaryFile() as gateway:
         if not stat.S_ISREG(os.fstat(framework.fileno()).st_mode):
             raise ValueError("Item 17 release archive is not a regular file")
         _download(gateway, GATEWAY_URL, GATEWAY_LIMIT)
-        rc, _ = secret_stage("install", [release["version"], release["sha256"], preflight.AGW_SHA256],
+        rc, _ = secret_stage("install", [release_info["version"], release_info["sha256"], preflight.AGW_SHA256],
                              profile=profile, payload=(framework, gateway))
         return rc
