@@ -709,6 +709,106 @@ info 'TEST: empty native pipe restored'
     return b
 
 
+def build_refresh(s, repo, root, gid, release_version):
+    """Replace the host software of an installed profile in place; doors, seals, classes and settings stay."""
+    state = root / native_state(s).lstrip("/")
+    operator, filename = (state / "current").read_text().splitlines()
+    match = re.fullmatch(r"undo-native-install-([0-9T]+)\.sh", filename)
+    if operator != s.operator or not match:
+        raise ValueError("invalid native install record")
+    try:
+        old = (root / s.etc.lstrip("/") / "release-version").read_text().strip()
+    except FileNotFoundError:
+        old = "an unnumbered build"
+    b = profile_bundle("refresh", f"refresh Item 17 to {release_version}", s)
+    relay = f"{s.prefix}-provider-relay.service"
+    b.var("PROVIDER_RELAY", relay)
+    b.var("INSTALL_TS", match[1])
+    b.var("NEW_VERSION", release_version)
+    b.array("TREES", layout(s)[2])
+    for source in framework_files(repo):
+        rel = source.relative_to(repo).as_posix()
+        if rel == "client/item17_client/_stamp.py":
+            b.add(f"{s.fw_lib}/{rel}", client_stamp.render(s))
+        else:
+            b.add(f"{s.fw_lib}/{rel}", source.read_bytes(),
+                  0o755 if rel.startswith("tools/") and os.access(source, os.X_OK) else 0o644)
+    b.add(f"{UNIT_DIR}/{relay}", unit_text(repo, s, "provider-relay.service"))
+    files = list(b.files)
+    b.array("NFILES", files)
+    b.array("NMODES", [f"{b.modes[p]:04o}" for p in files])
+    # The install undo is rewritten too, so a later uninstall also removes what this release added.
+    undo = build_install(s, repo, gid, b"", site_config=None, release_version=release_version)
+    b.var("INSTALL_UNDO_TEXT", undo.undo_script().replace("@TS@", match[1]))
+    b.checks += r'''
+check 'active install record' test -f "$STATE/current"
+check 'install undo record' test -f "$STATE/undo-native-install-$INSTALL_TS.sh"
+'''
+    b.plan = [f"Refresh the Item 17 host software in $LIB_NATIVE from {old} to $NEW_VERSION.",
+              "Keep doors, seals, job classes, moved keys, approvals and settings as they are.",
+              "Add $UNIT_DIR/$PROVIDER_RELAY (started only when a provider door is added).",
+              "Restart $PREFIX-agw.service and $PREFIX-gate.service, and $PREFIX-approve.service if it runs; "
+              "agent tool calls pause for a moment.",
+              "Update the install undo so a later uninstall removes the new files too."]
+    b.apply = r'''
+SAVE="$STATE/refresh-$TS.before"
+mkdir -m 0700 -- "$SAVE"
+cp -a -- "$ROOT$LIB_NATIVE" "$SAVE/fw"
+if [[ -f "$ROOT$ETC/release-version" ]]; then cp -a -- "$ROOT$ETC/release-version" "$SAVE/release-version"; fi
+if [[ -f "$ROOT$UNIT_DIR/$PROVIDER_RELAY" ]]; then touch -- "$SAVE/had-relay"; fi
+for f in "paths-$INSTALL_TS" "payload-$INSTALL_TS.sha256" "undo-native-install-$INSTALL_TS.sh"; do
+    cp -a -- "$STATE/$f" "$SAVE/$f"
+done
+touch -- "$SAVE/applied"
+for i in "${!NFILES[@]}"; do
+    install -D -m "${NMODES[i]}" -- "$HERE/payload${NFILES[i]}" "$ROOT${NFILES[i]}"
+done
+(umask 077; printf '%s' "$INSTALL_UNDO_TEXT" >"$STATE/undo-native-install-$INSTALL_TS.sh")
+root_cmd systemctl daemon-reload
+root_cmd systemctl restart "$PREFIX-agw.service" "$PREFIX-gate.service"
+root_cmd systemctl try-restart "$PREFIX-approve.service" "$PROVIDER_RELAY"
+printf '%s\n' "$NEW_VERSION" >"$ROOT$ETC/release-version"
+# The uninstall compares these records: replace only the framework's part of them.
+{ tr '\0' '\n' <"$STATE/paths-$INSTALL_TS" | awk -v lib="$ROOT$LIB_NATIVE" \
+      '{ p = $0; sub(/^[^:]*:[^:]*:/, "", p); if (p != lib && index(p, lib "/") != 1) print }'
+  find "$ROOT$LIB_NATIVE" -printf '%y:%m:%p\n'; } | LC_ALL=C sort | tr '\n' '\0' >"$STATE/paths-$INSTALL_TS.new"
+mv -- "$STATE/paths-$INSTALL_TS.new" "$STATE/paths-$INSTALL_TS"
+{ awk '{print $2}' "$STATE/payload-$INSTALL_TS.sha256"; printf "$ROOT%s\n" "${NFILES[@]}"; } | LC_ALL=C sort -u \
+    | xargs -d '\n' sha256sum -- >"$STATE/payload-$INSTALL_TS.sha256.new"
+mv -- "$STATE/payload-$INSTALL_TS.sha256.new" "$STATE/payload-$INSTALL_TS.sha256"
+'''
+    b.verify = r'''
+v 'host release is the new version' grep -qx "$NEW_VERSION" "$ROOT$ETC/release-version"
+if [[ "$SIMULATE" != 1 ]]; then
+    info 'TEST: mint, gate and agentgateway answer through the installed pipe'
+    "$NATIVE_PY" -IB "$RUNTIME" test
+fi
+'''
+    b.undo = r'''
+SAVE="$STATE/refresh-$TS.before"
+[[ -f "$SAVE/applied" ]] || exit 0
+say "Return the Item 17 host software to the copy saved before the refresh."
+if [[ ${ITEM17_ROLLBACK:-} != 1 ]]; then confirm; fi
+rm -rf -- "$ROOT$LIB_NATIVE"
+cp -a -- "$SAVE/fw" "$ROOT$LIB_NATIVE"
+if [[ -f "$SAVE/release-version" ]]; then cp -a -- "$SAVE/release-version" "$ROOT$ETC/release-version"; fi
+for f in "paths-$INSTALL_TS" "payload-$INSTALL_TS.sha256" "undo-native-install-$INSTALL_TS.sh"; do
+    cp -a -- "$SAVE/$f" "$STATE/$f"
+done
+if [[ ! -f "$SAVE/had-relay" && -f "$ROOT$UNIT_DIR/$PROVIDER_RELAY" ]]; then
+    root_cmd systemctl disable --now "$PROVIDER_RELAY"
+    rm -f -- "$ROOT$UNIT_DIR/$PROVIDER_RELAY"
+fi
+root_cmd systemctl daemon-reload
+root_cmd systemctl restart "$PREFIX-agw.service" "$PREFIX-gate.service"
+root_cmd systemctl try-restart "$PREFIX-approve.service"
+if [[ "$SIMULATE" != 1 ]]; then "$NATIVE_PY" -IB "$RUNTIME" test; fi
+rm -f -- "$SAVE/applied"
+info 'TEST: host software restored and the pipe answers'
+'''
+    return b
+
+
 def with_approve(text, values):
     """site.toml text with these [approve] keys set (each replaced in place or added under the header)."""
     lines, out, section = text.splitlines(), [], None
@@ -955,6 +1055,9 @@ def parser():
     install.add_argument("--gateway", required=True, type=Path)
     install.add_argument("--release-version", help=argparse.SUPPRESS)
     profile_args(commands.add_parser("uninstall", allow_abbrev=False))
+    refresh = commands.add_parser("refresh", allow_abbrev=False)
+    profile_args(refresh)
+    refresh.add_argument("--release-version", required=True)
     page = commands.add_parser("approve-page", allow_abbrev=False)
     setup = page.add_subparsers(dest="page", required=True).add_parser("setup", allow_abbrev=False)
     profile_args(setup)
@@ -1138,6 +1241,10 @@ def main(argv=None, *, repo):
                                       release_version=a.release_version)
                 elif a.action == "uninstall":
                     b = build_uninstall(s, root)
+                elif a.action == "refresh":
+                    if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", a.release_version):
+                        raise ValueError("expected a numbered release version")
+                    b = build_refresh(s, repo, root, operator.pw_gid, a.release_version)
                 elif a.action == "approve-page":
                     if bool(a.phone_hostname) != bool(a.listen) or (a.device and not a.listen):
                         raise ValueError("phone setup needs both hostname and listen address")
