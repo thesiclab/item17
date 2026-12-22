@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## 0.3.1 (2026-12-22)
+
+- `item17 doors list`, `templates`, `add` and `remove` manage Connections doors without printing credential values ([#237](https://github.com/thesiclab/item17/pull/237)). `add` fills a reviewed template from the bundled [item17-doors](https://github.com/thesiclab/item17-doors) catalog, asks for the key at a hidden terminal prompt and runs the door's TEST; `remove` saves an undo that restores the door and its sealed key. `item17 approvals` and `item17 sas` work on a local host as well as a paired one.
+- New `anthropic` and `openai-compatible` templates run stock model APIs through a local provider relay on 127.0.0.1:18453. The relay serves only the account that operates Item 17 and refuses browser requests.
+- The Linear and Slack templates no longer ask for approval on reads and normal writes, so an agent with the door can do its job. Item 17 still holds the key. Slack message deletes still need an individual approval. To require approval, raise a row to `window` or `touch` in your own copy ([item17-doors#6](https://github.com/thesiclab/item17-doors/pull/6)).
+- Upgrading from 0.3.0: run the 0.3.1 one-line installer, or `item17 install` with the 0.3.1 CLI. It refreshes the host software in place and keeps doors, sealed keys, moved keys, job classes and settings. It restarts the gateway and gate, and the approval service if it runs. An undo is saved first ([#246](https://github.com/thesiclab/item17/pull/246)).
+- Setup prompts keep the terminal: `item17 install` no longer stops at "Go ahead?" with an input/output error under sudo's default `use_pty`, for example when started directly in a tmux pane ([#242](https://github.com/thesiclab/item17/pull/242), part of [#238](https://github.com/thesiclab/item17/issues/238)).
+
 ## 0.3.0 (2026-12-20)
 
 - One installer for every entry point: download `install-item17.sh` from this release, check its SHA-256 from the release notes, and run it. Trailcam and the Hermes plugin call the same installer with `--client trailcam` or `--client hermes`. `docs/install-contract.md` ([#232](https://github.com/thesiclab/item17/pull/232)).
