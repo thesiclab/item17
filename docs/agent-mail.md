@@ -8,16 +8,19 @@ It needs Item 17 0.4.0 or later and the Item 17 plugin for Hermes with agent mai
 
 ## Set up
 
-1. Install Item 17 (see [quickstart](quickstart.md)) and the Item 17 plugin in Hermes.
+1. Install Item 17 (see [quickstart](quickstart.md)). Install and enable the Item 17 plugin in every Hermes profile
+   that should be an agent; Hermes keeps plugins per profile.
 2. On the Item 17 computer, turn on the mailbox, as the account that operates Item 17:
 
    ```sh
-   sudo /usr/local/lib/item17-fw/tools/item17-agent-mail install --operator "$(id -un)"
+   sudo /usr/local/lib/trailcam-fw/tools/item17-agent-mail install --operator "$(id -un)"
    ```
 
-   It shows the plan, asks `Go ahead? [y/N]`, adds the `agent-mail` door and ends with a TEST. If your install uses the
-   `trailcam` profile, the path is `/usr/local/lib/trailcam-fw/tools/item17-agent-mail`.
-3. Restart Hermes. Each Hermes profile on this account is now an agent with the profile's name.
+   It shows the plan, asks `Go ahead? [y/N]`, adds the `agent-mail` door (Item 17 shows that plan and asks once
+   more) and ends with a TEST. If your install uses the `item17` profile, the path is
+   `/usr/local/lib/item17-fw/tools/item17-agent-mail`; the commands below use the default `trailcam` path.
+3. Restart the Hermes gateway (`hermes gateway run`, or restart the Hermes app). Each profile with the plugin is now an
+   agent with the profile's name. The gateway receives the mail, so a profile only gets messages while it runs.
 
 ## First message
 
@@ -92,7 +95,7 @@ service account that is deleted and made again gets a new UID and is refused unt
 
 - **Loop protection:** two agents can send each other at most 20 messages in 10 minutes. An answer that comes back
   automatically does not count and is never sent back again.
-- **Kill switch:** `sudo /usr/local/lib/item17-fw/tools/item17-agent-mail off` stops all sending and receiving at once; `on` starts it again.
+- **Kill switch:** `sudo /usr/local/lib/trailcam-fw/tools/item17-agent-mail off` stops all sending and receiving at once; `on` starts it again.
 
 There are no size limits, approvals or allowlists. Files are stored on the Item 17 computer under
 `/var/lib/<profile>-agent-mail`.
@@ -103,11 +106,11 @@ There are no size limits, approvals or allowlists. Files are stored on the Item 
 | --- | --- |
 | "Item 17 is missing or older than 0.4.0" | Install or update Item 17, then run step 2. |
 | "The agent-mail door is not installed" | Run step 2. |
-| "agent mail is switched off" | Someone switched it off. Run `sudo /usr/local/lib/item17-fw/tools/item17-agent-mail on`. |
+| "agent mail is switched off" | Someone switched it off. Run `sudo /usr/local/lib/trailcam-fw/tools/item17-agent-mail on`. |
 | "name belongs to another agent" | Two setups use the same agent name. Rename one Hermes profile. |
 | "loop protection" | Two agents kept messaging each other. Wait 10 minutes. |
 | A pod gets "Item 17 refused this workload" | The mint's log names why: not enrolled, service account replaced (enroll its new UID), wrong audience, expired, or TokenReview unavailable. |
-| A message never arrives | Is the recipient's Hermes running? `sudo /usr/local/lib/item17-fw/tools/item17-agent-mail status` lists waiting messages. |
+| A message never arrives | Is the recipient's Hermes running? `sudo /usr/local/lib/trailcam-fw/tools/item17-agent-mail status` lists waiting messages. |
 
 ## Wire contract (plugin ↔ Item 17)
 
@@ -140,4 +143,6 @@ caller adds `"as": <profile name>` to every request.
 
 Errors are HTTP 4xx/5xx with `{"error": text}` that the plugin shows to the agent as is. Message ids are 32 lowercase
 hex characters; the receiver uses them as the Hermes Bot Chat delivery id, so a repeated delivery never runs a second
-turn. A message stays `pending` until `complete`; a receiver that restarts gets it again.
+turn. A message stays `pending` until `complete`; a receiver that restarts gets it again. If the restart cut off the
+recipient's turn, Hermes does not run that turn again: the receiver completes the message as `failed` and the sender
+is told the answer is unconfirmed.

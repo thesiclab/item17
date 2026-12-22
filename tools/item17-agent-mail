@@ -5,6 +5,8 @@
 #   item17-agent-mail uninstall --operator LOGIN remove them; messages and files stay in /var/lib/<prefix>-agent-mail
 #   item17-agent-mail off | on | status          kill switch and waiting messages
 #   item17-agent-mail workloads                  start the relay for Kubernetes pods ([kubernetes] in site.toml)
+# Simulation (tests, not for workloads): SIMULATE=1 ROOT=<a temp dir you own> writes every file under ROOT, reads
+# answers from stdin and prints the commands that would change the running system instead of running them.
 set -euo pipefail
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 
@@ -19,30 +21,39 @@ while [[ $# -gt 0 ]]; do
         *) usage ;;
     esac
 done
-[[ $EUID == 0 ]] || fail 'run with sudo'
+R=
+if [[ ${SIMULATE:-0} == 1 ]]; then
+    R=$(realpath -e -- "${ROOT:-}" 2>/dev/null) && [[ $R != / && -O $R ]] || fail 'SIMULATE=1 needs ROOT=<a temp dir you own>'
+    sim() { echo "SIM (not run): $*"; }
+    ask() { read -r -p "$1" answer; }
+else
+    [[ $EUID == 0 ]] || fail 'run with sudo'
+    sim() { "$@"; }
+    ask() { read -r -p "$1" answer </dev/tty; }
+fi
 
 framework=$(cd -- "$(dirname -- "$(readlink -f -- "$0")")/.." && pwd -P)
 fwname=${framework##*/}
 fwname=${fwname%%.d*}
 prefix=${fwname%-fw}
-[[ $prefix =~ ^[a-z][a-z0-9]{0,14}$ && -d /etc/$prefix ]] || fail "cannot find the Item 17 install for $framework"
+[[ $prefix =~ ^[a-z][a-z0-9]{0,14}$ && -d $R/etc/$prefix ]] || fail "cannot find the Item 17 install for $framework"
 fw=/usr/local/lib/$prefix-fw
 name=$prefix-agent-mail
-units=/etc/systemd/system
-sysusers=/etc/sysusers.d/$name.conf
-state=/var/lib/$name
+units=$R/etc/systemd/system
+sysusers=$R/etc/sysusers.d/$name.conf
+state=$R/var/lib/$name
 socket=/run/$name/agw.sock
-door=/etc/$prefix/doors/agent-mail.json
-undo_dir=/usr/local/lib/$prefix-native-install
-templates=$fw/agent_mail/templates
-run_native() (cd -- "$fw" && "$fw/tools/item17-native" "$@" --operator "$operator" --prefix "$prefix")
+door=$R/etc/$prefix/doors/agent-mail.json
+undo_dir=$R/usr/local/lib/$prefix-native-install
+templates=$R$fw/agent_mail/templates
+run_native() (cd -- "$R$fw" && sim "$fw/tools/item17-native" "$@" --operator "$operator" --prefix "$prefix")
 fill() { sed -e "s|@PREFIX@|$prefix|g" -e "s|@FW_LIB@|$fw|g" "$templates/$1"; }
 
 case $mode in
     off)
         install -d -m 0700 "$state"
         touch "$state/disabled"
-        echo 'Agent mail is OFF: no agent can send or receive until you run: sudo item17-agent-mail on'
+        echo "Agent mail is OFF: no agent can send or receive until you run: sudo $fw/tools/item17-agent-mail on"
         exit ;;
     on)
         rm -f -- "$state/disabled"
@@ -67,6 +78,7 @@ PY
 esac
 
 if [[ $mode == workloads ]]; then
+    [[ -z $R ]] || fail 'workloads has no simulation mode'
     [[ -f $door ]] || fail 'install agent mail first'
     api=$(cd -- "$fw" && /usr/bin/python3 -IB -c '
 import sys; sys.path.insert(0, "."); from urllib.parse import urlsplit; from common import workload
@@ -80,7 +92,7 @@ Plan:
   3. Restart the mint, the gate and the relay, then TEST: the relay answers a request without a token with 401.
 Undo: systemctl disable --now $relay; rm $drop $units/$relay.service /etc/sysusers.d/$relay.conf; restart the mint.
 EOF
-    read -r -p 'Go ahead? [y/N] ' answer </dev/tty
+    ask 'Go ahead? [y/N] '
     [[ $answer == [yY] ]] || exit 3
     install -d -m 0755 "${drop%/*}"
     printf '[Service]\nRestrictAddressFamilies=AF_UNIX AF_INET AF_INET6\nIPAddressAllow=%s\n' "$api" >"$drop"
@@ -102,17 +114,17 @@ fi
 
 if [[ $mode == uninstall ]]; then
     echo "Remove the agent-mail door and the mailbox service. Messages and files stay in $state."
-    read -r -p 'Go ahead? [y/N] ' answer </dev/tty
+    ask 'Go ahead? [y/N] '
     [[ $answer == [yY] ]] || exit 3
     if [[ -f $door ]]; then run_native door remove agent-mail; fi
-    systemctl disable --now "$name.socket" "$name.service" 2>/dev/null || :
+    sim systemctl disable --now "$name.socket" "$name.service" 2>/dev/null || :
     rm -f -- "$units/$name.service" "$units/$name.socket" "$sysusers"
-    systemctl daemon-reload
+    sim systemctl daemon-reload
     echo 'Agent mail removed.'
     exit
 fi
 
-[[ -x $fw/tools/item17-native && -f $templates/agent-mail.json ]] || fail 'this Item 17 install has no agent mail; update Item 17 first'
+[[ -x $R$fw/tools/item17-native && -f $templates/agent-mail.json ]] || fail 'this Item 17 install has no agent mail; update Item 17 first'
 if [[ -f $door ]]; then
     echo 'Agent mail is already installed.'
     exit
@@ -131,7 +143,7 @@ Plan:
 Limits: two agents may send each other at most 20 messages in 10 minutes. Nothing else is limited.
 Undo is saved first in $undo_dir.
 EOF
-read -r -p 'Go ahead? [y/N] ' answer </dev/tty
+ask 'Go ahead? [y/N] '
 [[ $answer == [yY] ]] || exit 3
 
 install -d -m 0700 "$undo_dir"
@@ -152,15 +164,18 @@ failed() { echo "agent mail: install stopped. To undo what was done: sudo bash $
 trap failed ERR
 
 echo '1/3 Adding the mailbox service'
+install -d -m 0755 "${sysusers%/*}"
 fill agent-mail.conf >"$sysusers"
 fill agent-mail.service >"$units/$name.service"
 fill agent-mail.socket >"$units/$name.socket"
 chmod 0644 "$sysusers" "$units/$name.service" "$units/$name.socket"
-systemd-sysusers "$sysusers"
-systemctl daemon-reload
-systemctl enable --now "$name.socket"
-for _ in $(seq 50); do [[ -S $socket ]] && break; sleep 0.1; done
-[[ -S $socket ]] || fail "the mailbox socket $socket did not appear"
+sim systemd-sysusers "$sysusers"
+sim systemctl daemon-reload
+sim systemctl enable --now "$name.socket"
+if [[ -z $R ]]; then
+    for _ in $(seq 50); do [[ -S $socket ]] && break; sleep 0.1; done
+    [[ -S $socket ]] || fail "the mailbox socket $socket did not appear"
+fi
 
 echo '2/3 Adding the agent-mail door (Item 17 asks once more)'
 door_file=$(mktemp)
@@ -168,9 +183,9 @@ fill agent-mail.json >"$door_file"
 chmod 0644 "$door_file"
 run_native door add "$door_file"
 rm -f -- "$door_file"
-[[ -f $door ]] || fail 'the agent-mail door was not added'
+[[ -n $R || -f $door ]] || fail 'the agent-mail door was not added'
 
 echo '3/3 TEST: mailbox health through the agent-mail door'
-runuser -u "$operator" -- "$fw/tools/item17-door" agent-mail GET /v1/health </dev/null
+sim runuser -u "$operator" -- "$fw/tools/item17-door" agent-mail GET /v1/health </dev/null
 echo
 echo 'PASS: agent mail is ready. Restart Hermes so its profiles pick it up.'
