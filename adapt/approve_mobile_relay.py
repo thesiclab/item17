@@ -38,7 +38,8 @@ def local(path, op, body, *, owner=0):
 
 def exchange(opener, task):
     raw = canon.b64u_decode(task["body_b64u"]) if task["body_b64u"] else None
-    request = Request(task["url"], data=raw, headers={"Authorization": task["authorization"],
+    # Cloudflare's browser integrity check refuses urllib's default User-Agent (error 1010).
+    request = Request(task["url"], data=raw, headers={"Authorization": task["authorization"], "User-Agent": "item17-host/1",
                       "Content-Type": "application/json", "Accept": "application/json"}, method=task["method"])
     try:
         with opener.open(request, timeout=8) as response:

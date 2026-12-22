@@ -105,8 +105,8 @@ class Phone:
                     if not pair.get("failed") and pair["credential_id"] in active:
                         return {"v": 1, "ok": True, "state": "paired" if pair["published"] else "confirming",
                                 "pair_id": pid}
-        if self.attempt and self.gate.now() < self.attempt["expires"]:
-            raise av.Refused("busy", "another phone pairing is in progress")
+        # A new start replaces any unconfirmed attempt: a closed terminal never cancels its own. Claims carry the
+        # pair ID, so a phone holding the old code cannot complete the new attempt.
         if label in {key.label for key in active.values()}:
             if not ensure:
                 raise av.Refused("already_enrolled", "that label is taken")
