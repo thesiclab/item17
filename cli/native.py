@@ -168,6 +168,11 @@ fi
 
 
 def framework_files(repo):
+    catalog = repo / "catalog"
+    if catalog.is_dir():
+        yield catalog / "catalog.json"
+        yield catalog / "LICENSE"
+        yield from sorted((catalog / "doors").glob("*/*"))
     for dirname in ("common", "manifest", "mint", "gate", "bridge", "agentgateway", "client/item17_client", "sasmode"):
         yield from sorted((repo / dirname).glob("*.py"))
     for name in ("approve_gate", "approve_exec", "approve_gate_exec", "approve_operator_wire",
@@ -182,7 +187,7 @@ def framework_files(repo):
                  "tools/newjob", "tools/jobctl", "tools/jobctl.py", "cli/door.py", "cli/native.py", "cli/klass.py",
                  "cli/script.py", "cli/preflight.py", "cli/credential_status.py",
                  "cli/installer.py", "cli/install_host.py", "cli/key_scan.py", "cli/key_migrate.py", "cli/remote.py",
-                 "cli/layout.py",
+                 "cli/layout.py", "cli/connections.py",
                  "install/client_stamp.py", "install/native_runtime.py", "install/negtest_rules.py",
                  "install/reseal_credential.py", "install/render.py", "templates/install/trailcam-native.toml"):
         yield repo / name
@@ -297,9 +302,11 @@ def build_install(s, repo, gid, gateway, ids=(), *, site_config=None, release_ve
     b.array("USERS", users)
     b.array("IDS", ids)
     b.array("CORE_UNITS", core_units)
-    b.array("ALL_UNITS", core_units + approval_units)
+    b.array("ALL_UNITS", core_units + approval_units + [f"{s.prefix}-provider-relay.service"])
     b.array("TREES", trees)
-    b.array("CORE_PATHS", [f"{UNIT_DIR}/{u}" for u in core_units])
+    relay = f"{s.prefix}-provider-relay.service"
+    b.var("PROVIDER_RELAY", relay)
+    b.array("CORE_PATHS", [f"{UNIT_DIR}/{u}" for u in (*core_units, relay)])
     b.array("RUNTIME_DIRS", [f"/run/{u}" for u in [*users, f"{s.prefix}-approve"]])
     b.var("AGW_PORT", s.port("agw"))
     b.var("TABLE", f"{s.prefix}_agw")
@@ -341,7 +348,7 @@ def build_install(s, repo, gid, gateway, ids=(), *, site_config=None, release_ve
            ' chain output {\n  type filter hook output priority filter; policy accept;\n'
            f'  oifname "lo" tcp dport {s.port("agw")} meta skuid != "{p}-gate" counter drop\n }}\n}}\n')
     b.add(f"{s.etc}/nft/{p}_agw.nft", nft)
-    for unit in core_units:
+    for unit in (*core_units, relay):
         b.add(f"{UNIT_DIR}/{unit}", unit_text(repo, s, unit.removeprefix(f"{p}-")))
     files = [p for p in b.files if p not in status.files]
     b.array("NFILES", files)
@@ -520,6 +527,9 @@ clear_sas_state() {
 
 REMOVE_CORE = STOP_SAS + SAS_STATE + r'''
 stop_sas
+if [[ -f "$ROOT$UNIT_DIR/$PROVIDER_RELAY" ]]; then
+    root_cmd systemctl disable --now "$PROVIDER_RELAY"
+fi
 for ((i=${#APPROVAL_UNITS[@]}-1; i>=0; --i)); do
     u=${APPROVAL_UNITS[i]}
     if [[ -f "$ROOT$UNIT_DIR/$u" ]]; then root_cmd systemctl disable --now "$u"; fi
@@ -567,7 +577,9 @@ def profile_paths(b, s):
     b.array("CORE_UNITS", core)
     b.array("ALL_UNITS", core)
     b.array("TREES", trees)
-    b.array("CORE_PATHS", [f"{UNIT_DIR}/{u}" for u in core])
+    relay = f"{s.prefix}-provider-relay.service"
+    b.var("PROVIDER_RELAY", relay)
+    b.array("CORE_PATHS", [f"{UNIT_DIR}/{u}" for u in (*core, relay)])
     approvals, _ = _approval_paths(b, s)
     sas, sas_data = _sas_paths(b, s)
     return core, trees, approvals, sas, sas_data
@@ -617,7 +629,8 @@ def build_uninstall(s, root):
     core, trees, approvals, sas, sas_data = profile_paths(b, s)
     b.var("INSTALL_UNDO", installed.name)
     b.var("STATUS_DIR", f"/run/{status_unit}")
-    b.array("COPY", [*trees, credential_status.LIB, *(f"{UNIT_DIR}/{u}" for u in core + units),
+    b.array("COPY", [*trees, credential_status.LIB, f"{UNIT_DIR}/{s.prefix}-provider-relay.service",
+                     *(f"{UNIT_DIR}/{u}" for u in core + units),
                      *approvals.values(), *sas.values(), *sas_data])
     b.array("ENABLE", core + units[:1])
     b.var("STATUS_SERVICE", units[1])
@@ -957,6 +970,11 @@ def parser():
         remove.add_argument("name")
         profile_args(remove)
         if name == "door":
+            profile_args(entries.add_parser("list", allow_abbrev=False))
+            undo = entries.add_parser("restore", allow_abbrev=False)
+            undo.add_argument("record", type=Path)
+            profile_args(undo)
+            add.add_argument("--template", help=argparse.SUPPRESS)
             add.add_argument("--secret-fd", type=int, help="read the credential from this inherited descriptor")
             add.add_argument("--new-seal", action="store_true", help=argparse.SUPPRESS)
             add.add_argument("--source-undo-id", help=argparse.SUPPRESS)
@@ -977,10 +995,24 @@ def door_main(args, site, root, simulate):
     from cli import door as dm
     from common import doors
     pipe = dm.Pipeline(dm.Host(site, str(root) if simulate else ""), native_state(site))
+    if args.operation == "list":
+        from cli.connections import list_doors
+        print(json.dumps(list_doors(root, site.prefix)))
+        return 0
+    if args.operation == "restore":
+        pipe.restore(args.record)
+        return 0
     if args.operation == "add":
         with args.file.open("rb") as f:
             door = doors.loads(f.read(doors.FILE_MAX + 1), str(args.file))
+        template = getattr(args, "template", None)
         new_seal = pipe.check_add(door)
+        if template:
+            if template != door.name:
+                raise ValueError("Catalog template name mismatch")
+            if door.auth.credential and not new_seal:
+                raise ValueError("Choose an unused seal name")
+            door = doors.parse({**door.doc, "template": template}, installed=True)
         if getattr(args, "new_seal", False) and not new_seal:
             raise ValueError("migration requires an authenticated door with an unused seal name")
         pipe.plan(door, new_seal)
@@ -997,7 +1029,13 @@ def door_main(args, site, root, simulate):
                     value = value.removesuffix(b"\n")
             else:
                 import getpass
-                value = getpass.getpass(f"Credential for {door.auth.credential} (hidden): ").encode()
+                import warnings
+                with warnings.catch_warnings():
+                    warnings.simplefilter("error", getpass.GetPassWarning)
+                    try:
+                        value = getpass.getpass(f"Credential for {door.auth.credential} (hidden): ").encode()
+                    except getpass.GetPassWarning:
+                        raise ValueError("Credential entry requires a terminal that can hide input") from None
             if len(value) > dm.SECRET_MAX:
                 raise ValueError("credential too large")
         tag = getattr(args, "source_undo_id", None)
@@ -1024,8 +1062,9 @@ def door_main(args, site, root, simulate):
     else:
         door = pipe.check_remove(args.name)
         print(f"Remove door {door.name}, its gateway routes and any seal no other door uses.")
-        if confirm(simulate):
-            pipe.remove(door)
+        if not confirm(simulate):
+            return getattr(args, "decline_code", 0)
+        pipe.remove(door)
     return 0
 
 
@@ -1055,7 +1094,7 @@ def main(argv=None, *, repo):
                 raise ValueError("simulation cannot use the live root")
             secure(root, os.geteuid(), directory=True)
         else:
-            if os.geteuid() or not sys.stdin.isatty():
+            if os.geteuid() or (not sys.stdin.isatty() and (a.action, getattr(a, "operation", None)) != ("door", "list")):
                 raise ValueError("real changes require root and a terminal")
         operator = pwd.getpwnam(a.operator)
         if not operator.pw_uid or not operator.pw_gid:

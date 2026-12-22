@@ -268,6 +268,13 @@ def parser():
     sas = commands.add_parser("sas", allow_abbrev=False)
     sas.add_argument("operation", choices=("on", "off", "status"))
     sas.add_argument("--json", action="store_true")
+    connections = commands.add_parser("doors", allow_abbrev=False).add_subparsers(dest="operation", required=True)
+    for verb in ("list", "templates"):
+        connections.add_parser(verb, allow_abbrev=False).add_argument("--json", action="store_true", required=True)
+    add = connections.add_parser("add", allow_abbrev=False)
+    add.add_argument("template")
+    add.add_argument("--set", action="append", default=[])
+    connections.add_parser("remove", allow_abbrev=False).add_argument("name")
     return cli
 
 
@@ -290,6 +297,10 @@ def main(argv=None, *, root=Path("/"), home=None):
                 installed = "installed" if doc["installed"] else "incomplete" if any(doc["components"].values()) else "not installed"
                 print(f"Item 17: {installed}; credentials: {doc['unsecured_keys']['state']}")
             return 0
+        if args.action == "doors" and args.operation == "templates":
+            from cli.connections import templates
+            print(json.dumps(templates()))
+            return 0
         if os.geteuid() == 0:
             raise ValueError("Run Item 17 as the operating account, not as root")
         if args.action == "scan":
@@ -301,10 +312,13 @@ def main(argv=None, *, root=Path("/"), home=None):
             return 0
         if args.action in {"approvals", "sas"} and args.operation != "enroll":
             from cli import remote
-            doc = (remote.approvals(home, args.operation, getattr(args, "request", None))
-                   if args.action == "approvals" else remote.sas(home, args.operation))
+            doc = (remote.approvals(home, args.operation, getattr(args, "request", None), root=root)
+                   if args.action == "approvals" else remote.sas(home, args.operation, root=root))
             remote.display(doc, args.json)
             return 0
+        if args.action == "doors" and args.operation == "list":
+            from cli import connections
+            return connections.show(root, home)
         if args.action == "install":
             rc = install(root, home, args.client, args.remote)
         else:
@@ -315,6 +329,12 @@ def main(argv=None, *, root=Path("/"), home=None):
                 rc = configure_phone(args.hostname, args.listen, args.device, profile=prefix)
             elif args.action == "approvals":
                 rc = install_host.stage("enroll", [args.label], profile=prefix)
+            elif args.action == "doors":
+                from cli import connections
+                if args.operation == "add":
+                    rc = connections.add(prefix, args.template, args.set, ask)
+                else:
+                    rc = connections.remove(prefix, args.name)
             else:
                 from cli import key_migrate
                 rc = (key_migrate.undo(home, args.undo, profile=prefix) if args.undo else

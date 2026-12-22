@@ -59,7 +59,9 @@ The remote host must run this Item 17 release, have its HTTPS approval page conf
 
 The client saves the SSH destination, verified HTTPS origin and enrolled key fingerprint in `${XDG_CONFIG_HOME:-$HOME/.config}/item17/remote.json`; it never saves the enrollment link or private key. Removing that passkey on the host invalidates this pairing. SSH provides operator metadata and starts or ends a Sas request via the existing local approval socket. Approvals, Deny, and Sas activation continue to be signed only on the existing HTTPS passkey page.
 
-### Remote commands
+### Approval and Sas commands
+
+The same commands and JSON work locally and against a paired host. With no pairing, the local operator uses the local approval socket; signed actions still open the existing HTTPS passkey page.
 
 `item17 approvals enroll LABEL` is the host-side, interactive enrollment command. It finds the installed public native profile, elevates the existing passkey enrollment tool and issues its one-time link. It has no `--json` mode.
 
@@ -69,6 +71,26 @@ The client saves the SSH destination, verified HTTPS origin and enrolled key fin
 - `item17 sas off [--json]` ends the lease via the authenticated operator socket. `item17 sas status [--json]` reads the lease. Both return `{"schema":1,"on":false,"until":null}` when off; `until` is Unix seconds when on.
 
 For commands requiring a passkey, `--json` returns `{"schema":1,"request":"q20261220090000-a1b2c3d4","state":"awaiting_passkey","url":"https://approve.example.org/r/q20261220090000-a1b2c3d4"}` instead of opening the browser. Exit `0` means the handoff is ready, not that the user signed it. Each SSH call times out after 60 seconds.
+
+## Connections
+
+`item17 doors list --json` returns one row per enrolled door, in name order. A paired client reads the remote host; otherwise it reads the local installation. On a local host without an approval socket it requests `sudo` to read the catalogue and check for the encrypted seal.
+
+```json
+{"schema":1,"doors":[{"name":"umami","service":"Umami Cloud analytics","upstream_host":"api.umami.is","status":"ok","template":"umami"}]}
+```
+
+Status is `ok`, `missing credential`, or `error`. It reports policy and seal presence, not upstream health. A hand-written door has `template: null`; Unix upstreams have `upstream_host: null`. Invalid policy rows show `error` and null metadata. Values, private paths and seal names are never emitted. Provider doors have two additional fields: `base_url` is the local loopback relay URL and `api_mode` is `chat_completions` or `anthropic_messages`. Use the URL only on the host running that relay; a remote inventory's loopback URL is not a local provider.
+
+`item17 doors templates --json` reads the bundled catalog without a host install, SSH, network access, or elevation. Releases bundle the public catalog at the commit in `install/catalog-revision`; clients never fetch templates at run time. Results are sorted by template name.
+
+```json
+{"schema":1,"templates":[{"name":"umami","title":"Umami Cloud analytics","description":"List websites visible to an Umami Cloud API key.","fields":[{"key":"account","label":"Account label","example":"Umami Cloud API key","secret":false},{"key":"seal","label":"Seal name","example":"umami-cloud-read","secret":false},{"key":"credential","label":"Service credential","example":null,"secret":true}]}]}
+```
+
+`item17 doors add NAME [--set key=value ...]` enrolls the named bundled template. Set `account` (display label), `seal` (unused seal name, when authenticated) and `host` (trusted HTTPS hostname, optional port, when the template has `{{host}}`). Fields not set are prompted; existing template literals are defaults. Never include fields with `secret: true` in `--set`; the CLI asks for the credential in a hidden terminal prompt. Review the plan and approve it before enrollment. A declared safe operator TEST is called once; without one the door still enrolls and the CLI says the first real request is the test.
+
+`item17 doors remove NAME` removes the policy and any unshared seal after confirmation, saving a root-only undo that restores the policy and encrypted seal. Run add and remove at the Item 17 host's terminal, including for paired installations.
 
 ## `item17 scan [--json]`
 

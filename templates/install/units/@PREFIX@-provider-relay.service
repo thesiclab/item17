@@ -1,0 +1,22 @@
+[Unit]
+Description=Item 17 operator model-provider relay
+After=@PREFIX@-gate.service
+Requires=@PREFIX@-gate.service
+
+[Service]
+Type=notify
+User=@OPERATOR@
+ExecStart=@PY@ -IB @FW_LIB@/bridge/providers.py
+Restart=on-failure
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+RestrictAddressFamilies=AF_UNIX AF_INET
+IPAddressDeny=any
+IPAddressAllow=localhost
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target
