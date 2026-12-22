@@ -34,6 +34,18 @@ def context_header() -> str:
     return f"x-{paths.PREFIX}-door-context"
 
 
+def caller_header() -> str:
+    return f"x-{paths.PREFIX}-door-caller"
+
+
+def caller_value(claims: dict) -> str:
+    """Who called, for a local adapter: the configured operator's session or an installed job class."""
+    session = claims["req_wl"] == doors.SESSION_UNIT
+    who = {"kind": "session", "id": config.site().operator} if session else \
+        {"kind": "job", "id": tokens.job_class(claims)}
+    return base64.urlsafe_b64encode(json.dumps(who, sort_keys=True, separators=(",", ":")).encode()).decode()
+
+
 class ListenerNotAgw(Exception):
     """The connection to agentgateway's port was accepted by a socket of another user."""
 
@@ -251,10 +263,12 @@ class Gate:
                 if "anthropic-beta" not in hop and (beta := req.header("anthropic-beta")) is not None:
                     headers["anthropic-beta"] = beta
             params = claims["tctx"][door.name]["params"]
-            if params and door.upstream.startswith("unix:"):
-                # Local adapters receive authenticated parameters, never the pass itself.
-                headers[context_header()] = base64.urlsafe_b64encode(
-                    json.dumps(params, sort_keys=True, separators=(",", ":")).encode()).decode()
+            if door.upstream.startswith("unix:"):
+                # Local adapters learn who called and the authenticated parameters, never the pass itself.
+                headers[caller_header()] = caller_value(claims)
+                if params:
+                    headers[context_header()] = base64.urlsafe_b64encode(
+                        json.dumps(params, sort_keys=True, separators=(",", ":")).encode()).decode()
             replay = None if APPROVAL_HEADER.lower() in hop else req.header(APPROVAL_HEADER)
             try:
                 result = door_wire.decide((row.id, row.tier), claims["sub"],

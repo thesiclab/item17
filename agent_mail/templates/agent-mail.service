@@ -1,0 +1,31 @@
+# SPDX-License-Identifier: Apache-2.0
+[Unit]
+Description=Item 17 agent mail between Hermes agents
+Requires=@PREFIX@-agent-mail.socket
+After=@PREFIX@-agent-mail.socket
+
+[Service]
+User=@PREFIX@-agent-mail
+Group=@PREFIX@-agent-mail
+ExecStart=/usr/bin/python3 -ISB @FW_LIB@/agent_mail/mailbox.py --prefix @PREFIX@ serve
+StateDirectory=@PREFIX@-agent-mail
+StateDirectoryMode=0700
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX
+CapabilityBoundingSet=
+MemoryDenyWriteExecute=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target
