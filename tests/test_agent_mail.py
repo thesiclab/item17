@@ -1,7 +1,9 @@
 import base64
 import json
 import os
+import shutil
 import socket
+import subprocess
 import tempfile
 import threading
 import unittest
@@ -11,6 +13,8 @@ from agent_mail import mailbox
 from agent_mail.mailbox import Refused, Store
 from manifest.schema import ManifestIndex
 from tests.fakes import unix_http, wait_for
+
+REPO = Path(__file__).resolve().parents[1]
 
 
 def who(kind, ident):
@@ -262,3 +266,24 @@ class GateCallerTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class InstallToolTest(unittest.TestCase):
+    def test_install_on_a_host_without_sysusers_d(self):
+        # Stock Ubuntu 24.04 ships no /etc/sysusers.d; the install stopped at its first write there.
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        fw = root / "usr/local/lib/trailcam-fw"
+        (fw / "tools").mkdir(parents=True)
+        shutil.copytree(REPO / "agent_mail/templates", fw / "agent_mail/templates")
+        shutil.copy2(REPO / "tools/item17-agent-mail", fw / "tools")
+        (fw / "tools/item17-native").touch(mode=0o755)
+        for d in ("etc/trailcam/doors", "etc/systemd/system"):
+            (root / d).mkdir(parents=True)
+        run = subprocess.run(["bash", str(fw / "tools/item17-agent-mail"), "install", "--operator", "pat"],
+                             env={**os.environ, "SIMULATE": "1", "ROOT": str(root)}, input="y\n",
+                             capture_output=True, text=True, timeout=30)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertIn("u trailcam-agent-mail ", (root / "etc/sysusers.d/trailcam-agent-mail.conf").read_text())
+        self.assertIn("ListenStream=/run/trailcam-agent-mail/agw.sock",
+                      (root / "etc/systemd/system/trailcam-agent-mail.socket").read_text())
+        self.assertIn("SIM (not run): /usr/local/lib/trailcam-fw/tools/item17-native door add", run.stdout)
