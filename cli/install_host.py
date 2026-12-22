@@ -3,7 +3,6 @@
 import json
 import os
 from pathlib import Path
-import shutil
 import socket
 import stat
 import struct
@@ -68,15 +67,26 @@ def check_id(value):
         raise ValueError('Invalid Item 17 undo ID')
     return value
 
+def connect(address):
+    check_id(address)
+    peer = socket.socket(socket.AF_UNIX)
+    peer.connect('\0item17-' + address)
+    _, peer_uid, _ = struct.unpack('3i', peer.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+    if peer_uid != int(uid):
+        raise ValueError('Unexpected Item 17 transfer peer')
+    return peer
+
 try:
     if mode == 'install':
-        version, framework_sha, gateway_sha = args
-        with tempfile.TemporaryDirectory(prefix='item17-', dir='/var/lib') as temp:
+        version, framework_sha, gateway_sha, address = args
+        # The release arrives over the socket so stdin stays the terminal for the install plan prompt.
+        with tempfile.TemporaryDirectory(prefix='item17-', dir='/var/lib') as temp, connect(address) as peer, \
+                peer.makefile('rb') as source:
             base = Path(temp)
             with (base / 'source.tar').open('xb') as tar:
-                receive(sys.stdin.buffer, tar, 32 << 20, framework_sha)
+                receive(source, tar, 32 << 20, framework_sha)
             with (base / 'gateway').open('xb') as gateway:
-                receive(sys.stdin.buffer, gateway, 128 << 20, gateway_sha)
+                receive(source, gateway, 128 << 20, gateway_sha)
             subprocess.run(['/usr/bin/tar', '--no-same-owner', '--no-same-permissions', '-xf',
                             str(base / 'source.tar'), '-C', temp], env=env, check=True, umask=0o022)
             sys.exit(run(base / 'framework', ['install', '--gateway', str(base / 'gateway'),
@@ -96,11 +106,13 @@ try:
             raise ValueError('Invalid door name')
         sys.exit(run(inst, ['door', 'remove', args[0]]))
     if mode == 'door-add':
-        with tempfile.TemporaryDirectory(prefix='item17-door-', dir='/run') as temp:
+        template, address = args
+        with tempfile.TemporaryDirectory(prefix='item17-door-', dir='/run') as temp, connect(address) as peer, \
+                peer.makefile('rb') as source:
             proposal = Path(temp) / 'door.json'
             with proposal.open('xb') as out:
-                receive(sys.stdin.buffer, out, 64 << 10)
-            sys.exit(run(inst, ['door', 'add', str(proposal), '--template', args[0]]))
+                receive(source, out, 64 << 10)
+            sys.exit(run(inst, ['door', 'add', str(proposal), '--template', template]))
     if mode == 'enroll':
         label, = args
         if not re.fullmatch(r'[a-z0-9-]{1,32}', label):
@@ -112,12 +124,7 @@ try:
     trusted(journal, directory=True)
     tag, address = args
     check_id(tag)
-    check_id(address)
-    with socket.socket(socket.AF_UNIX) as peer:
-        peer.connect('\0item17-' + address)
-        _, peer_uid, _ = struct.unpack('3i', peer.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
-        if peer_uid != int(uid):
-            raise ValueError('Unexpected Item 17 transfer peer')
+    with connect(address) as peer:
         if mode == 'undo-read':
             backup = journal / ('secure-' + tag + '.cred')
             trusted(backup)
@@ -150,32 +157,20 @@ def sudo_command(action, args, profile):
     return ["/usr/bin/sudo", "--", "/usr/bin/python3", "-ISB", "-c", STAGE, action, str(os.getuid()), profile, *args]
 
 
-def stage(action, args, *, profile, payload=()):
-    cmd = sudo_command(action, args, profile)
-    with subprocess.Popen(cmd, cwd="/", stdin=subprocess.PIPE if payload else subprocess.DEVNULL) as proc:
-        try:
-            if payload:
-                with proc.stdin:
-                    for source in payload:
-                        if isinstance(source, bytes):
-                            proc.stdin.write(len(source).to_bytes(8, "big"))
-                            proc.stdin.write(source)
-                        else:
-                            proc.stdin.write(os.fstat(source.fileno()).st_size.to_bytes(8, "big"))
-                            shutil.copyfileobj(source, proc.stdin, 1 << 20)
-        except BrokenPipeError:
-            pass  # the installer exit is authoritative
+def stage(action, args, *, profile):
+    # stdin stays the terminal: with sudo's default use_pty, any other stdin makes root-side /dev/tty prompts fail.
+    with subprocess.Popen(sudo_command(action, args, profile), cwd="/") as proc:
         return proc.wait()
 
 
-def secret_stage(action, tag, *, profile, payload=(), capture=False):
-    """Move credential bytes over a UID-checked local socket, outside sudo I/O recording."""
+def secret_stage(action, args, *, profile, payload=(), capture=False):
+    """Move bytes (or whole files) over a UID-checked local socket, outside sudo I/O and the terminal."""
     address = uuid.uuid4().hex
     with socket.socket(socket.AF_UNIX) as listener:
         listener.bind("\0item17-" + address)
         listener.listen(1)
         listener.settimeout(0.25)
-        with subprocess.Popen(sudo_command(action, [tag, address], profile), cwd="/", stdin=subprocess.DEVNULL) as proc:
+        with subprocess.Popen(sudo_command(action, [*args, address], profile), cwd="/") as proc:
             while True:
                 try:
                     connection, _ = listener.accept()
@@ -190,8 +185,12 @@ def secret_stage(action, tag, *, profile, payload=(), capture=False):
                     if payload:
                         try:
                             for data in payload:
-                                connection.sendall(len(data).to_bytes(8, "big"))
-                                connection.sendall(data)
+                                if isinstance(data, bytes):
+                                    connection.sendall(len(data).to_bytes(8, "big"))
+                                    connection.sendall(data)
+                                else:
+                                    connection.sendall(os.fstat(data.fileno()).st_size.to_bytes(8, "big"))
+                                    connection.sendfile(data)
                             connection.shutdown(socket.SHUT_WR)
                         except BrokenPipeError:
                             pass  # the installer exit is authoritative
@@ -226,5 +225,6 @@ def install(profile):
         if not stat.S_ISREG(os.fstat(framework.fileno()).st_mode):
             raise ValueError("Item 17 release archive is not a regular file")
         _download(gateway, GATEWAY_URL, GATEWAY_LIMIT)
-        return stage("install", [release["version"], release["sha256"], preflight.AGW_SHA256],
-                     profile=profile, payload=(framework, gateway))
+        rc, _ = secret_stage("install", [release["version"], release["sha256"], preflight.AGW_SHA256],
+                             profile=profile, payload=(framework, gateway))
+        return rc

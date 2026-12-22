@@ -43,7 +43,7 @@ class ConnectionsTests(unittest.TestCase):
             (catalog / "catalog.json").write_text('{"reports":"Use the reports provider."}')
             with patch.object(connections, "CATALOG", catalog), \
                     patch("cli.installer.host_status", side_effect=AssertionError("must not look up host")), \
-                    patch("cli.install_host.stage", return_value=0) as stage:
+                    patch("cli.install_host.secret_stage", return_value=(0, None)) as stage:
                 out = StringIO()
                 with redirect_stdout(out):
                     self.assertEqual(installer.main(["doors", "templates", "--json"]), 0)

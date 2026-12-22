@@ -152,7 +152,8 @@ def fill(document, settings, ask):
 
 def add(prefix, name, settings, ask):
     data = fill(template(name), settings, ask)
-    return install_host.stage("door-add", [name], profile=prefix, payload=(data,))
+    rc, _ = install_host.secret_stage("door-add", [name], profile=prefix, payload=(data,))
+    return rc
 
 
 def remove(prefix, name):
