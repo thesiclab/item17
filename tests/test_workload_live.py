@@ -135,6 +135,13 @@ class WorkloadMailLive(unittest.TestCase):
         self.assertIn("belongs to another agent", json.loads(data)["error"])
         self.assertIsNone(self.pod("agent-bob", "receive", {"wait": 0})[1]["message"])
 
+    def test_a_silent_connection_does_not_hold_up_other_pods(self):
+        import socket
+        with socket.create_connection(self.relay, timeout=5):      # connects, never starts TLS
+            started = time.monotonic()
+            self.assertEqual(self.pod("agent-bob", "receive", {"wait": 0}), (200, {"message": None}))
+            self.assertLess(time.monotonic() - started, 10)
+
     def test_an_unenrolled_pod_reaches_nothing(self):
         self.cluster.account("stranger")
         status, body = self.pod("stranger", "agents", {})

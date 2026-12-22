@@ -48,6 +48,16 @@ def workload_pass(mint: str, proof: str) -> str | None:
 
 class Handler(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+    # Per socket operation, so it ends a silent client but never a request or upload that is still moving; a
+    # receive's long wait is on the gate connection, not this one.
+    timeout = 30
+
+    def setup(self):
+        # The TLS handshake runs here, in this connection's own thread, so a silent client holds up nobody else.
+        self.request.settimeout(self.timeout)
+        if self.server.tls is not None:
+            self.request = self.server.tls.wrap_socket(self.request, server_side=True)
+        super().setup()
 
     def log_message(self, *_):
         pass
@@ -101,9 +111,7 @@ class Relay(http.server.ThreadingHTTPServer):
 
     def __init__(self, address, tls: ssl.SSLContext | None, mint: str, gate: str):
         super().__init__(address, Handler)
-        if tls is not None:
-            self.socket = tls.wrap_socket(self.socket, server_side=True)
-        self.mint, self.gate = mint, gate
+        self.tls, self.mint, self.gate = tls, mint, gate
 
     def handle_error(self, *_):
         pass  # error text from a client can hold token bytes
