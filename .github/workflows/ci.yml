@@ -63,7 +63,7 @@ jobs:
       - name: Fetch agentgateway (pinned sha256)
         run: tools/fetch-agentgateway.sh
       - name: Test
-        run: python -m unittest -v tests.test_agentgateway_live tests.test_doors
+        run: python -m unittest -v tests.test_agentgateway_live tests.test_doors tests.test_workload_live
 
   fork:
     name: Wallet door on a Base fork (anvil)

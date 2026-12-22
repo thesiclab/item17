@@ -8,6 +8,7 @@ UID allowed to use it, and says how to reach the cluster. The mint checks a pod'
 from __future__ import annotations
 
 import http.client
+import ipaddress
 import json
 import re
 import ssl
@@ -64,9 +65,12 @@ def cluster(site: config.Site | None = None) -> Cluster | None:
     if not k["api"]:
         return None
     origin = urlsplit(k["api"])
-    if (origin.scheme != "https" or not origin.hostname or origin.username is not None
-            or any((origin.path.strip("/"), origin.query, origin.fragment))):
-        raise config.SiteError("kubernetes.api must be https://host[:port]")
+    try:
+        ipaddress.ip_address(origin.hostname or "")   # the mint's firewall opens exactly this address
+    except ValueError:
+        raise config.SiteError("kubernetes.api must be https://<ip address>:<port>") from None
+    if origin.scheme != "https" or origin.username is not None or any((origin.path.strip("/"), origin.query, origin.fragment)):
+        raise config.SiteError("kubernetes.api must be https://<ip address>:<port>")
     for key in ("issuer", "audience", "ca_file", "reviewer_file"):
         if not k[key]:
             raise config.SiteError(f"kubernetes.{key} is required with kubernetes.api")
