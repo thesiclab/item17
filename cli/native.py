@@ -143,7 +143,7 @@ def profile_bundle(action, title, s):
     b.checks = ABSENCE + r'''
 check 'trusted undo directory' safe_parent "$STATE"
 check 'fresh undo path' absent "$UNDO"
-if [[ "$SIMULATE" != 1 ]]; then
+if [[ "$SIMULATE" != 1 && ${ITEM17_CONFIRMED:-} != 1 ]]; then
     [[ -t 0 ]] || die 'confirmation requires a terminal'
 fi
 '''
@@ -1171,13 +1171,22 @@ def door_main(args, site, root, simulate):
     return 0
 
 
+def confirmed():
+    # Set by the root stage when the setup page showed the plan and the system password window confirmed it.
+    return os.environ.get("ITEM17_CONFIRMED") == "1"
+
+
 def run_bundle(bundle, root, simulate, lock_fd):
     env = ENV.copy()
+    yes = []
     if simulate:
         env.update(SIMULATE="1", ROOT=str(root), NATIVE_SIM_PY=sys.executable)
+    elif confirmed():
+        env["ITEM17_CONFIRMED"] = "1"
+        yes = ["--yes"]
     with tempfile.TemporaryDirectory(prefix=".native-", dir=root if simulate else "/run") as staging:
         dest = bundle.write(staging)
-        return subprocess.run(["bash", f"{dest}/run.sh"], env=env, pass_fds=(lock_fd,)).returncode
+        return subprocess.run(["bash", f"{dest}/run.sh", *yes], env=env, pass_fds=(lock_fd,)).returncode
 
 
 def main(argv=None, *, repo):
@@ -1197,7 +1206,8 @@ def main(argv=None, *, repo):
                 raise ValueError("simulation cannot use the live root")
             secure(root, os.geteuid(), directory=True)
         else:
-            if os.geteuid() or (not sys.stdin.isatty() and (a.action, getattr(a, "operation", None)) != ("door", "list")):
+            if os.geteuid() or (not (sys.stdin.isatty() or confirmed()) and
+                                (a.action, getattr(a, "operation", None)) != ("door", "list")):
                 raise ValueError("real changes require root and a terminal")
         operator = pwd.getpwnam(a.operator)
         if not operator.pw_uid or not operator.pw_gid:

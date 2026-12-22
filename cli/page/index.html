@@ -1,0 +1,302 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Item 17 setup</title>
+<link rel="stylesheet" href="page.css">
+<script src="page.js" defer></script>
+</head>
+<body>
+<header class="top">
+  <div class="product">Item 17 <span>setup</span></div>
+  <div class="lockup"><!--LOCKUP--></div>
+</header>
+
+<div class="wrap">
+  <ol class="rail" aria-label="Setup steps">
+    <li>Check this computer</li>
+    <li>Install</li>
+    <li>Keys</li>
+    <li>Phone</li>
+    <li>Finished</li>
+  </ol>
+
+  <main>
+  <section class="screen on" id="loading" data-rail="wwwww">
+    <p class="muted">Loading setup.</p>
+  </section>
+
+  <section class="screen" id="welcome" data-rail="wwwww">
+    <div class="step-label">Before you start</div>
+    <h1>Set up Item 17 on this computer</h1>
+    <p class="lead">Item 17 keeps your keys and passwords for online services away from your agents. Your agents can still use those services, one request at a time, and risky actions wait for you to say yes.</p>
+    <div class="need">
+      <b>10</b><span>About ten minutes.</span>
+      <b>••</b><span>The password you use to log in to this computer. If you are not sure you have one that can install things, start anyway. Setup will tell you.</span>
+    </div>
+    <p class="muted">Nothing on this computer changes until you press <b>Set up</b> on step 2.</p>
+    <div class="actions">
+      <button class="btn" data-choice="yes" autofocus>Start</button>
+      <button class="btn quiet" data-choice="no">Not now</button>
+    </div>
+  </section>
+
+  <section class="screen" id="check" data-rail="nwwww">
+    <div class="step-label">Step 1 of 5</div>
+    <h1 data-ready="This computer is ready" data-blocked="Another program is in the way">This computer is ready</h1>
+    <ul class="list" data-fill="items"></ul>
+    <div class="blocked gap">
+      <p class="lead">Nothing was changed.</p>
+      <p>Item 17 needs the parts marked above. Fix them, then press <b>Check again</b>. If you don't know what they are, copy the details and send them to whoever helps you with this computer.</p>
+    </div>
+    <details><summary>Show technical details</summary><pre class="techbox" data-fill="detail"></pre></details>
+    <div class="actions">
+      <button class="btn ready-only" data-choice="yes" autofocus>Continue</button>
+      <button class="btn quiet" data-choice="again">Check again</button>
+      <button class="btn quiet blocked" data-copy="detail">Copy details for help</button>
+      <button class="btn link" data-choice="no">Stop for now</button>
+    </div>
+  </section>
+
+  <section class="screen" id="plan" data-rail="dnwww">
+    <div class="step-label">Step 2 of 5</div>
+    <h1>What setup will change</h1>
+    <ul class="list">
+      <li class="ok">Save a way to undo everything below, before anything else</li>
+      <li class="ok">Add Item 17's background services to this computer</li>
+      <li class="ok">Add a locked store for keys. It starts empty.</li>
+      <li class="ok client-only">Connect <span data-fill="client"></span> to Item 17</li>
+      <li class="ok">Run one test to prove agents cannot reach keys directly</li>
+    </ul>
+    <p class="note">A new Item 17 has no access to any service yet. Your agents keep working as they do today until you give them a door.</p>
+    <p><b>Your computer will ask for your password next.</b> Type the password you log in with.</p>
+    <details><summary>Show technical details</summary>
+<pre class="techbox">Item 17 <span data-fill="version"></span>, profile <span data-fill="prefix"></span>
+Installs the Item 17 mint, gate, pinned agentgateway, encrypted credential store and per-job identity tools.
+Saves its undo under /usr/local/lib/<span data-fill="prefix"></span>-native-install/ before any change.
+Creates dedicated service accounts, enables <span data-fill="prefix"></span>-mint, -gate and -agw, then runs one live TEST.
+If the test fails, setup runs the saved undo.</pre></details>
+    <div class="actions">
+      <button class="btn quiet" data-choice="no" autofocus>Not now</button>
+      <button class="btn" data-choice="yes">Set up</button>
+    </div>
+  </section>
+
+  <section class="screen" id="working" data-rail="dnwww">
+    <div class="step-label">Step 2 of 5</div>
+    <h1 data-what-install="Setting up Item 17" data-what-phone="Turning on the phone page" data-what-rollback="Undoing the partial setup" data-what-refresh="Updating Item 17">Setting up Item 17</h1>
+    <p class="lead wait-pw">Your computer is asking for your password in a separate window. If you can't see it, look behind this browser window.</p>
+    <p class="lead wait-sudo">Go back to the terminal window and type your password there. Nothing shows while you type.</p>
+    <p class="muted">Keep this page open. It takes a minute or two.</p>
+    <div class="bar"><i></i></div>
+    <ul class="list" data-fill="progress"></ul>
+    <details><summary>Show technical details</summary><pre class="techbox log" data-fill="log"></pre></details>
+  </section>
+
+  <section class="screen" id="refresh" data-rail="dnwww">
+    <div class="step-label">Update</div>
+    <h1>Update Item 17 on this computer</h1>
+    <p class="lead">This computer runs Item 17 <span data-fill="version"></span>. Setup will update it to this release.</p>
+    <ul class="list">
+      <li class="ok">Save a way to undo the update, before anything else</li>
+      <li class="ok">Replace Item 17's software. Your doors, keys and settings stay.</li>
+      <li class="ok">Restart the gateway and gate, and the approval service if it runs</li>
+      <li class="ok">Run one test to prove agents cannot reach keys directly</li>
+    </ul>
+    <p class="note">Agents using Item 17 pause for a moment while its services restart.</p>
+    <p><b>Your computer will ask for your password next.</b> Type the password you log in with.</p>
+    <div class="actions">
+      <button class="btn quiet" data-choice="no" autofocus>Not now</button>
+      <button class="btn" data-choice="yes">Update</button>
+    </div>
+  </section>
+
+  <section class="screen" id="tested" data-rail="ddwww">
+    <div class="step-label">Step 2 of 5</div>
+    <h1 data-ready="Item 17 is installed and its test passed">Item 17 is installed and its test passed</h1>
+    <ul class="list">
+      <li class="ok">Undo saved</li>
+      <li class="ok">Checked the download against its published fingerprint</li>
+      <li class="ok">Installed Item 17</li>
+      <li class="ok">Background services are running</li>
+      <li class="ok">Test passed: agents cannot reach keys directly</li>
+    </ul>
+    <details><summary>Show technical details</summary><pre class="techbox log" data-fill="log"></pre></details>
+    <div class="actions"><button class="btn" data-choice="yes" autofocus>Continue</button></div>
+  </section>
+
+  <section class="screen" id="connect" data-rail="ddwww">
+    <div class="step-label">Already installed</div>
+    <h1>Connect <span data-fill="client"></span> to Item 17</h1>
+    <p class="lead">Item 17 is already set up on this computer.</p>
+    <p>This only tells <span data-fill="client"></span> to use it. No background services or keys change, and no password is needed.</p>
+    <div class="actions">
+      <button class="btn" data-choice="yes" autofocus>Connect</button>
+      <button class="btn quiet" data-choice="no">Not now</button>
+    </div>
+  </section>
+
+  <section class="screen" id="resume" data-rail="ddnww">
+    <div class="step-label">Welcome back</div>
+    <h1>Setup didn't finish last time</h1>
+    <p class="lead">Item 17 is installed and its test passed. Two steps are left.</p>
+    <ul class="list">
+      <li class="ok">Install and test</li>
+      <li class="wait">Keys</li>
+      <li class="wait">Phone</li>
+    </ul>
+    <p class="muted">No password is needed for these steps.</p>
+    <div class="actions">
+      <button class="btn" data-choice="yes" autofocus>Finish setup</button>
+      <button class="btn quiet" data-choice="no">Later</button>
+    </div>
+  </section>
+
+  <section class="screen" id="keys" data-rail="ddnww">
+    <div class="step-label">Step 3 of 5</div>
+    <h1>Keys saved in plain files</h1>
+    <p>Item 17 looked in your home folder for keys and passwords saved where an agent could read them. It shows where they are, never what they are.</p>
+    <div class="box" data-fill="findings"></div>
+    <p>Moving a key into Item 17 means telling the app that used it to go through Item 17 instead. That step still happens in a terminal. You can leave them for now.<span class="client-only"> <span data-fill="client"></span> will remind you.</span></p>
+    <div class="actions">
+      <button class="btn" data-choice="leave" autofocus>Leave them for now</button>
+      <button class="btn quiet" data-choice="terminal">Move them (needs a terminal)</button>
+    </div>
+  </section>
+
+  <section class="screen" id="keys-terminal" data-rail="ddnww">
+    <div class="step-label">Step 3 of 5</div>
+    <h1>Move keys in a terminal</h1>
+    <p>After setup finishes, open a terminal, type this line and follow its questions. You will need a door for each service.</p>
+    <pre class="techbox" id="secure-line">item17 secure</pre>
+    <div class="actions">
+      <button class="btn" data-choice="next" autofocus>Continue setup</button>
+      <button class="btn quiet" data-copy="secure-line">Copy</button>
+      <button class="btn link" data-choice="back">Go back</button>
+    </div>
+  </section>
+
+  <section class="screen" id="phone" data-rail="dddnw">
+    <div class="step-label">Step 4 of 5, optional</div>
+    <h1>Approve from your phone, later</h1>
+    <p>When an agent tries something risky, it waits for your yes. Approving from your phone is optional, and a new Item 17 has no doors yet, so nothing will wait for an approval today.</p>
+    <div class="box tailscale-yes">
+      <h2>Your phone can reach this computer through Tailscale</h2>
+      <div class="field"><label for="hostname">Secure web name</label><input id="hostname" name="hostname" type="text" autocomplete="off" spellcheck="false"></div>
+      <div class="field"><label for="listen">Private address</label><input id="listen" name="listen" type="text" autocomplete="off" spellcheck="false"></div>
+      <p class="small muted flush">Turning on the phone page asks for your password once more.</p>
+    </div>
+    <div class="box tailscale-no">
+      <h2>Your phone needs a private way to reach this computer</h2>
+      <p class="flush">Item 17's phone page works through Tailscale, a free private network app. It isn't on this computer yet. You can add the phone later with <code>item17 approve-phone</code>.</p>
+    </div>
+    <div class="actions">
+      <button class="btn" data-choice="no" autofocus>Skip for now</button>
+      <button class="btn quiet tailscale-yes" data-choice="yes" data-fields="hostname listen">Turn on the phone page</button>
+    </div>
+  </section>
+
+  <section class="screen" id="done" data-rail="ddddd">
+    <div class="step-label">Finished</div>
+    <h1>Item 17 is set up</h1>
+    <dl class="summary">
+      <dt>Item 17</dt><dd data-fill="note">Installed, test passed</dd>
+      <dt class="client-only" data-fill="client"></dt><dd class="client-only">Connected</dd>
+      <dt>Phone</dt><dd data-fill="phone"></dd>
+      <dt>Keys</dt><dd data-fill="keys"></dd>
+    </dl>
+    <p>You can close this page.</p>
+    <details><summary>Show technical details</summary>
+<pre class="techbox">Undo records: <span data-fill="undo"></span>
+Move keys later: item17 secure
+Phone page later: item17 approve-phone --hostname HOSTNAME --listen PRIVATE_IPV4</pre></details>
+  </section>
+
+  <section class="screen" id="stopped" data-rail="wwwww">
+    <h1>Nothing more was changed</h1>
+    <p>Setup stopped where you asked. <span class="client-only"><span data-fill="client"></span> keeps working without Item 17.</span> To start again, run the same setup command.</p>
+    <p>You can close this page.</p>
+  </section>
+
+  <section class="screen" id="no-admin" data-rail="dxwww">
+    <div class="step-label">Step 2 of 5</div>
+    <h1>This needs someone who can make changes to this computer</h1>
+    <p class="lead">Nothing was changed.</p>
+    <p>Setting up Item 17 adds services to the whole computer, so the computer asks for an administrator's password. The password window was closed, your account is not an administrator, or the password was not accepted.</p>
+    <div class="box">
+      <h2>What to do</h2>
+      <ol>
+        <li>Ask the person who looks after this computer to come to it.</li>
+        <li>Press <b>Try again</b>.</li>
+        <li>In the password window, they pick their own name and type their password.</li>
+      </ol>
+      <p class="small muted flush">They do not need to log you out. Setup still installs for your account.</p>
+    </div>
+    <p class="small muted">If nobody can, Item 17 cannot be installed on this computer.</p>
+    <div class="actions">
+      <button class="btn" data-choice="again" autofocus>Try again</button>
+      <button class="btn quiet" data-choice="no">Stop for now</button>
+    </div>
+  </section>
+
+  <section class="screen" id="failed" data-rail="dxwww">
+    <div class="step-label">Step 2 of 5</div>
+    <h1>That step didn't work, so setup undid its changes</h1>
+    <p class="lead">Your computer is as it was before this step.</p>
+    <p>This can happen if the computer is very busy. Try again. If it happens twice, copy the details and send them to whoever helps you with this computer. The details contain no keys or file contents.</p>
+    <details open><summary>Show technical details</summary><pre class="techbox log" data-fill="log" id="failed-log"></pre></details>
+    <div class="actions">
+      <button class="btn" data-choice="again" autofocus>Try again</button>
+      <button class="btn quiet" data-copy="failed-log">Copy details for help</button>
+      <button class="btn link" data-choice="no">Stop for now</button>
+    </div>
+  </section>
+
+  <section class="screen" id="half-done" data-rail="dxwww">
+    <div class="step-label">Step 2 of 5</div>
+    <h1>Setup stopped partway through installing</h1>
+    <p>Part of Item 17 is on this computer, but not all of it. Installing again on top would be unsafe, so setup will first undo the part that is there. It saved a way to do that before it started.</p>
+    <div class="box"><ul class="list" data-fill="present"></ul></div>
+    <p>Undoing asks for your password, then you can start again.</p>
+    <details><summary>Show technical details</summary>
+<pre class="techbox">Undo: /usr/local/lib/<span data-fill="prefix"></span>-native-install/ (the file named in its "current" record)</pre></details>
+    <div class="actions">
+      <button class="btn" data-choice="yes" autofocus>Undo the partial setup</button>
+      <button class="btn quiet" data-choice="no">Not now</button>
+    </div>
+  </section>
+
+  <section class="screen" id="undone" data-rail="dnwww">
+    <div class="step-label">Step 2 of 5</div>
+    <h1>The partial setup was undone</h1>
+    <p class="lead">Your computer is as it was before setup started.</p>
+    <div class="actions">
+      <button class="btn" data-choice="yes" autofocus>Start again</button>
+      <button class="btn quiet" data-choice="no">Not now</button>
+    </div>
+  </section>
+
+  <section class="screen" id="unsupported" data-rail="xwwww">
+    <div class="step-label">Step 1 of 5</div>
+    <h1>Item 17 can't run on this computer</h1>
+    <p class="lead">Item 17 runs on 64-bit Intel or AMD Linux computers with system services (systemd) only. This one is <span data-fill="machine"></span>.</p>
+    <p>Nothing was changed. You can close this page.</p>
+  </section>
+
+  <section class="screen" id="error" data-rail="wwwww">
+    <h1>Setup stopped</h1>
+    <p class="lead" data-fill="text"></p>
+    <p>Nothing more was changed. Copy the details and send them to whoever helps you with this computer. You can close this page.</p>
+    <details open><summary>Show technical details</summary><pre class="techbox log" data-fill="log" id="error-log"></pre></details>
+    <div class="actions"><button class="btn quiet" data-copy="error-log">Copy details for help</button></div>
+  </section>
+
+  <section class="screen" id="lost" data-rail="wwwww">
+    <h1>Setup is no longer running</h1>
+    <p>The setup command in the terminal ended or was closed. To continue, run the same setup command again. It picks up where it stopped.</p>
+  </section>
+  </main>
+</div>
+</body>
+</html>

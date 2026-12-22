@@ -41,7 +41,9 @@ Reports host installation, not the presence of the CLI on `PATH`. Does not eleva
 }
 ```
 
-## `item17 install [--client {trailcam,hermes}] [--remote]`
+## `item17 install [--client {trailcam,hermes}] [--remote] [--page | --terminal]`
+
+On a desktop session (`DISPLAY` or `WAYLAND_DISPLAY` set and `xdg-open` present) setup opens a page in the browser at `http://127.0.0.1:<random port>/s/<random token>/`. The page answers only the installing account's browser on that exact address and only changes from its own origin. It closes when setup ends or after 10 minutes without the page. Admin rights come from `pkexec` (the system password window), or `sudo` in the launching terminal when `pkexec` is missing. `--terminal`, `--remote` or no desktop session use the terminal prompts below. Moving keys stays a terminal step (`item17 secure`).
 
 On a new machine this installs the host suite (mint, gate, agentgateway, encrypted credentials and per-job identity support), runs one live pipe TEST, then scans as the operator and offers migration now or later. It saves undo before host changes. Supplying `--client` also records setup for that client at `${XDG_CONFIG_HOME:-$HOME/.config}/item17/clients/<client>.json`. The record is `{"schema":1,"client":"trailcam"}` or the equivalent for Hermes; the client itself owns runtime transport and any client-private configuration.
 

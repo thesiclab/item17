@@ -8,6 +8,7 @@ import stat
 import struct
 import subprocess
 import tempfile
+import threading
 import urllib.request
 import uuid
 
@@ -17,14 +18,15 @@ REPO = Path(__file__).resolve().parents[1]
 GATEWAY_URL = "https://github.com/agentgateway/agentgateway/releases/download/v1.7.0/agentgateway-linux-amd64"
 GATEWAY_LIMIT = 128 << 20
 STAGE = f"NATIVE_PROFILES = {layout.NATIVE_PROFILES!r}\nLIB_ROOT = {layout.LIB_ROOT!r}\n" + r'''
-import hashlib, os, pwd, re, socket, stat, struct, subprocess, sys, tempfile
+import hashlib, os, pwd, re, signal, socket, stat, struct, subprocess, sys, tempfile
 from pathlib import Path
 
 os.chdir('/')
 os.umask(0o077)
-mode, uid, profile, *args = sys.argv[1:]
-if os.geteuid() != 0 or not int(uid) or os.environ.get('SUDO_UID') != uid or profile not in NATIVE_PROFILES:
-    sys.exit('Run through sudo from the Item 17 operating account.')
+mode, uid, profile, io, *args = sys.argv[1:]
+caller = os.environ.get('SUDO_UID', os.environ.get('PKEXEC_UID'))
+if os.geteuid() != 0 or not int(uid) or caller != uid or profile not in NATIVE_PROFILES or io not in ('tty', 'pipe'):
+    sys.exit('Run through sudo or pkexec from the Item 17 operating account.')
 operator = pwd.getpwuid(int(uid)).pw_name
 env = {'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'HOME': '/root', 'LC_ALL': 'C'}
 inst = Path(LIB_ROOT) / (profile + '-fw')
@@ -39,7 +41,26 @@ def trusted(path, directory=False):
     if not (stat.S_ISDIR if directory else stat.S_ISREG)(st.st_mode) or st.st_uid or st.st_mode & 0o022:
         raise ValueError('Untrusted installed Item 17 file')
 
+def relay(argv, **kw):
+    # The setup page already showed the plan; the system password window was the confirmation. The tool runs in its
+    # own session and root relays its lines, so a closed page or terminal never interrupts an install or its rollback.
+    proc = subprocess.Popen(argv, env={**env, 'ITEM17_CONFIRMED': '1'}, stdin=subprocess.DEVNULL,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True, umask=0o022, **kw)
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    reader = True
+    for line in proc.stdout:
+        if reader:
+            try:
+                sys.stdout.buffer.write(line)
+                sys.stdout.buffer.flush()
+            except OSError:
+                reader = False  # nobody is reading any more; finish the job anyway
+    return proc.wait()
+
 def run_tool(base, tool, argv, fds=()):
+    if io == 'pipe':
+        return relay([str(base / tool), *argv], cwd=base, pass_fds=fds)
     with open('/dev/tty', 'rb', buffering=0) as reader, open('/dev/tty', 'wb', buffering=0) as writer:
         return subprocess.run([str(base / tool), *argv], cwd=base, env=env, stdin=reader,
                               stdout=writer, stderr=writer, pass_fds=fds, umask=0o022).returncode
@@ -91,6 +112,17 @@ try:
                             str(base / 'source.tar'), '-C', temp], env=env, check=True, umask=0o022)
             sys.exit(run(base / 'framework', ['install', '--gateway', str(base / 'gateway'),
                                              '--release-version', version]))
+    if mode == 'rollback':
+        # Undo a host install that stopped partway, with the undo it saved before changing anything.
+        journal = Path(LIB_ROOT) / (profile + '-native-install')
+        trusted(journal, directory=True)
+        trusted(journal / 'current')
+        owner, name = (journal / 'current').read_text().splitlines()[:2]
+        if owner != operator or not re.fullmatch(r'undo-native-install-[0-9T]+\.sh', name):
+            raise ValueError('Invalid Item 17 install record')
+        trusted(journal / name)
+        env['ITEM17_ROLLBACK'] = '1'
+        sys.exit(relay(['/usr/bin/bash', str(journal / name), '--yes'], cwd='/'))
     trusted(inst / entry)
     owner = Path('/etc') / profile / 'native-owner'
     trusted(owner)
@@ -163,30 +195,68 @@ except (OSError, ValueError, subprocess.SubprocessError):
 '''
 
 
-def sudo_command(action, args, profile):
-    return ["/usr/bin/sudo", "--", "/usr/bin/python3", "-ISB", "-c", STAGE, action, str(os.getuid()), profile, *args]
+PKEXEC = "/usr/bin/pkexec"
 
 
-def stage(action, args, *, profile):
-    # stdin stays the terminal: with sudo's default use_pty, any other stdin makes root-side /dev/tty prompts fail.
-    with subprocess.Popen(sudo_command(action, args, profile), cwd="/") as proc:
-        return proc.wait()
+def root_command(action, args, profile, page=False):
+    # The setup page asks for admin rights in the system password window and sends the stage on stdin, so that
+    # window shows a short command. The terminal keeps sudo.
+    if page and os.path.exists(PKEXEC):
+        return [PKEXEC, "/usr/bin/python3", "-ISB", "-", action, str(os.getuid()), profile, "pipe", *args]
+    return ["/usr/bin/sudo", "--", "/usr/bin/python3", "-ISB", "-c", STAGE, action, str(os.getuid()), profile,
+            "pipe" if page else "tty", *args]
 
 
-def secret_stage(action, args, *, profile, payload=(), capture=False):
+def _start(action, args, profile, output):
+    """Start the root stage. With `output`, root's lines go to that callable instead of the terminal."""
+    if output is None:
+        # stdin stays the terminal: with sudo's default use_pty, any other stdin makes root-side /dev/tty prompts fail.
+        return subprocess.Popen(root_command(action, args, profile), cwd="/"), None
+    output("Waiting for the system password window.")
+    command = root_command(action, args, profile, page=True)
+    piped = "-" in command
+    proc = subprocess.Popen(command, cwd="/", stdin=subprocess.PIPE if piped else subprocess.DEVNULL,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    if piped:
+        with proc.stdin:
+            try:
+                proc.stdin.write(STAGE.encode())
+            except BrokenPipeError:
+                pass  # the password window was closed; the exit status says so
+    relay = threading.Thread(target=lambda: [output(line.decode(errors="replace").rstrip()) for line in proc.stdout],
+                             daemon=True)
+    relay.start()
+    return proc, relay
+
+
+def _finish(proc, relay):
+    rc = proc.wait()
+    if relay:
+        relay.join()
+    return rc
+
+
+def stage(action, args, *, profile, output=None):
+    proc, relay = _start(action, args, profile, output)
+    with proc:
+        return _finish(proc, relay)
+
+
+def secret_stage(action, args, *, profile, payload=(), capture=False, output=None):
     """Move bytes (or whole files) over a UID-checked local socket, outside sudo I/O and the terminal."""
     address = uuid.uuid4().hex
     with socket.socket(socket.AF_UNIX) as listener:
         listener.bind("\0item17-" + address)
         listener.listen(1)
         listener.settimeout(0.25)
-        with subprocess.Popen(sudo_command(action, [*args, address], profile), cwd="/") as proc:
+        proc, relay = _start(action, [*args, address], profile, output)
+        with proc:
             while True:
                 try:
                     connection, _ = listener.accept()
                 except TimeoutError:
                     if proc.poll() is not None:
-                        return proc.returncode, None
+                        return _finish(proc, relay), None
                     continue
                 with connection:
                     _, uid, _ = struct.unpack("3i", connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
@@ -204,11 +274,11 @@ def secret_stage(action, args, *, profile, payload=(), capture=False):
                             connection.shutdown(socket.SHUT_WR)
                         except BrokenPipeError:
                             pass  # the installer exit is authoritative
-                    output = None
+                    output_bytes = None
                     if capture:
                         with connection.makefile("rb") as reader:
-                            output = reader.read((128 << 10) + 1)
-                    return proc.wait(), output
+                            output_bytes = reader.read((128 << 10) + 1)
+                    return _finish(proc, relay), output_bytes
 
 
 def _download(target, url, limit):
@@ -231,25 +301,25 @@ def release():
     return json.loads(path.read_text())
 
 
-def refresh(profile):
+def refresh(profile, output=None):
     """Replace the installed host software with this CLI's release; doors and keys stay."""
     info = release()
     fd = os.open(REPO.parent / "item17.tar", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as framework:
         if not stat.S_ISREG(os.fstat(framework.fileno()).st_mode):
             raise ValueError("Item 17 release archive is not a regular file")
-        rc, _ = secret_stage("refresh", [info["version"], info["sha256"]], profile=profile, payload=(framework,))
+        rc, _ = secret_stage("refresh", [info["version"], info["sha256"]], profile=profile, payload=(framework,), output=output)
         return rc
 
 
-def install(profile):
+def install(profile, output=None):
     release_info = release()
-    print("Preparing the pinned Item 17 gateway release.", flush=True)
+    (output or (lambda text: print(text, flush=True)))("Preparing the pinned Item 17 gateway release.")
     fd = os.open(REPO.parent / "item17.tar", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as framework, tempfile.TemporaryFile() as gateway:
         if not stat.S_ISREG(os.fstat(framework.fileno()).st_mode):
             raise ValueError("Item 17 release archive is not a regular file")
         _download(gateway, GATEWAY_URL, GATEWAY_LIMIT)
         rc, _ = secret_stage("install", [release_info["version"], release_info["sha256"], preflight.AGW_SHA256],
-                             profile=profile, payload=(framework, gateway))
+                             profile=profile, payload=(framework, gateway), output=output)
         return rc
