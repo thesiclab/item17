@@ -1,0 +1,185 @@
+"""Kubernetes workload identity against a stand-in TokenReview server (a real HTTPS server with its own CA)."""
+import base64
+import json
+import os
+import secrets
+import ssl
+import subprocess
+import threading
+import time
+import unittest
+import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import jwt
+
+from common import config, doors, workload
+from gate.server import Gate, caller_header
+from mint.server import Mint, Refused
+from tests import TESTBOX_SITE
+from tests.fakes import FakeUpstream
+from tests.helpers import TmpDir, quiet_log, signer
+from tests.test_gate import gate_request
+
+ISSUER = "https://kubernetes.default.svc"
+AUDIENCE = "item17-agent-mail"
+NAMESPACE = "agents"
+
+
+class FakeCluster:
+    """Issues projected tokens and answers TokenReview the way the API server does: a token is authenticated while it
+    is unexpired, was issued here, its service account still has the UID it was issued for, and it has an audience the
+    review asks for."""
+
+    def __init__(self, tmp: Path):
+        self.accounts: dict[str, str] = {}      # service account name -> current UID
+        self.issued: set[str] = set()
+        self.reviews: list[dict] = []
+        self.reviewer = secrets.token_hex(16)
+        self.cert, key = tmp / "api.crt", tmp / "api.key"
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=127.0.0.1",
+                        "-addext", "subjectAltName=IP:127.0.0.1", "-keyout", str(key), "-out", str(self.cert)],
+                       capture_output=True, check=True, timeout=30)
+        (tmp / "reviewer").write_text(self.reviewer + "\n")
+        cluster = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                ok = self.path == workload.REVIEW_PATH and self.headers["Authorization"] == f"Bearer {cluster.reviewer}"
+                status = cluster.review(body["spec"]) if ok else None
+                data = json.dumps({"apiVersion": workload.REVIEW_VERSION, "kind": "TokenReview",
+                                   "status": status}).encode() if ok else b'{"kind":"Status"}'
+                self.send_response(201 if ok else 403)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        tls.load_cert_chain(self.cert, key)
+        self.server.socket = tls.wrap_socket(self.server.socket, server_side=True)
+        self.api = f"https://127.0.0.1:{self.server.server_address[1]}"
+        threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+    def account(self, name: str) -> str:
+        """Create (or delete and create again) a service account; its new UID."""
+        self.accounts[name] = str(uuid.uuid4())
+        return self.accounts[name]
+
+    def token(self, account: str, audience: str = AUDIENCE, ttl: int = 600) -> str:
+        claims = {"iss": ISSUER, "aud": [audience], "sub": f"system:serviceaccount:{NAMESPACE}:{account}",
+                  "exp": int(time.time()) + ttl, "iat": int(time.time()),
+                  "kubernetes.io": {"namespace": NAMESPACE, "serviceaccount": {"name": account,
+                                                                             "uid": self.accounts.get(account, "")},
+                                    "pod": {"name": f"{account}-0", "uid": str(uuid.uuid4())}}}
+        token = jwt.encode(claims, secrets.token_bytes(32), algorithm="HS256")
+        self.issued.add(token)
+        return token
+
+    def review(self, spec: dict) -> dict:
+        self.reviews.append(spec)
+        token = spec["token"]
+        claims = jwt.decode(token, options={"verify_signature": False})
+        k8s = claims["kubernetes.io"]
+        audiences = [a for a in spec.get("audiences", []) if a in claims["aud"]]
+        if (token not in self.issued or claims["exp"] <= time.time() or not audiences
+                or self.accounts.get(k8s["serviceaccount"]["name"]) != k8s["serviceaccount"]["uid"]):
+            return {"authenticated": False, "error": "invalid bearer token"}
+        return {"authenticated": True, "audiences": audiences,
+                "user": {"username": claims["sub"], "uid": k8s["serviceaccount"]["uid"],
+                         "groups": ["system:serviceaccounts"],
+                         "extra": {"authentication.kubernetes.io/pod-uid": [k8s["pod"]["uid"]],
+                                   "authentication.kubernetes.io/pod-name": [k8s["pod"]["name"]]}}}
+
+    def site(self, tmp: Path, workloads: dict[str, str], **extra) -> config.Site:
+        """The test site with these workloads (name -> service account) enrolled under their current UIDs."""
+        rows = "".join(f'[kubernetes.workloads.{name}]\nnamespace = "{NAMESPACE}"\nservice_account = "{sa}"\n'
+                       f'uid = "{self.accounts[sa]}"\n' for name, sa in workloads.items())
+        more = "".join(f'{k} = "{v}"\n' for k, v in extra.items())
+        return config.loads(Path(TESTBOX_SITE).read_text() + f'\n[kubernetes]\napi = "{self.api}"\nissuer = "{ISSUER}"\n'
+                            f'audience = "{AUDIENCE}"\nca_file = "{self.cert}"\nreviewer_file = "{tmp / "reviewer"}"\n'
+                            + more + rows)
+
+
+def mail_door(prefix="tbx"):
+    text = (Path(__file__).resolve().parents[1] / "agent_mail/templates/agent-mail.json").read_text()
+    return doors.parse(json.loads(text.replace("@PREFIX@", prefix)))
+
+
+class WorkloadIdentityTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(self.enterContext(TmpDir()))
+        self.cluster = FakeCluster(self.tmp)
+        self.addCleanup(self.cluster.close)
+        self.cluster.account("agent-alice")
+        self.cluster.account("agent-bob")
+        self.enterContext(config.using(self.cluster.site(self.tmp, {"alice": "agent-alice", "bob": "agent-bob"})))
+        self.relay = os.getuid() or 4242
+        self.signer = signer()
+        self.catalog = {"agent-mail": mail_door()}
+        self.mint = Mint(self.signer, lambda: None, uid_of=lambda _: self.relay, log=quiet_log(),
+                         catalog=lambda: self.catalog)
+
+    def issue(self, token, uid=None):
+        return self.mint.handle_request(self.relay if uid is None else uid, {"op": "workload", "token": token})
+
+    def test_a_valid_token_gives_the_enrolled_workload_name(self):
+        reply = self.issue(self.cluster.token("agent-bob"))
+        claims = jwt.decode(reply["token"], options={"verify_signature": False})
+        self.assertEqual((claims["sub"], claims["req_wl"], claims["uid"]),
+                         (config.site().sub_prefix + "workload:bob", workload.UNIT, self.relay))
+        self.assertEqual(claims["tctx"]["agent-mail"]["rows"], ["agent-mail-send", "agent-mail-health"])
+        self.assertLessEqual(claims["exp"] - claims["iat"], workload.PASS_TTL)
+        self.assertEqual(self.cluster.reviews[-1]["audiences"], [AUDIENCE])
+
+    def test_unknown_account_replaced_uid_wrong_audience_and_expired_are_refused(self):
+        self.cluster.account("stranger")
+        cases = {"unknown service account": lambda: self.cluster.token("stranger"),
+                 "wrong audience": lambda: self.cluster.token("agent-alice", audience="some-other-service"),
+                 "expired": lambda: self.cluster.token("agent-alice", ttl=-30)}
+        for why, make in cases.items():
+            with self.subTest(why), self.assertRaises(Refused):
+                self.issue(make())
+        self.cluster.account("agent-alice")            # deleted and created again: a new UID, a valid new token
+        with self.assertRaisesRegex(Refused, "replaced"):
+            self.issue(self.cluster.token("agent-alice"))
+        with self.assertRaisesRegex(Refused, "relay"):
+            self.issue(self.cluster.token("agent-bob"), uid=self.relay + 1)
+
+    def test_a_token_the_cluster_does_not_authenticate_is_refused(self):
+        forged = jwt.encode(jwt.decode(self.cluster.token("agent-bob"), options={"verify_signature": False}),
+                            b"not-the-cluster-key-0123456789abcdef", algorithm="HS256")
+        with self.assertRaisesRegex(Refused, "refused the token"):
+            self.issue(forged)
+
+    def test_the_gate_names_the_workload_and_never_a_name_from_the_request(self):
+        with FakeUpstream() as up:
+            gate = Gate(self.signer.keyset, ("127.0.0.1", up.port), catalog=lambda: self.catalog, log=quiet_log(),
+                        index=lambda: None, peer_uid=lambda _: self.relay, relay_uid=lambda: self.relay)
+            token = self.issue(self.cluster.token("agent-alice"))["token"]
+            forged = base64.urlsafe_b64encode(b'{"id":"bob","kind":"workload"}').decode()
+            status, _, body = gate_request(gate, "POST", "/agent-mail/v1/submit", token, body=b'{"as":"bob"}',
+                                           headers={caller_header(): forged, "Content-Type": "application/json"})
+            self.assertEqual(status, 200, body)
+            seen = json.loads(base64.urlsafe_b64decode(up.seen[-1]["headers"][caller_header()]))
+            self.assertEqual(seen, {"kind": "workload", "id": "alice"})
+            other = Gate(self.signer.keyset, ("127.0.0.1", up.port), catalog=lambda: self.catalog, log=quiet_log(),
+                         index=lambda: None, peer_uid=lambda _: self.relay + 1, relay_uid=lambda: self.relay)
+            self.assertEqual(gate_request(other, "POST", "/agent-mail/v1/agents", token, body=b"{}")[0], 403)
+            with config.using(self.cluster.site(self.tmp, {"bob": "agent-bob"})):   # alice removed from enrollment
+                self.assertEqual(gate_request(gate, "POST", "/agent-mail/v1/agents", token, body=b"{}")[0], 403)
+        self.assertEqual(len(up.seen), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

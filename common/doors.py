@@ -56,6 +56,8 @@ class DoorRow:
     def allows(self, job_class: str | None) -> bool:
         if job_class is None:
             return "session" in self.users
+        if job_class.startswith("workload:"):
+            return "workloads" in self.users
         return "jobs" in self.users or f"job:{job_class}" in self.users
 
 
@@ -180,7 +182,7 @@ def _sequence(value, valid, where: str) -> tuple[str, ...]:
 
 
 def _users(value, where: str) -> tuple[str, ...]:
-    return _sequence(value, lambda s: s in ("session", "jobs") or
+    return _sequence(value, lambda s: s in ("session", "jobs", "workloads") or
                      (s.startswith("job:") and CLASS_RE.fullmatch(s[4:])), where)
 
 

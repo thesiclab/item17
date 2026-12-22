@@ -17,7 +17,7 @@ from typing import Callable
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from adapt import door_wire  # noqa: E402
-from common import config, doors, paths, tokens  # noqa: E402
+from common import config, doors, paths, tokens, workload  # noqa: E402
 from common.httpmini import HttpError, Request, connection_headers, read_request, response_head, send_json  # noqa: E402
 from common.log import Log  # noqa: E402
 from common.peer import accepting_uid, peer_uid as kernel_peer_uid  # noqa: E402
@@ -41,10 +41,11 @@ def caller_header() -> str:
 
 
 def caller_value(claims: dict) -> str:
-    """Who called, for a local adapter: the configured operator's session or an installed job class."""
-    session = claims["req_wl"] == doors.SESSION_UNIT
-    who = {"kind": "session", "id": config.site().operator} if session else \
-        {"kind": "job", "id": tokens.job_class(claims)}
+    """Who called, for a local adapter: the operator's session, an installed job class or an enrolled workload."""
+    unit = claims["req_wl"]
+    who = ({"kind": "session", "id": config.site().operator} if unit == doors.SESSION_UNIT else
+           {"kind": "workload", "id": tokens.job_class(claims).removeprefix(workload.PREFIX)} if unit == workload.UNIT
+           else {"kind": "job", "id": tokens.job_class(claims)})
     return base64.urlsafe_b64encode(json.dumps(who, sort_keys=True, separators=(",", ":")).encode()).decode()
 
 
@@ -103,11 +104,15 @@ class KeysetCache:
             return self.ks
 
 
-def _operator_uid() -> int | None:
+def _uid(user: str) -> int | None:
     try:
-        return pwd.getpwnam(config.site().operator).pw_uid
+        return pwd.getpwnam(user).pw_uid
     except KeyError:
         return None
+
+
+def _operator_uid() -> int | None:
+    return _uid(config.site().operator)
 
 
 def _approval_digest(name: str, row_id: str, revision: str, claims: dict, req: Request, headers: dict) -> str:
@@ -122,7 +127,8 @@ class Gate:
                  log: Log | None = None, clock: Callable[[], float] | None = None,
                  upstream_timeout: float = 600.0, agw_uid: int | None = None,
                  catalog: Callable[[], dict] | None = None, index: Callable[[], ManifestIndex] | None = None,
-                 operator_uid: Callable[[], int | None] = _operator_uid):
+                 operator_uid: Callable[[], int | None] = _operator_uid,
+                 relay_uid: Callable[[], int | None] = lambda: _uid(config.site().v("kubernetes", "relay_user"))):
         self.keyset = keyset
         self.agw_uid = agw_uid
         self.agw = (paths.AGW_HOST, paths.AGW_PORT) if agw is None else agw
@@ -137,6 +143,7 @@ class Gate:
         self.catalog = catalog or (lambda: doors.load_dir(paths.DOORS_DIR))
         self.index = index or (lambda: ManifestIndex.from_dir(paths.MANIFEST_DIR))
         self.operator_uid = operator_uid
+        self.relay_uid = relay_uid
 
     def authorize(self, req: Request, uid: int):
         toks = req.header_all(paths.TOKEN_HEADER)
@@ -179,6 +186,14 @@ class Gate:
             if claims["sub"] != doors.subject() or uid != self.operator_uid():
                 raise HttpError(403, "not the configured operator session")
             cls = None
+            grant = {"rows": None, "params": {}}
+        elif unit == workload.UNIT:
+            # Enrollment is read again here: removing a workload denies its passes still in flight.
+            cluster = workload.cluster()
+            if (cluster is None or not cls.startswith(workload.PREFIX)
+                    or cls.removeprefix(workload.PREFIX) not in cluster.workloads
+                    or uid != self.relay_uid()):
+                raise HttpError(403, "not an enrolled workload through the workload relay")
             grant = {"rows": None, "params": {}}
         else:
             manifest = self.index().for_unit(unit)

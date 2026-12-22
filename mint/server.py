@@ -39,7 +39,7 @@ from typing import Callable
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from common import config, doors, tokens  # noqa: E402
+from common import config, doors, tokens, workload  # noqa: E402
 from common.log import Log  # noqa: E402
 from common.peer import PeerError, PeerInspector, parse_systemd_address  # noqa: E402
 from common import paths  # noqa: E402
@@ -189,24 +189,49 @@ class Mint:
         operator = config.site().operator
         if caller_uid <= 0 or self.uid_of(operator) != caller_uid:
             raise Refused("caller is not the configured operator")
+        claims = self._door_pass(None, doors.session_class(operator), doors.SESSION_UNIT, caller_uid, SESSION_TTL)
+        self.log.event("issue", cls=claims["sub"], uid=caller_uid, txn=claims["txn"])
+        return {"token": self.signer.sign(claims), "exp": claims["exp"]}
+
+    def issue_workload(self, caller_uid: int, req: dict) -> dict:
+        """{"op": "workload", "token": <projected token>} from the workload relay's uid: TokenReview, then a pass
+        for the enrolled workload name, never refreshed (the relay asks again for every request)."""
+        cluster = workload.cluster()
+        if cluster is None or set(req) != {"op", "token"}:
+            raise Refused("bad workload request")
+        if caller_uid <= 0 or self.uid_of(config.site().v("kubernetes", "relay_user")) != caller_uid:
+            raise Refused("caller is not the workload relay")
+        now = int(self.clock())
+        try:
+            found, pod, exp = workload.identify(cluster, req["token"], now)
+        except workload.Refused as e:
+            raise Refused(f"workload: {e}") from None
+        ttl = min(workload.PASS_TTL, exp - now)
+        cls = workload.PREFIX + found.name
+        claims = self._door_pass(cls, cls, workload.UNIT, caller_uid, ttl)
+        self.log.event("workload", cls=claims["sub"], uid=caller_uid, pod=pod, txn=claims["txn"])
+        return {"token": self.signer.sign(claims), "exp": claims["exp"]}
+
+    def _door_pass(self, audience: str | None, cls: str, unit: str, uid: int, ttl: int) -> dict:
+        """A pass for every installed door whose users admit `audience` (None: the operator session)."""
         tctx, versions = {}, {}
         for name, door in self.catalog().items():
-            entry = tokens.door_context(door, None, {"rows": None, "params": {}})
+            entry = tokens.door_context(door, audience, {"rows": None, "params": {}})
             if entry["rows"]:
                 tctx[name] = entry
                 versions[name] = tokens.door_version(door)
         if not tctx:
-            raise Refused("no door is installed for this session")
-        claims = tokens.build_claims(tokens.MintRequest(
-            job_class=doors.session_class(operator), unit=doors.SESSION_UNIT, uid=caller_uid, scope=list(tctx),
-            tctx=tctx, ttl=SESSION_TTL, max_lifetime=SESSION_TTL, door_versions=versions), now=int(self.clock()))
-        self.log.event("issue", cls=claims["sub"], uid=caller_uid, txn=claims["txn"])
-        return {"token": self.signer.sign(claims), "exp": claims["exp"]}
+            raise Refused("no door is installed for this caller")
+        return tokens.build_claims(tokens.MintRequest(
+            job_class=cls, unit=unit, uid=uid, scope=list(tctx), tctx=tctx, ttl=ttl, max_lifetime=ttl,
+            door_versions=versions), now=int(self.clock()))
 
     def handle_request(self, caller_uid: int, req: dict) -> dict:
         op = req.get("op")
         if op == "issue":
             return self.issue_session(caller_uid, req)
+        if op == "workload":
+            return self.issue_workload(caller_uid, req)
         tok = req.get("token")
         if op not in ("refresh", "narrow") or not isinstance(tok, str):
             raise Refused("bad request")
@@ -217,8 +242,8 @@ class Mint:
         if claims["uid"] != caller_uid:
             raise Refused(f"caller uid {caller_uid} != token uid {claims['uid']}")
         unit = claims["req_wl"]
-        if unit == doors.SESSION_UNIT:
-            raise Refused("a session pass cannot be refreshed or narrowed")
+        if unit in (doors.SESSION_UNIT, workload.UNIT):
+            raise Refused("a session pass or workload pass cannot be refreshed or narrowed")
         cls = tokens.job_class(claims)
         m = self.index().for_unit(unit)
         if m is None or m.job_class != cls or m.uid != caller_uid or self.uid_of(m.user) != caller_uid:
