@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: Apache-2.0
+[Unit]
+Description=Item 17 agent mail socket
+
+[Socket]
+ListenStream=/run/@PREFIX@-agent-mail/agw.sock
+SocketGroup=@PREFIX@-agw
+SocketMode=0660
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

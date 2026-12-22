@@ -80,11 +80,12 @@ def generate(manifests: dict[str, Manifest], *, doors: dict[str, catalog.Door] |
     for name, door in sorted((doors or {}).items()):
         remove = [paths.TOKEN_HEADER, "x-item17-approval"]  # gitleaks:allow (header names)
         context_header = f"x-{prefix}-door-context"
+        caller_header = f"x-{prefix}-door-caller"
         auth_header = (door.auth.header or "").lower()
-        if auth_header in (*remove, context_header):
+        if auth_header in (*remove, context_header, caller_header):
             raise catalog.DoorError(f"door {name}: auth.header conflicts with an Item 17 header")
         if not door.upstream.startswith("unix:"):
-            remove.append(context_header)
+            remove += [context_header, caller_header]
         if auth_header:
             remove.append(auth_header)
         backend = _backend(door, creds_dir)

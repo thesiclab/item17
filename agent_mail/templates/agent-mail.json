@@ -1,0 +1,14 @@
+{
+  "v": 2,
+  "door": "agent-mail",
+  "service": "Agent mail between Hermes agents",
+  "account": "@PREFIX@-agent-mail",
+  "upstream": "unix:/run/@PREFIX@-agent-mail/agw.sock",
+  "auth": {"type": "none"},
+  "users": ["session", "jobs"],
+  "rows": [
+    {"id": "agent-mail-send", "methods": ["POST"], "path": {"prefix": "/v1"}, "tier": "free"},
+    {"id": "agent-mail-health", "methods": ["GET"], "path": {"exact": "/v1/health"}, "tier": "free"}
+  ],
+  "test": {"method": "GET", "path": "/v1/health", "expect": 200}
+}

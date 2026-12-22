@@ -24,6 +24,8 @@ from common.peer import accepting_uid, peer_uid as kernel_peer_uid  # noqa: E402
 from manifest.schema import ManifestError, ManifestIndex, load_dir  # noqa: E402
 
 MAX_BODY = 16 * 1024 * 1024
+MAIL_DOOR = "agent-mail"
+MAIL_CONNS, MAIL_RPM = 64, 6000
 MAX_STREAM = 64 * 1024 * 1024
 APPROVAL_HEADER = "X-Item17-Approval"
 REQUEST_HEADERS = ("accept", "content-type", "if-match", "if-none-match", "idempotency-key", "range")
@@ -32,6 +34,18 @@ RESPONSE_HEADERS = ("content-type", "retry-after", "etag", "last-modified", "con
 
 def context_header() -> str:
     return f"x-{paths.PREFIX}-door-context"
+
+
+def caller_header() -> str:
+    return f"x-{paths.PREFIX}-door-caller"
+
+
+def caller_value(claims: dict) -> str:
+    """Who called, for a local adapter: the configured operator's session or an installed job class."""
+    session = claims["req_wl"] == doors.SESSION_UNIT
+    who = {"kind": "session", "id": config.site().operator} if session else \
+        {"kind": "job", "id": tokens.job_class(claims)}
+    return base64.urlsafe_b64encode(json.dumps(who, sort_keys=True, separators=(",", ":")).encode()).decode()
 
 
 class ListenerNotAgw(Exception):
@@ -114,6 +128,9 @@ class Gate:
         self.agw = (paths.AGW_HOST, paths.AGW_PORT) if agw is None else agw
         self.peer_uid = peer_uid
         self.caps = caps or Caps()
+        # Agent mail holds one long poll per agent and sends files in chunks; its own bucket keeps that traffic
+        # from ever using up the caller's other door calls.
+        self.mail_caps = Caps(default_conns=MAIL_CONNS, default_rpm=MAIL_RPM)
         self.log = log or Log(f"{paths.PREFIX}-gate")
         self.clock = clock
         self.timeout = upstream_timeout
@@ -233,7 +250,8 @@ class Gate:
             uid = self.peer_uid(conn)
         except OSError:
             return
-        why = self.caps.acquire(uid)
+        caps = self.mail_caps if _is_mail(conn) else self.caps
+        why = caps.acquire(uid)
         if why:
             send_json(conn, 429, {"error": why, "hop": "gate"})
             _finish(conn)
@@ -251,10 +269,12 @@ class Gate:
                 if "anthropic-beta" not in hop and (beta := req.header("anthropic-beta")) is not None:
                     headers["anthropic-beta"] = beta
             params = claims["tctx"][door.name]["params"]
-            if params and door.upstream.startswith("unix:"):
-                # Local adapters receive authenticated parameters, never the pass itself.
-                headers[context_header()] = base64.urlsafe_b64encode(
-                    json.dumps(params, sort_keys=True, separators=(",", ":")).encode()).decode()
+            if door.upstream.startswith("unix:"):
+                # Local adapters learn who called and the authenticated parameters, never the pass itself.
+                headers[caller_header()] = caller_value(claims)
+                if params:
+                    headers[context_header()] = base64.urlsafe_b64encode(
+                        json.dumps(params, sort_keys=True, separators=(",", ":")).encode()).decode()
             replay = None if APPROVAL_HEADER.lower() in hop else req.header(APPROVAL_HEADER)
             try:
                 result = door_wire.decide((row.id, row.tier), claims["sub"],
@@ -284,7 +304,17 @@ class Gate:
         except (OSError, tokens.TokenError):
             send_json(conn, 503, {"error": "gate state unavailable", "hop": "gate"})
         finally:
-            self.caps.release(uid)
+            caps.release(uid)
+
+
+def _is_mail(conn: socket.socket) -> bool:
+    """Whether the request line names the agent mail door (peeked, not consumed; authorize checks it again)."""
+    want = f" /{MAIL_DOOR}/".encode()
+    try:
+        head = conn.recv(32, socket.MSG_PEEK)
+    except OSError:
+        return False
+    return want in head
 
 
 def _finish(conn: socket.socket) -> None:

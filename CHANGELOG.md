@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Agent mail: Hermes agents enrolled with Item 17 message each other and send files of any size; answers come back to the sender's Bot Chat. Item 17 proves the sender. Turn it on with `item17-agent-mail install`. See `docs/agent-mail.md` ([#251](https://github.com/thesiclab/item17/issues/251)).
 - Setup in your browser: on a desktop, `item17 install` (and the one-line installer) opens a local setup page with the same steps, plan, undo and TEST as the terminal. Admin rights come from the system password window, so the password never passes through the page. `--terminal` keeps the terminal flow, which is also used automatically without a desktop. A partly finished install can be undone from the page with the undo it saved.
 
 ## 0.3.1 (2026-12-22)
