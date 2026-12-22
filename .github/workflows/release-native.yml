@@ -1,5 +1,5 @@
 # Publish the native framework archive Trailcam pins (docs/trailcam-native.md, Release).
-# A tag named native-<full commit ID> on that commit publishes item17-native.tar, made with git archive, as the
+# A tag named native-<full commit ID> on that commit publishes item17-native.tar with the pinned door catalog as the
 # GitHub release of the same name; the job then downloads it from the public release URL and checks its SHA-256.
 # A signed build provenance attestation for the archive lets anyone check it: gh attestation verify (docs, Release).
 # Actions are pinned to full-length commit SHAs. No repository secrets: the workflow token creates the release.
@@ -28,7 +28,7 @@ jobs:
         run: test "$GITHUB_REF_NAME" = "native-$GITHUB_SHA"
       - name: Archive
         run: |
-          git archive --format=tar --prefix=framework/ --output=item17-native.tar "$GITHUB_SHA"
+          tools/archive-item17 "$GITHUB_SHA" item17-native.tar
           sha256sum item17-native.tar | tee item17-native.tar.sha256
       - name: Attest build provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2

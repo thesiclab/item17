@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 from common import config, paths, root_files, tiers
 
 VERSION = 2
+PROVIDER_MODES = ("chat_completions", "anthropic_messages")
 NAME_RE = re.compile(r"[a-z][a-z0-9-]{0,30}")
 CLASS_RE = re.compile(r"[a-z][a-z0-9-]{1,30}[a-z0-9]")
 SEAL_RE = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}")
@@ -194,13 +195,17 @@ def _rows_overlap(a: DoorRow, b: DoorRow) -> bool:
 
 
 def parse(doc, source: str = "door", *, installed: bool = False) -> Door:
-    optional = {"test", "enrollment_id"} if installed else {"test"}
-    _keys(doc, {"v", "door", "service", "account", "upstream", "auth", "users", "rows"}, optional, source)
+    optional = {"test", "enrollment_id", "template"} if installed else {"test"}
+    _keys(doc, {"v", "door", "service", "account", "upstream", "auth", "users", "rows"}, optional | {"api_mode"}, source)
+    if "api_mode" in doc and doc["api_mode"] not in PROVIDER_MODES:
+        raise DoorError(f"{source}: invalid provider API mode")
     enrollment_id = doc.get("enrollment_id")
     if "enrollment_id" in doc and (
         not isinstance(enrollment_id, str) or not re.fullmatch(r"[0-9a-f]{32}", enrollment_id)
     ):
         raise DoorError(f"{source}: invalid enrollment ID")
+    if "template" in doc and (not isinstance(doc["template"], str) or not NAME_RE.fullmatch(doc["template"])):
+        raise DoorError(f"{source}: invalid template name")
     if type(doc["v"]) is not int or doc["v"] != VERSION:
         raise DoorError(f"{source}: v must be {VERSION}")
     name = doc["door"]

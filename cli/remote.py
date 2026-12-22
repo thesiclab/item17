@@ -22,7 +22,7 @@ REQUEST = re.compile(r"q[0-9]{14}-[0-9a-f]{8}")
 SSH_ENTRY = ('if [ -x "$HOME/.local/bin/item17" ]; then exec "$HOME/.local/bin/item17" remote-agent; fi; '
              'exec item17 remote-agent')
 LIMIT = 64 << 10
-OPS = {"reviews", "status", "sas/begin", "sas/off", "sas/status"}
+OPS = {"reviews", "status", "sas/begin", "sas/off", "sas/status", "doors/list"}
 
 
 def transport(destination, packet):
@@ -145,8 +145,28 @@ def pair(home):
     return 0
 
 
-def approvals(home, action, request=None):
-    connection = load(home)
+def connection_for(root, home):
+    if pairing_path(home).exists():
+        return load(home)
+    site, local_paths = operator_site(root)
+    return Local(site, local_paths["APPROVE_SOCKET"])
+
+
+@dataclass(frozen=True)
+class Local:
+    site: object
+    socket_path: str
+
+    @property
+    def origin(self):
+        return approval_origin(self.site)
+
+    def exchange(self, op, body):
+        return reply(_gate(self.socket_path, op, body))
+
+
+def approvals(home, action, request=None, *, root=Path("/")):
+    connection = connection_for(root, home)
     if action == "list":
         result = connection.exchange("reviews", {})
         cards = result.get("reviews")
@@ -160,20 +180,22 @@ def approvals(home, action, request=None):
     result = connection.exchange("status", {"request": request})
     if result.get("request") != request or result.get("state") not in ("posted", "begun"):
         raise ValueError("This approval is no longer waiting for a passkey")
-    return passkey(connection, request, deny=action == "deny")
+    return passkey(connection.origin, request, deny=action == "deny")
 
 
-def passkey(connection, request, *, deny=False):
+def passkey(origin, request, *, deny=False):
     if not isinstance(request, str) or not REQUEST.fullmatch(request):
         raise ValueError("Invalid remote approval request")
     return {"schema": 1, "request": request, "state": "awaiting_passkey",
-            "url": f"{connection.origin}/r/{request}" + ("#deny" if deny else "")}
+            "url": f"{origin}/r/{request}" + ("#deny" if deny else "")}
 
 
-def sas(home, action):
-    connection = load(home)
+def sas(home, action, *, root=Path("/")):
+    connection = connection_for(root, home)
     if action == "on":
-        return passkey(connection, connection.exchange("sas/begin", {}).get("request"))
+        origin = connection.origin  # require a working handoff before opening a request
+        request = connection.exchange("sas/begin", {}).get("request")
+        return passkey(origin, request)
     if action == "off":
         connection.exchange("sas/off", {})
     answer = connection.exchange("sas/status", {})
@@ -200,12 +222,17 @@ def display(document, as_json):
 
 # Host side. SSH authenticates the operator before invoking this fixed command.
 # No listener, new trust role, signing capability, or shell command is exposed.
+def approval_origin(site):
+    origin = "https://" + site.v("approve", "rp_id")
+    if not site.v("approve", "web_user") or not ORIGIN.fullmatch(origin):
+        raise ValueError("approval_page_not_configured")
+    return origin
+
+
 def _host_identity(site, site_paths):
     from common import approve_verify as av
     rp = site.v("approve", "rp_id")
-    origin = "https://" + rp
-    if not site.v("approve", "web_user") or not ORIGIN.fullmatch(origin):
-        raise ValueError("approval_page_not_configured")
+    origin = approval_origin(site)
     try:
         raw = av.read_checked(site_paths["APPROVE_ETC"] + "/approvers.json", 0, av.APPROVERS_MAX)
     except av.FileCheck as error:
@@ -253,31 +280,40 @@ def host_request(packet, origin, fingerprints, exchange):
     return exchange(op, body)
 
 
-def serve():
+def operator_site(root):
     import pwd
     from cli import layout
     from cli.installer import host_status
     from common import approve_verify as av, config, paths
+
+    installed, _, _, prefix = host_status(root)
+    if not installed or prefix not in layout.NATIVE_PROFILES:
+        raise ValueError("item17_host_unavailable")
+    source = str(root / "etc" / prefix / "site.toml")
     try:
-        root = Path("/")
-        installed, _, _, prefix = host_status(root)
-        if not installed or prefix not in layout.NATIVE_PROFILES:
-            raise ValueError("item17_host_unavailable")
-        source = str(root / "etc" / prefix / "site.toml")
-        site = config.loads(av.read_checked(source, 0, LIMIT).decode(), source)
+        text = av.read_checked(source, 0, LIMIT).decode() if root == Path("/") else Path(source).read_text()
+        site = config.loads(text, source)
         uid = os.getuid()
         if uid == 0 or pwd.getpwnam(site.operator).pw_uid != uid or site.prefix != prefix:
             raise ValueError("operator_only")
+    except (av.Refused, config.SiteError, KeyError):
+        raise ValueError("approval_service_unavailable") from None
+    return site, paths.table(site)
+
+
+def serve():
+    from common import approve_verify as av
+    try:
+        site, site_paths = operator_site(Path("/"))
         raw = sys.stdin.buffer.readline(4097)
         if len(raw) > 4096 or not raw.endswith(b"\n"):
             raise ValueError("bad_request")
-        site_paths = paths.table(site)
         origin, keys = _host_identity(site, site_paths)
         ans = host_request(json.loads(raw), origin, keys, lambda op, body: _gate(site_paths["APPROVE_SOCKET"], op, body))
     except ValueError as error:
         reason = str(error)
         ans = {"v": 1, "ok": False, "reason": reason if re.fullmatch(r"[a-z_]{1,40}", reason) else "bad_request"}
-    except (OSError, config.SiteError, KeyError, av.Refused):
+    except (OSError, KeyError, av.Refused):
         ans = {"v": 1, "ok": False, "reason": "approval_service_unavailable"}
     print(json.dumps(ans))
     return 0

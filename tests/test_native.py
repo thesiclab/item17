@@ -175,6 +175,18 @@ with config.using(site), patch("cli.door.Host", return_value=host):
                     native.door_main(args, None, self.root, False)
                 self.assertEqual(pipeline.return_value.add.call_args.args[1], expected)
 
+    def test_catalog_door_without_probe_enrolls_after_confirmation(self):
+        self.run_native("install", "--gateway", self.gateway)
+        proposal = json.loads(self.definition.read_text())
+        proposal.pop("test", None)
+        self.definition.write_text(json.dumps(proposal))
+        self.run_native("door", "add", self.definition, "--template", "reports", "--decline-code", "3",
+                        expected=3, answer="n", installed=True)
+        self.assertFalse((self.etc / "doors/reports.json").exists())
+        out = self.run_native("door", "add", self.definition, "--template", "reports", installed=True)
+        self.assertIn("No test call for this door; the first real request is the test.", out)
+        self.assertEqual(json.loads((self.etc / "doors/reports.json").read_text())["template"], "reports")
+
     def test_standalone_phone_setup_accepts_crlf_site_config(self):
         self.run_native("install", "--gateway", self.gateway, "--prefix", "item17")
         etc = self.root / "etc/item17"

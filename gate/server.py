@@ -245,6 +245,11 @@ class Gate:
             credential_header = (door.auth.header or "").lower()
             headers = {h: v for h in REQUEST_HEADERS if h not in hop and h != credential_header
                        and (v := req.header(h)) is not None}
+            if door.doc.get("api_mode") == "anthropic_messages":
+                headers["anthropic-version"] = (req.header("anthropic-version") if "anthropic-version" not in hop
+                                                else None) or "2023-06-01"
+                if "anthropic-beta" not in hop and (beta := req.header("anthropic-beta")) is not None:
+                    headers["anthropic-beta"] = beta
             params = claims["tctx"][door.name]["params"]
             if params and door.upstream.startswith("unix:"):
                 # Local adapters receive authenticated parameters, never the pass itself.

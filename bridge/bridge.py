@@ -163,11 +163,12 @@ def rewrite_head(head: bytes, token: str) -> bytes:
     return "\r\n".join(out).encode()
 
 
-def handle(client: socket.socket, gate_path: str, holder: TokenHolder, log: Log) -> None:
+def handle(client: socket.socket, gate_path: str, holder: TokenHolder | None, log: Log, authorize=None) -> None:
     client.settimeout(30)
     try:
         reader = Reader(client)
-        head = rewrite_head(reader.read_head(), holder.get())
+        request = reader.read_head()
+        head = rewrite_head(request, authorize(client, request) if authorize else holder.get())
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as g:
             try:
                 g.connect(gate_path)
@@ -191,8 +192,8 @@ def handle(client: socket.socket, gate_path: str, holder: TokenHolder, log: Log)
         client.close()
 
 
-def serve(listen: tuple[str, int], gate_path: str, holder: TokenHolder, log: Log, stop: threading.Event,
-          ready: threading.Event | None = None) -> None:
+def serve(listen: tuple[str, int], gate_path: str, holder: TokenHolder | None, log: Log, stop: threading.Event,
+          ready: threading.Event | None = None, *, authorize=None, on_listen=None) -> None:
     host, port = listen
     if host not in ("127.0.0.1", "::1"):
         raise SystemExit("bridge listens on loopback only")
@@ -201,6 +202,8 @@ def serve(listen: tuple[str, int], gate_path: str, holder: TokenHolder, log: Log
     s.bind((host, port))
     s.listen(64)
     s.settimeout(0.5)
+    if on_listen:
+        on_listen()
     if ready:
         ready.port = s.getsockname()[1]
         ready.set()
@@ -210,7 +213,7 @@ def serve(listen: tuple[str, int], gate_path: str, holder: TokenHolder, log: Log
                 c, _ = s.accept()
             except socket.timeout:
                 continue
-            threading.Thread(target=handle, args=(c, gate_path, holder, log), daemon=True).start()
+            threading.Thread(target=handle, args=(c, gate_path, holder, log, authorize), daemon=True).start()
     finally:
         s.close()
 

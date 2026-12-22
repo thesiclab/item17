@@ -1,0 +1,21 @@
+#!/bin/bash
+# Assemble an Item 17 release archive offline at runtime: fetch the pinned catalog only here.
+set -euo pipefail
+if [[ $# != 2 ]]; then
+    echo 'Usage: tools/archive-item17 REF OUTPUT_TAR' >&2
+    exit 2
+fi
+repo=$(cd -- "$(dirname -- "$0")/.." && pwd)
+revision=$(git -C "$repo" show "$1:install/catalog-revision")
+[[ $revision =~ ^[a-f0-9]{40}$ ]] || { echo 'Invalid catalog revision' >&2; exit 1; }
+out=$(realpath -m -- "$2")
+tmp=$(mktemp -d)
+trap 'rm -rf -- "$tmp"' EXIT
+git -C "$repo" archive --format=tar --prefix=framework/ --output="$tmp/framework.tar" "$1"
+git -C "$tmp" init -q catalog
+git -C "$tmp/catalog" fetch --quiet --depth=1 https://github.com/thesiclab/item17-doors.git "$revision"
+[[ $(git -C "$tmp/catalog" rev-parse FETCH_HEAD) == "$revision" ]] || exit 1
+git -C "$tmp/catalog" archive --format=tar --prefix=framework/catalog/ --output="$tmp/catalog.tar" \
+    "$revision" catalog.json doors LICENSE
+tar --concatenate --file="$tmp/framework.tar" "$tmp/catalog.tar"
+mv -- "$tmp/framework.tar" "$out"

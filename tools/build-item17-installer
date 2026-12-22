@@ -11,7 +11,7 @@ repo=$(cd -- "$(dirname -- "$0")/.." && pwd)
 ref="refs/tags/$version"
 git -C "$repo" rev-parse --verify "$ref^{commit}" >/dev/null
 mkdir -p -- "$dest"
-git -C "$repo" archive --format=tar --prefix=framework/ --output="$dest/item17.tar" "$ref"
+"$repo/tools/archive-item17" "$ref" "$dest/item17.tar"
 digest=$(sha256sum <"$dest/item17.tar")
 digest=${digest%% *}
 git -C "$repo" show "$ref:install/bootstrap.sh.in" | \

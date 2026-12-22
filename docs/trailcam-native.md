@@ -20,7 +20,7 @@ For Hermes on another machine, use [`item17 install --client hermes --remote`](i
 
 ### Release assets
 
-For a reviewed numbered tag, `tools/build-item17-installer vX.Y.Z OUTPUT_DIRECTORY` builds `install-item17.sh` and its pinned `item17.tar` from that tag and prints the bootstrap script's SHA-256. Attach both assets to the same numbered release and put that script hash in the release notes. The builder does not tag or publish anything.
+For a reviewed numbered tag, `tools/build-item17-installer vX.Y.Z OUTPUT_DIRECTORY` builds `install-item17.sh` and its pinned `item17.tar` from that tag, bundles the public door catalog at the commit in `install/catalog-revision`, and prints the bootstrap script's SHA-256. Attach both assets to the same numbered release and put that script hash in the release notes. The builder does not tag or publish anything.
 
 ## Existing Trailcam native installer
 
@@ -45,7 +45,7 @@ Uninstall uses the installed native tool, without downloading anything. Review i
 
 ## Release
 
-Trailcam downloads `item17-native.tar` from the release `native-<full commit ID>` and checks it against the revision and SHA-256 in its `item17-release.json`. To publish one, push a tag of that name on the reviewed `main` commit: `git tag native-$(git rev-parse HEAD) && git push origin native-$(git rev-parse HEAD)`. The `Release native` workflow makes the archive with `git archive --format=tar --prefix=framework/`, publishes it, downloads it from the public release URL and checks its SHA-256. The release notes carry the revision and SHA-256 to pin in Trailcam. The workflow also signs a build provenance attestation for the archive; check a downloaded copy with:
+Trailcam downloads `item17-native.tar` from the release `native-<full commit ID>` and checks it against the revision and SHA-256 in its `item17-release.json`. To publish one, push a tag of that name on the reviewed `main` commit: `git tag native-$(git rev-parse HEAD) && git push origin native-$(git rev-parse HEAD)`. The `Release native` workflow packages the framework and the pinned public door catalog, publishes the archive, downloads it from the public release URL and checks its SHA-256. The release notes carry the revision and SHA-256 to pin in Trailcam. The workflow also signs a build provenance attestation for the archive; check a downloaded copy with:
 
 ```sh
 gh attestation verify item17-native.tar -R thesiclab/item17 \

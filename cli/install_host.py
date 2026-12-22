@@ -3,7 +3,6 @@
 import json
 import os
 from pathlib import Path
-import shutil
 import socket
 import stat
 import struct
@@ -99,6 +98,21 @@ try:
         raise ValueError('This host profile belongs to another operating account')
     if mode == 'phone':
         sys.exit(run(inst, ['approve-page', 'setup', *args]))
+    if mode == 'door-list':
+        sys.exit(subprocess.run([str(inst / entry), 'door', 'list', '--operator', operator, '--prefix', profile],
+                                cwd=inst, env=env, stdin=subprocess.DEVNULL).returncode)
+    if mode == 'door-remove':
+        if not re.fullmatch(r'[a-z][a-z0-9-]{0,30}', args[0]):
+            raise ValueError('Invalid door name')
+        sys.exit(run(inst, ['door', 'remove', args[0]]))
+    if mode == 'door-add':
+        template, address = args
+        with tempfile.TemporaryDirectory(prefix='item17-door-', dir='/run') as temp, connect(address) as peer, \
+                peer.makefile('rb') as source:
+            proposal = Path(temp) / 'door.json'
+            with proposal.open('xb') as out:
+                receive(source, out, 64 << 10)
+            sys.exit(run(inst, ['door', 'add', str(proposal), '--template', template]))
     if mode == 'enroll':
         label, = args
         if not re.fullmatch(r'[a-z0-9-]{1,32}', label):
