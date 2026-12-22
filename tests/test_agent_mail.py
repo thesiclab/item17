@@ -9,6 +9,7 @@ from pathlib import Path
 
 from agent_mail import mailbox
 from agent_mail.mailbox import Refused, Store
+from manifest.schema import ManifestIndex
 from tests.fakes import unix_http, wait_for
 
 
@@ -211,6 +212,52 @@ class GateHeaderTest(unittest.TestCase):
         job = json.loads(base64.urlsafe_b64decode(caller_value({"req_wl": "x.service",
                                                                  "sub": tokens.sub_prefix() + "scout"})))
         self.assertEqual(job, {"kind": "job", "id": "scout"})
+
+
+class GateCallerTest(unittest.TestCase):
+    """The gate tells the mailbox who called, and mail has its own connection bucket."""
+
+    def setUp(self):
+        from gate.server import Caps, Gate
+        from mint.server import Mint
+        from tests.fakes import FakeUpstream
+        from tests.helpers import quiet_log, signer
+        from manifest.schema import UID_MIN, parse
+        from common import doors
+        self.signer = signer()
+        self.job = parse({"schema": 1, "class": "reporter", "uid": UID_MIN, "command": ["/usr/bin/true"],
+                          "helpers": {"test": ["/usr/bin/true"]}, "routes": {"agent-mail": {"agent": "scout"}}})
+        self.uid = os.getuid() or self.job.uid
+        self.job.uid = self.uid
+        mail = json.loads(Path(mailbox.__file__).with_name("templates").joinpath("agent-mail.json").read_text()
+                          .replace("@PREFIX@", "fixture"))
+        mail["users"] = ["session", "job:reporter"]
+        self.catalog = {"agent-mail": doors.parse(mail)}
+        jobs = {self.job.job_class: self.job}
+        self.index = lambda: ManifestIndex(jobs)
+        self.mint = Mint(self.signer, self.index, invocation_id=lambda _: None, uid_of=lambda _: self.uid,
+                         log=quiet_log(), catalog=lambda: self.catalog)
+        self.up = self.enterContext(FakeUpstream())
+        options = {"peer_uid": lambda _: self.uid} if os.getuid() == 0 else {}
+        self.gate = Gate(self.signer.keyset, ("127.0.0.1", self.up.port), operator_uid=lambda: self.uid,
+                         catalog=lambda: self.catalog, index=self.index, log=quiet_log(),
+                         caps=Caps(default_conns=1, default_rpm=1), **options)
+
+    def test_caller_header_for_a_job_and_mail_does_not_use_the_door_bucket(self):
+        from common import paths
+        from tests.test_gate import gate_request
+        token = self.mint.mint_for(self.job, self.job.unit)
+        forged = who("session", "someone")
+        for _ in range(3):  # the ordinary bucket allows one request a minute; mail has its own
+            status, _, body = gate_request(self.gate, "POST", "/agent-mail/v1/agents", token,
+                                           headers={f"X-{paths.PREFIX.capitalize()}-Door-Caller": forged,
+                                                    "Content-Type": "application/json"}, body=b"{}")
+            self.assertNotEqual(status, 429, body)
+        seen = self.up.seen[-1]["headers"]
+        caller = json.loads(base64.urlsafe_b64decode(seen[f"x-{paths.PREFIX}-door-caller"]))
+        self.assertEqual(caller, {"kind": "job", "id": "reporter"})
+        params = json.loads(base64.urlsafe_b64decode(seen[f"x-{paths.PREFIX}-door-context"]))
+        self.assertEqual(params["agent"], "scout")
 
 
 if __name__ == "__main__":

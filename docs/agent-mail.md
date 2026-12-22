@@ -42,7 +42,7 @@ name; an account can never send as a name that belongs to a job class or a pod.
 
 - **Loop protection:** two agents can send each other at most 20 messages in 10 minutes. An answer that comes back
   automatically does not count and is never sent back again.
-- **Kill switch:** `sudo item17-agent-mail off` stops all sending and receiving at once; `on` starts it again.
+- **Kill switch:** `sudo /usr/local/lib/item17-fw/tools/item17-agent-mail off` stops all sending and receiving at once; `on` starts it again.
 
 There are no size limits, approvals or allowlists. Files are stored on the Item 17 computer under
 `/var/lib/<profile>-agent-mail`.
@@ -53,10 +53,10 @@ There are no size limits, approvals or allowlists. Files are stored on the Item 
 | --- | --- |
 | "Item 17 is missing or older than 0.4.0" | Install or update Item 17, then run step 2. |
 | "The agent-mail door is not installed" | Run step 2. |
-| "agent mail is switched off" | Someone ran `item17-agent-mail off`. Run `sudo item17-agent-mail on`. |
+| "agent mail is switched off" | Someone switched it off. Run `sudo /usr/local/lib/item17-fw/tools/item17-agent-mail on`. |
 | "name belongs to another agent" | Two setups use the same agent name. Rename one Hermes profile. |
 | "loop protection" | Two agents kept messaging each other. Wait 10 minutes. |
-| A message never arrives | Is the recipient's Hermes running? `sudo item17-agent-mail status` lists waiting messages. |
+| A message never arrives | Is the recipient's Hermes running? `sudo /usr/local/lib/item17-fw/tools/item17-agent-mail status` lists waiting messages. |
 
 ## Wire contract (plugin ↔ Item 17)
 

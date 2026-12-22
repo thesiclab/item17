@@ -24,6 +24,8 @@ from common.peer import accepting_uid, peer_uid as kernel_peer_uid  # noqa: E402
 from manifest.schema import ManifestError, ManifestIndex, load_dir  # noqa: E402
 
 MAX_BODY = 16 * 1024 * 1024
+MAIL_DOOR = "agent-mail"
+MAIL_CONNS, MAIL_RPM = 64, 6000
 MAX_STREAM = 64 * 1024 * 1024
 APPROVAL_HEADER = "X-Item17-Approval"
 REQUEST_HEADERS = ("accept", "content-type", "if-match", "if-none-match", "idempotency-key", "range")
@@ -126,6 +128,9 @@ class Gate:
         self.agw = (paths.AGW_HOST, paths.AGW_PORT) if agw is None else agw
         self.peer_uid = peer_uid
         self.caps = caps or Caps()
+        # Agent mail holds one long poll per agent and sends files in chunks; its own bucket keeps that traffic
+        # from ever using up the caller's other door calls.
+        self.mail_caps = Caps(default_conns=MAIL_CONNS, default_rpm=MAIL_RPM)
         self.log = log or Log(f"{paths.PREFIX}-gate")
         self.clock = clock
         self.timeout = upstream_timeout
@@ -245,7 +250,8 @@ class Gate:
             uid = self.peer_uid(conn)
         except OSError:
             return
-        why = self.caps.acquire(uid)
+        caps = self.mail_caps if _is_mail(conn) else self.caps
+        why = caps.acquire(uid)
         if why:
             send_json(conn, 429, {"error": why, "hop": "gate"})
             _finish(conn)
@@ -298,7 +304,17 @@ class Gate:
         except (OSError, tokens.TokenError):
             send_json(conn, 503, {"error": "gate state unavailable", "hop": "gate"})
         finally:
-            self.caps.release(uid)
+            caps.release(uid)
+
+
+def _is_mail(conn: socket.socket) -> bool:
+    """Whether the request line names the agent mail door (peeked, not consumed; authorize checks it again)."""
+    want = f" /{MAIL_DOOR}/".encode()
+    try:
+        head = conn.recv(32, socket.MSG_PEEK)
+    except OSError:
+        return False
+    return want in head
 
 
 def _finish(conn: socket.socket) -> None:

@@ -173,8 +173,10 @@ def framework_files(repo):
         yield catalog / "catalog.json"
         yield catalog / "LICENSE"
         yield from sorted((catalog / "doors").glob("*/*"))
-    for dirname in ("common", "manifest", "mint", "gate", "bridge", "agentgateway", "client/item17_client", "sasmode"):
+    for dirname in ("common", "manifest", "mint", "gate", "bridge", "agentgateway", "client/item17_client", "sasmode",
+                    "agent_mail"):
         yield from sorted((repo / dirname).glob("*.py"))
+    yield from sorted((repo / "agent_mail/templates").iterdir())
     for name in ("approve_gate", "approve_exec", "approve_gate_exec", "approve_operator_wire",
                  "approve_touch", "approve_web", "door_wire"):
         yield repo / f"adapt/{name}.py"
@@ -184,6 +186,7 @@ def framework_files(repo):
         yield repo / f"tools/{name}"
     yield repo / "common/wordlist_eff_large.txt"
     for name in ("tools/item17-native", "tools/item17", "tools/item17-door", "tools/door.py", "tools/gw", "tools/gw.py",
+                 "tools/item17-agent-mail",
                  "tools/newjob", "tools/jobctl", "tools/jobctl.py", "cli/door.py", "cli/native.py", "cli/klass.py",
                  "cli/script.py", "cli/preflight.py", "cli/credential_status.py",
                  "cli/installer.py", "cli/install_host.py", "cli/key_scan.py", "cli/key_migrate.py", "cli/remote.py",
