@@ -124,10 +124,10 @@ class Pipeline:
                 self.host.seal(door.auth.credential, value or b"")
             with path.open("xb") as f:
                 f.write(doors.dumps(door))
-            catalog = "template" in door.doc
-            self.host.render(test_pipe=not catalog)
+            # The pipe test also waits for the restarted gateway, so the door TEST below cannot race it.
+            self.host.render()
             self._test(door)
-            if catalog and door.doc.get("api_mode") and not self.root:
+            if "template" in door.doc and door.doc.get("api_mode") and not self.root:
                 self.start_provider_relay()
         except (OSError, ValueError, subprocess.SubprocessError, schema.ManifestError):
             path.unlink(missing_ok=True)
