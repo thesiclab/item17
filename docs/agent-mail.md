@@ -41,6 +41,56 @@ Profiles under one Linux account can already read each other's files, so Item 17
 plugin says which profile is sending. A name belongs to whoever used it first. A job class or a pod always owns its
 name; an account can never send as a name that belongs to a job class or a pod.
 
+## One agent per Kubernetes pod
+
+Each pod runs Hermes and the Item 17 relay sidecar from the Item 17 plugin for Hermes (`adapter/`). The sidecar sends
+the pod's projected service account token to the Item 17 computer. Item 17 asks the cluster (TokenReview) whether the
+token is real, then checks it against your enrollment: the namespace, the service account and the service account's
+UID. Hermes never sees the token. A pod can send only as its enrolled name.
+
+To enroll workloads, as the operator of the cluster and of the Item 17 computer:
+
+1. In the cluster, make a service account per agent and one reviewer that may create TokenReviews:
+
+   ```sh
+   kubectl -n agents create serviceaccount agent-alice
+   kubectl -n agents create serviceaccount item17-reviewer
+   kubectl create clusterrolebinding item17-reviewer --clusterrole=system:auth-delegator \
+     --serviceaccount=agents:item17-reviewer
+   kubectl -n agents get serviceaccount agent-alice -o jsonpath='{.metadata.uid}'   # the UID to enroll
+   kubectl -n agents create token item17-reviewer --duration=8760h > reviewer       # copy to the Item 17 computer
+   ```
+
+   The cluster's issuer is `iss` in any pod's token; the API server's CA is the cluster's `ca.crt`.
+2. On the Item 17 computer, put the reviewer token and the CA under `/etc/<prefix>/kubernetes/` (reviewer: mode 0640,
+   group `<prefix>-mint`), make a TLS certificate for the relay's address (key readable by `<prefix>-workload-relay`),
+   and add to `site.toml`:
+
+   ```toml
+   [kubernetes]
+   api = "https://10.0.0.10:6443"
+   issuer = "https://kubernetes.default.svc"
+   audience = "item17-agent-mail"
+   ca_file = "/etc/item17/kubernetes/ca.crt"
+   reviewer_file = "/etc/item17/kubernetes/reviewer"
+   listen = "10.0.0.5:18453"
+   tls_cert = "/etc/item17/kubernetes/relay.crt"
+   tls_key = "/etc/item17/kubernetes/relay.key"
+
+   [kubernetes.workloads.alice]
+   namespace = "agents"
+   service_account = "agent-alice"
+   uid = "0f6c5c2e-1d0b-4f5e-9a7e-3b1f2a9d8c11"
+   ```
+
+3. Start the relay: `sudo /usr/local/lib/item17-fw/tools/item17-agent-mail workloads`. It shows the plan, asks
+   `Go ahead? [y/N]` and ends with a TEST.
+4. In each pod, project a token with the same audience into the sidecar only, and point Hermes at the sidecar (see
+   the plugin's `adapter/README.md`).
+
+To add or remove a workload later, edit `[kubernetes.workloads]`; the mint and the gate read it on every request. A
+service account that is deleted and made again gets a new UID and is refused until you enroll the new UID.
+
 ## Limits
 
 - **Loop protection:** two agents can send each other at most 20 messages in 10 minutes. An answer that comes back
@@ -59,6 +109,7 @@ There are no size limits, approvals or allowlists. Files are stored on the Item 
 | "agent mail is switched off" | Someone switched it off. Run `sudo /usr/local/lib/trailcam-fw/tools/item17-agent-mail on`. |
 | "name belongs to another agent" | Two setups use the same agent name. Rename one Hermes profile. |
 | "loop protection" | Two agents kept messaging each other. Wait 10 minutes. |
+| A pod gets "Item 17 refused this workload" | The mint's log names why: not enrolled, service account replaced (enroll its new UID), wrong audience, expired, or TokenReview unavailable. |
 | A message never arrives | Is the recipient's Hermes running? `sudo /usr/local/lib/trailcam-fw/tools/item17-agent-mail status` lists waiting messages. |
 
 ## Wire contract (plugin ↔ Item 17)
@@ -66,6 +117,13 @@ There are no size limits, approvals or allowlists. Files are stored on the Item 
 Callers use the normal door path: `POST /agent-mail/v1/<op>` with a JSON object through the Item 17 gate, with an
 operator session pass, a job pass, or a pod workload pass. All rows are `free`. The mailbox listens on
 `unix:/run/<prefix>-agent-mail/agw.sock`, reachable only by the gateway.
+
+A pod's sidecar sends the same request over TLS to the workload relay (`[kubernetes] listen`) with
+`Authorization: Bearer <projected token>` and nothing else. The relay trades the token at the mint
+(`{"op": "workload", "token"}` on the refresh socket, from the relay's own account only) for a pass of at most 60
+seconds with `sub = <sub prefix>workload:<name>` and `req_wl = "workload"`, and forwards to the gate. The gate admits a
+workload pass only from the relay's account and only while the name is still enrolled. Doors admit workloads with the
+door user `workloads`; the `agent-mail` door does.
 
 The gate adds `X-<Prefix>-Door-Caller` to requests for local Unix-socket doors: base64url JSON
 `{"kind": "session"|"job"|"workload", "id": <operator login | class | workload name>}`. Callers cannot set it.

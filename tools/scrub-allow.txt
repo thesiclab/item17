@@ -140,3 +140,11 @@ keysweep/sweep.py	*	slack.com	door-question default: Slack's public API host for
 sasmode/ssh_signer.py	*	-cert-v01@openssh.com	OpenSSH certificate algorithm suffix, not an address
 addons/wallet/tests/test_wallet.py	*	10.0.0.5	a private address the x402 public-address test must refuse
 addons/wallet/tests/test_wallet.py	*	192.168.1.10	a private address the x402 public-address test must refuse
+common/workload.py	*	authentication.k8s.io	the Kubernetes TokenReview API group
+common/workload.py	*	kubernetes.io	the claim name Kubernetes puts in projected tokens
+common/workload.py	*	authentication.kubernetes.io	the Kubernetes TokenReview extra key for the pod UID
+tests/test_workload.py	*	kubernetes.io	the claim name Kubernetes puts in projected tokens
+tests/test_workload.py	*	authentication.kubernetes.io	the Kubernetes TokenReview extra keys
+docs/agent-mail.md	*	10.0.0.10	sample private cluster API address in the enrollment example
+docs/agent-mail.md	*	10.0.0.5	sample private relay address in the enrollment example
+docs/agent-mail.md	*	3b1f2a9d8c11	last segment of a sample service account UID, not a MAC address

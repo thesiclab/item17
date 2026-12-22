@@ -1,0 +1,29 @@
+# SPDX-License-Identifier: Apache-2.0
+# The door entrance for Kubernetes pods (bridge/workload.py). Listens on [kubernetes] listen in site.toml.
+[Unit]
+Description=Item 17 workload relay for Kubernetes pods
+After=@PREFIX@-mint.service @PREFIX@-gate.service
+Requires=@PREFIX@-mint.service @PREFIX@-gate.service
+
+[Service]
+User=@PREFIX@-workload-relay
+Group=@PREFIX@-workload-relay
+ExecStart=/usr/bin/python3 -ISB @FW_LIB@/bridge/workload.py
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+MemoryDenyWriteExecute=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

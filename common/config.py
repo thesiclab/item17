@@ -128,6 +128,19 @@ SCHEMA: dict[str, dict[str, tuple[str, Any]]] = {
         "default_minutes": ("int", 60),
         "max_minutes": ("int", 240),
     },
+    # One agent per Kubernetes pod (common/workload.py, docs/agent-mail.md). Empty api: no workloads.
+    "kubernetes": {
+        "api": ("str", ""),                     # https://host:port of the cluster's API server
+        "issuer": ("str", ""),                  # the cluster's service account token issuer
+        "audience": ("str", ""),                # the audience of the pods' projected tokens
+        "ca_file": ("path", ""),                # the API server's CA (PEM)
+        "reviewer_file": ("path", ""),          # a token allowed to create tokenreviews, readable by the mint
+        "relay_user": ("user", "<prefix>-workload-relay"),
+        "listen": ("str", ""),                  # ip:port the relay serves pods on (TLS)
+        "tls_cert": ("path", ""),
+        "tls_key": ("path", ""),
+        "workloads": ("table", {}),             # name -> {namespace, service_account, uid}
+    },
 }
 
 
@@ -278,7 +291,10 @@ def parse(doc: dict, source: str = "site.toml") -> "Site":
         raise SiteError(f"{source}: jobs_store.private_parts must contain distinct class names")
     if out["ports"]["agw"] == out["gateway"]["bridge_port"]:
         raise SiteError(f"{source}: gateway and bridge cannot share a port")
-    return Site(out, source)
+    site = Site(out, source)
+    from common import workload
+    workload.cluster(site)
+    return site
 
 
 class Site:

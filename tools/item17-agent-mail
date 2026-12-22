@@ -4,12 +4,13 @@
 #   item17-agent-mail install --operator LOGIN   add the mailbox and its agent-mail door, then TEST it
 #   item17-agent-mail uninstall --operator LOGIN remove them; messages and files stay in /var/lib/<prefix>-agent-mail
 #   item17-agent-mail off | on | status          kill switch and waiting messages
-# Simulation (tests): SIMULATE=1 ROOT=<a temp dir you own> writes every file under ROOT, reads answers from stdin and
-# prints the commands that would change the running system instead of running them.
+#   item17-agent-mail workloads                  start the relay for Kubernetes pods ([kubernetes] in site.toml)
+# Simulation (tests, not for workloads): SIMULATE=1 ROOT=<a temp dir you own> writes every file under ROOT, reads
+# answers from stdin and prints the commands that would change the running system instead of running them.
 set -euo pipefail
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 
-usage() { sed -n '3,6p' "$0" | sed 's/^# //' >&2; exit 2; }
+usage() { sed -n '3,7p' "$0" | sed 's/^# //' >&2; exit 2; }
 fail() { echo "agent mail: $*" >&2; exit 1; }
 [[ $# -ge 1 ]] || usage
 mode=$1; shift
@@ -72,8 +73,44 @@ PY
         fi
         exit ;;
     install|uninstall) [[ -n $operator ]] || usage ;;
+    workloads) ;;
     *) usage ;;
 esac
+
+if [[ $mode == workloads ]]; then
+    [[ -z $R ]] || fail 'workloads has no simulation mode'
+    [[ -f $door ]] || fail 'install agent mail first'
+    api=$(cd -- "$fw" && /usr/bin/python3 -IB -c '
+import sys; sys.path.insert(0, "."); from urllib.parse import urlsplit; from common import workload
+c = workload.cluster(); sys.exit("no [kubernetes] api in site.toml") if c is None else print(urlsplit(c.api).hostname)')
+    relay=$prefix-workload-relay
+    drop=$units/$prefix-mint.service.d/60-workloads.conf
+    cat <<EOF
+Plan:
+  1. Let the mint reach the Kubernetes API at $api (TokenReview); add the drop-in $drop.
+  2. Add the system account $relay and the service $units/$relay.service, which serves pods on [kubernetes] listen.
+  3. Restart the mint, the gate and the relay, then TEST: the relay answers a request without a token with 401.
+Undo: systemctl disable --now $relay; rm $drop $units/$relay.service /etc/sysusers.d/$relay.conf; restart the mint.
+EOF
+    ask 'Go ahead? [y/N] '
+    [[ $answer == [yY] ]] || exit 3
+    install -d -m 0755 "${drop%/*}"
+    printf '[Service]\nRestrictAddressFamilies=AF_UNIX AF_INET AF_INET6\nIPAddressAllow=%s\n' "$api" >"$drop"
+    fill workload-relay.conf >"/etc/sysusers.d/$relay.conf"
+    fill workload-relay.service >"$units/$relay.service"
+    chmod 0644 "$drop" "/etc/sysusers.d/$relay.conf" "$units/$relay.service"
+    systemd-sysusers "/etc/sysusers.d/$relay.conf"
+    systemctl daemon-reload
+    systemctl restart "$prefix-mint.service" "$prefix-gate.service"
+    systemctl enable --now "$relay.service"
+    sleep 1
+    listen=$(cd -- "$fw" && /usr/bin/python3 -IB -c '
+import sys; sys.path.insert(0, "."); from common import config; print(config.site().v("kubernetes", "listen"))')
+    code=$(curl -sk -o /dev/null -w '%{http_code}' -X POST "https://$listen/agent-mail/v1/agents")
+    [[ $code == 401 ]] || fail "TEST failed: the relay answered $code, not 401 (journalctl -u $relay)"
+    echo 'PASS: the workload relay is up. Enroll pods in [kubernetes.workloads] (docs/agent-mail.md).'
+    exit
+fi
 
 if [[ $mode == uninstall ]]; then
     echo "Remove the agent-mail door and the mailbox service. Messages and files stay in $state."

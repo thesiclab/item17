@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from common import doors as catalog, paths, tokens  # noqa: E402
+from common import doors as catalog, paths, tokens, workload  # noqa: E402
 from manifest.schema import Manifest, ManifestError, ManifestIndex, load_dir  # noqa: E402
 
 
@@ -101,6 +101,9 @@ def generate(manifests: dict[str, Manifest], *, doors: dict[str, catalog.Door] |
             if row.allows(None):
                 allowed = [*allowed, f'(jwt.sub == {json.dumps(catalog.subject())} && '
                            f'jwt.req_wl == {json.dumps(catalog.SESSION_UNIT)} && jwt.uid > 0)']
+            if "workloads" in row.users:
+                allowed = [*allowed, f'(jwt.sub.startsWith({json.dumps(tokens.sub_prefix() + workload.PREFIX)}) && '
+                           f'jwt.req_wl == {json.dumps(workload.UNIT)} && jwt.uid > 0)']
             condition = (f'jwt.scope.matches({scope}) && ({" || ".join(allowed)}) && '
                          f'{json.dumps(row.id)} in jwt.tctx[{key}].rows && '
                          f'jwt.drev[{key}] == {json.dumps(version)}') if allowed else "false"
