@@ -236,7 +236,7 @@ class InstallerTest(unittest.TestCase):
         self.assertEqual(source.stat().st_ino, inode)
         self.assertEqual(list(source.parent.iterdir()), [source])
         self.assertEqual(installer.sweep(self.home), [])
-        tag = stage.call_args.args[1]
+        tag, = stage.call_args.args[1]
         backup = stage.call_args.kwargs["payload"][1]
         with patch("cli.install_host.secret_stage", return_value=(0, backup)), patch("cli.key_migrate.confirm", return_value=True):
             self.assertEqual(key_migrate.undo(self.home, tag, profile="item17"), 0)

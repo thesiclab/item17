@@ -97,7 +97,7 @@ def migrate(home, finding, definition, *, profile):
                              "after": base64.b64encode(replacement).decode()}).encode()
         print(f"Move {display(finding)}. Replace the assignment with a reference to {tool}.")
         print("The old app will no longer receive this environment value. Reconfigure it to call the reviewed door.", flush=True)
-        rc, _ = install_host.secret_stage("secure", tag, profile=profile, payload=(proposal, backup, value))
+        rc, _ = install_host.secret_stage("secure", [tag], profile=profile, payload=(proposal, backup, value))
         if rc:
             return rc
         print(f"Encrypted undo saved: item17 secure --undo {tag}", flush=True)
@@ -136,7 +136,7 @@ def undo(home, tag, *, profile):
     print("Restore the original source assignment from the encrypted migration undo. The door stays installed.", flush=True)
     if not confirm():
         return 3
-    rc, data = install_host.secret_stage("undo-read", tag, profile=profile, capture=True)
+    rc, data = install_host.secret_stage("undo-read", [tag], profile=profile, capture=True)
     if rc:
         return rc
     try:
