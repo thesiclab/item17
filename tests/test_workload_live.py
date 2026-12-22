@@ -79,7 +79,7 @@ class WorkloadMailLive(unittest.TestCase):
         self.daemon(relay.serve_forever)
         self.addCleanup(relay.server_close)
         self.addCleanup(relay.shutdown)
-        self.relay, self.ca = relay.server_address, ssl.create_default_context(cafile=str(cert))
+        self.relay, self.tls = relay.server_address, ssl.create_default_context(cafile=str(cert))
         self.gate_sock = gate_sock
         self.assertTrue(all(wait_for(p) for p in (mail_sock, refresh_sock, gate_sock)))
         self.wait_port(port, proc, tmp / "agw.log")
@@ -100,7 +100,7 @@ class WorkloadMailLive(unittest.TestCase):
 
     def pod(self, account, op, args):
         """What a pod's relay sidecar sends: the projected token and the request, nothing else."""
-        conn = http.client.HTTPSConnection(*self.relay, context=self.ca, timeout=30)
+        conn = http.client.HTTPSConnection(*self.relay, context=self.tls, timeout=30)
         try:
             conn.request("POST", f"/agent-mail/v1/{op}", json.dumps(args),
                          {"Authorization": f"Bearer {self.cluster.token(account)}", "Content-Type": "application/json"})
