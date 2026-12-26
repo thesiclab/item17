@@ -13,7 +13,7 @@ import unittest
 from argparse import Namespace
 from unittest.mock import patch
 
-from cli import native
+from cli import native, notice
 from common import doors, tokens
 from tests.test_doors import definition
 
@@ -92,6 +92,15 @@ native.main(["install", "--help"], repo=Path.cwd())
                 self.root.chmod(mode)
                 with self.assertRaisesRegex(ValueError, "expected private"):
                     native._open_lock_directory(self.root, owner, group)
+
+    def test_direct_install_shows_the_beta_notice_once_before_the_question(self):
+        out = self.run_native("install", "--gateway", self.gateway, "--decline-code", "3", expected=3, answer="n")
+        self.assertEqual(out.count(notice.TEXT), 1)
+        self.assertLess(out.index(notice.TEXT), out.index("Go ahead? [y/N]"))
+        self.assertFalse(self.etc.exists())
+        # item17 install shows the notice itself and passes the release version.
+        self.assertNotIn(notice.TEXT, self.run_native("install", "--gateway", self.gateway, "--release-version", "v9.8.7"))
+        self.assertNotIn(notice.TEXT, self.run_native("uninstall", installed=True))
 
     def test_reenrollment_rejects_previous_door_revision(self):
         self.run_native("install", "--gateway", self.gateway)

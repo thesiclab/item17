@@ -13,7 +13,7 @@ import subprocess
 import sys
 import tempfile
 
-from cli import install_host, key_scan, layout
+from cli import install_host, key_scan, layout, notice
 
 CLIENTS = ("trailcam", "hermes")
 COMPONENTS = ("mint", "gate", "agentgateway", "credstore", "jobs")
@@ -400,6 +400,7 @@ def main(argv=None, *, root=Path("/"), home=None):
             from cli import connections
             return connections.show(root, home)
         if args.action == "install":
+            notice.show()
             from cli import setup_page
             if setup_page.wanted(args):
                 rc = setup_page.run(root, home, args.client)

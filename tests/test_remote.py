@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from cli import installer, remote
+from cli import installer, notice, remote
 
 ORIGIN = "https://approve.example.org"
 CODE = ORIGIN + "/e/" + "a" * 22
@@ -109,7 +109,7 @@ class RemoteTest(unittest.TestCase):
             self.assertEqual(self.pair()[0], 1)
         self.assertFalse(installer.client_record(self.home, "hermes").exists())
         rc, out, err = self.pair()
-        self.assertEqual((rc, err), (0, ""))
+        self.assertEqual((rc, err), (0, notice.TEXT))
         self.assertNotIn(CODE, out)
         self.assertNotIn(CODE, remote.pairing_path(self.home).read_text())
         self.assertEqual(json.loads(installer.client_record(self.home, "hermes").read_text()),

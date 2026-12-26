@@ -14,7 +14,7 @@ import sys
 import tempfile
 import tomllib
 
-from cli import credential_status, preflight
+from cli import credential_status, notice, preflight
 from cli import layout as profile
 from cli.script import Bundle
 from common import config, paths
@@ -190,7 +190,7 @@ def framework_files(repo):
                  "tools/newjob", "tools/jobctl", "tools/jobctl.py", "cli/door.py", "cli/native.py", "cli/klass.py",
                  "cli/script.py", "cli/preflight.py", "cli/credential_status.py",
                  "cli/installer.py", "cli/install_host.py", "cli/key_scan.py", "cli/key_migrate.py", "cli/remote.py",
-                 "cli/layout.py", "cli/connections.py",
+                 "cli/layout.py", "cli/connections.py", "cli/notice.py",
                  "install/client_stamp.py", "install/native_runtime.py", "install/negtest_rules.py",
                  "install/reseal_credential.py", "install/render.py", "templates/install/trailcam-native.toml"):
         yield repo / name
@@ -1224,6 +1224,8 @@ def main(argv=None, *, repo):
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             if a.action == "install":
+                if not a.release_version:  # item17 install passes it and has already shown the notice
+                    notice.show()
                 s, site_config = install_site(repo, a.operator, a.site, a.prefix)
             else:
                 s = config.loads(profile.site_text(repo, a.operator, a.prefix))
