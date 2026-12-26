@@ -3,6 +3,7 @@
 ## Unreleased
 
 - `item17 install` and `item17-native install` print a short beta notice on stderr before the plan and the first question. The site shows it beside the install commands ([#262](https://github.com/thesiclab/item17/issues/262)).
+- The browser setup page shows the beta notice above the first question ([#265](https://github.com/thesiclab/item17/issues/265)).
 
 ## 0.4.0 (2026-12-22)
 

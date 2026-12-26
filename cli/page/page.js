@@ -105,6 +105,8 @@
     [...rail.children].forEach((li, i) => { li.className = RAIL[target.dataset.rail[i]] || ''; });
     target.querySelectorAll('button[data-choice]').forEach(b => { b.disabled = final; });
     if (changed) {
+      // The beta notice stays until the first question is answered.
+      if (current && current.querySelector('[data-choice]')) document.getElementById('notice').hidden = true;
       current = target;
       document.title = (target.querySelector('h1') || {}).textContent + ' · Item 17 setup';
       const focus = target.querySelector('[autofocus]');
