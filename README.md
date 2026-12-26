@@ -2,6 +2,18 @@
 
 Item 17 gives an operator and unattended jobs controlled access to external services without handing them the services' credentials. It installs no doors, jobs, or service credentials by default.
 
+## Beta software
+
+This software is in beta. It may contain bugs, behave unexpectedly, or change between releases. Using it may interrupt your work or cause data loss. Test it in an isolated environment with non-sensitive data, keep backups, and don’t rely on it for critical workloads.
+
+Item 17 has not undergone an independent external security audit. Do not treat its isolation features as a guarantee of security.
+
+The software is provided “as is” under the open-source [license](LICENSE) included with this release. We don’t promise that it will be error-free, secure, or suitable for your particular use. The license explains the warranty disclaimers and limits on liability for losses arising from use of the software, to the extent permitted by applicable law.
+
+This notice does not change your open-source license rights, limit rights or remedies that the law does not allow us to limit, or override commitments in a separate written agreement.
+
+## Quick start
+
 1. [Install Item 17 standalone or with an agent](docs/trailcam-native.md).
 2. [Define and install a door](docs/doors.md) for a service you want to reach.
 3. [Grant a job access](docs/agent-jobs.md) to the rows it needs, or allow the operator to use the door interactively.
