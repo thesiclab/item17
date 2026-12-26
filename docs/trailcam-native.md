@@ -24,14 +24,13 @@ For a reviewed numbered tag, `tools/build-item17-installer vX.Y.Z OUTPUT_DIRECTO
 
 ## Existing Trailcam native installer
 
-On a supported Linux x64 host with Trailcam installed, run these commands as the operator who will use Item 17:
+On a supported Linux x64 host with Trailcam installed, run this command as the operator who will use Item 17:
 
 ```sh
-trailcam item17 prepare
 trailcam item17 install
 ```
 
-`prepare` downloads and verifies the pinned assets without elevation; it is optional because `install` also prepares them. `install` uses `sudo` to stage the verified native installer. Review the plan before confirming. The installer shows the verification and undo steps. A fresh installation has no doors, jobs, or service credentials.
+It downloads the pinned Item 17 installer, checks its SHA-256 and runs it as your user. Setup asks for admin rights through the system password window, or with `sudo` in the terminal. Review the plan before confirming. The installer shows the verification and undo steps. A fresh installation has no doors, jobs, or service credentials.
 
 The host needs systemd 255 or newer running as PID 1, Linux 6.5 or newer, cgroup v2, nftables, and system Python 3.11 or newer with cryptography and PyJWT.
 
