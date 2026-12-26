@@ -1,15 +1,17 @@
 """The browser setup page answers only its own account's page and drives the same install steps as the terminal."""
+import html
 import http.client
 import json
 import os
 from pathlib import Path
+import re
 import tempfile
 import threading
 import unittest
 from argparse import Namespace
 from unittest.mock import patch
 
-from cli import installer, setup_page
+from cli import installer, notice, setup_page
 
 
 class PageServerTest(unittest.TestCase):
@@ -47,6 +49,11 @@ class PageServerTest(unittest.TestCase):
         self.assertEqual(self.answer(own, {"seq": self.page.seq - 1, "choice": "yes"}), 409)  # a stale screen
         self.assertEqual(self.answer(own), 200)
         self.assertEqual(self.page.answer, ("yes", {}))
+
+    def test_beta_notice_is_on_the_page_before_the_first_question(self):
+        before = self.request("GET", self.base)[1].decode().split("data-choice", 1)[0]
+        text = " ".join(html.unescape(re.sub(r"<[^>]*>", " ", before)).split())
+        self.assertIn(" ".join(notice.TEXT.split()), text)
 
     def test_other_websites_cannot_read_or_drive_the_page(self):
         self.page.show("plan")

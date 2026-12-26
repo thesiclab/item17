@@ -6,11 +6,13 @@ socket owned by this account and, to change anything, come from the page's own o
 system password window (pkexec), so the password never passes through the page.
 """
 
+import html
 import http.server
 import json
 import os
 from pathlib import Path
 import platform
+import re
 import secrets
 import shutil
 import socket
@@ -20,7 +22,7 @@ import threading
 import time
 import tomllib
 
-from cli import install_host, installer, layout
+from cli import install_host, installer, layout, notice
 from common.peer import accepting_uid
 
 REPO = Path(__file__).resolve().parents[1]
@@ -92,6 +94,12 @@ def computer_checks():
               f"127.0.0.1:{port} " + ("free (gateway)" if holder is None else f"in use by {holder or 'unknown'}"),
               "pkexec " + ("found" if os.path.exists(install_host.PKEXEC) else "missing, sudo in the terminal")]
     return items, detail
+
+
+def notice_html():
+    """The terminal's beta notice, with its two addresses on their own lines as links."""
+    return re.sub(r"\n([\w ]+: )(https://\S+)", r'<br>\1<a href="\2" target="_blank">\2</a>',
+                  html.escape(notice.TEXT.strip()))
 
 
 def tilde(path, home):
@@ -322,6 +330,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         body = path.read_bytes()
         if name == "":
             body = body.replace(b"<!--LOCKUP-->", (REPO / "site/siclab-lockup-currentcolor.svg").read_bytes())
+            body = body.replace(b"<!--NOTICE-->", notice_html().encode())
         self.reply(200, body, kind)
 
     def do_POST(self):

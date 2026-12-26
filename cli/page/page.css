@@ -97,7 +97,7 @@ summary { cursor: pointer; color: var(--muted); font-size: 14px; }
 .summary { display: grid; grid-template-columns: 150px 1fr; gap: 0; margin: 18px 0; }
 .summary dt, .summary dd { margin: 0; padding: 10px 0; border-top: 1px solid var(--rule); }
 .summary dt { color: var(--muted); }
-.note { font-size: 14px; color: var(--muted); border-left: 3px solid var(--rule); padding-left: 12px; margin: 16px 0; }
+.note { font-size: 14px; color: var(--muted); border-left: 3px solid var(--rule); padding-left: 12px; margin: 16px 0; overflow-wrap: anywhere; }
 
 
 /* product page states */
