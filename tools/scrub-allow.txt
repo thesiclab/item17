@@ -23,6 +23,8 @@ site/*.html	11	item17.thesiclab.ai	public analytics domain on the script tag
 site/*.html	11	3b03572a26cc	last segment of the public Umami website UUID, not a MAC address
 site/pricing.html	*	sales@thesiclab.ai	public lab mailbox for pricing inquiries
 site/_headers	2	item17.thesiclab.ai	public same-origin analytics collector in CSP
+site/.well-known/security.txt	1	security@thesiclab.ai	public security contact
+site/.well-known/security.txt	4	item17.thesiclab.ai	the file's own public URL
 site/fonts/archivo-OFL.txt	5	scripts.sil.org	unmodified Archivo license
 site/fonts/martian-mono-OFL.txt	5	scripts.sil.org	unmodified Martian Mono license
 site/fonts/archivo.woff2	0	sha256:e3a28eade21a900c7155a247757f4b2834c07bb7ef07ad7efa55cebaac1e8f5e	Archivo from the approved SiC Lab identity

@@ -5,3 +5,5 @@
   Referrer-Policy: no-referrer
   Permissions-Policy: camera=(), microphone=(), geolocation=()
   Strict-Transport-Security: max-age=31536000
+/.well-known/security.txt
+  Content-Type: text/plain; charset=utf-8

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import worker from './index.mjs';
 
@@ -94,6 +95,13 @@ test('other paths go to ASSETS without changing the request or response', async 
     } } };
     assert.equal(await worker.fetch(request, env), asset);
   }
+});
+
+test('the site publishes its security contact as UTF-8 plain text', async () => {
+  const root = new URL('../site/', import.meta.url);
+  assert.match(await readFile(new URL('.well-known/security.txt', root), 'utf8'), /^Contact: mailto:/m);
+  const headers = await readFile(new URL('_headers', root), 'utf8');
+  assert.match(headers, /^\/\.well-known\/security\.txt\r?\n\s+Content-Type: text\/plain; charset=utf-8\r?$/m);
 });
 
 test('collector rejects other methods without fetching', async (t) => {
