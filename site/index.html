@@ -42,6 +42,7 @@
           <p class="lede">Your agent’s scheduled jobs read untrusted text. A hijacked job should not get your keys or reach your NAS.</p>
           <p>Item 17 gives each job class (one kind of job and what it may do, defined in a TOML file) its own Linux user. By default, a class has a private network and one way out: a gateway that adds its own API key outside the job.</p>
           <p class="subtle">Some jobs still hold a key of their own or use the host network. <a href="proof.html#limits">Read the limits</a>.</p>
+          <p class="subtle">Item 17 has not undergone an independent external security audit. Do not treat its isolation features as a guarantee of security.</p>
           <div class="actions">
             <a class="button primary" href="start.html">Install Item 17</a>
             <a class="button" href="doors.html">Add a door</a>

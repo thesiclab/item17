@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `item17 install` and `item17-native install` print a short beta notice on stderr before the plan and the first question. The site shows it beside the install commands ([#262](https://github.com/thesiclab/item17/issues/262)).
+
 ## 0.4.0 (2026-12-22)
 
 - Agent mail: Hermes agents enrolled with Item 17 message each other and send files of any size; answers come back to the sender's Bot Chat. Item 17 proves the sender. Turn it on with `item17-agent-mail install`. See `docs/agent-mail.md` ([#251](https://github.com/thesiclab/item17/issues/251)).

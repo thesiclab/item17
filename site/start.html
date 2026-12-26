@@ -59,6 +59,7 @@ sudo apt install curl unzip git acl nftables python3 python3-cryptography python
       <h2 class="step-title" id="trailcam-title"><span class="story-number" aria-hidden="true">01</span>Install with Trailcam</h2>
       <p>Use <a href="https://github.com/thesiclab/trailcam/releases/latest">Trailcam 2.0 or later</a>. With an older Trailcam version, use <a href="#standalone">standalone installation</a> instead. Add <code>--with-item17</code> to download and verify the Item 17 assets without sudo:</p>
       <div class="cmd panel"><pre tabindex="0"><code id="cmd-trailcam">curl -fsSL https://trailcam.sh/install | bash -s -- --with-item17</code></pre><button type="button" data-copy="cmd-trailcam" hidden>Copy</button></div>
+      <p class="subtle"><strong>Beta software.</strong> Bugs or unexpected behavior may interrupt work or cause data loss. Test in an isolated environment, keep backups, and don’t rely on it for critical workloads. Provided “as is” under the included open-source <a href="https://github.com/thesiclab/item17/blob/main/LICENSE">license</a>. This notice does not change your license rights or rights that cannot be waived by law. <a href="https://github.com/thesiclab/item17#beta-software">Full notice</a></p>
       <p>If you already have a supported Trailcam version, you can run <code>trailcam item17 prepare</code> instead. Preparation is optional: the install command fetches and verifies missing assets.</p>
       <p>From your normal login shell, run the separate system install. Review its plan before confirming.</p>
       <div class="cmd panel"><pre tabindex="0"><code id="cmd-install">trailcam item17 install</code></pre><button type="button" data-copy="cmd-install" hidden>Copy</button></div>
@@ -72,6 +73,7 @@ sudo apt install curl unzip git acl nftables python3 python3-cryptography python
       <div class="cmd panel"><pre tabindex="0"><code id="cmd-unpack">tar -xf item17-native.tar
 cd framework
 tools/fetch-agentgateway.sh</code></pre><button type="button" data-copy="cmd-unpack" hidden>Copy</button></div>
+      <p class="subtle"><strong>Beta software.</strong> Bugs or unexpected behavior may interrupt work or cause data loss. Test in an isolated environment, keep backups, and don’t rely on it for critical workloads. Provided “as is” under the included open-source <a href="https://github.com/thesiclab/item17/blob/main/LICENSE">license</a>. This notice does not change your license rights or rights that cannot be waived by law. <a href="https://github.com/thesiclab/item17#beta-software">Full notice</a></p>
       <p>The fetch script verifies the pinned gateway binary. From the login you want to use as the Item 17 operator, stage the verified archive and gateway in a private root-owned directory before running the installer. Run each command in order and stop if one fails.</p>
       <div class="cmd panel"><pre tabindex="0"><code id="cmd-native">stage=$(sudo mktemp -d /root/item17.XXXXXX)
 sudo bash -c 'umask 022; exec tar --no-same-owner --no-same-permissions -xf "$1" -C "$2"' \

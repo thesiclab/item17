@@ -7,12 +7,13 @@ from pathlib import Path
 import pwd
 import sqlite3
 import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
 
-from cli import installer, key_migrate
+from cli import installer, key_migrate, notice
 
 
 class InstallerTest(unittest.TestCase):
@@ -106,6 +107,20 @@ class InstallerTest(unittest.TestCase):
         self.assertEqual(json.loads(installer.client_record(self.home, "hermes").read_text()),
                          {"schema": 1, "client": "hermes"})
         self.assertFalse(installer.warning_path(self.home).exists())
+
+    def test_beta_notice_precedes_the_question_and_stays_off_stdout(self):
+        self.host("trailcam", "v9.8.7")
+        shown = []
+
+        def decline(*_):
+            shown.append(sys.stderr.getvalue())
+            return False
+
+        with patch("cli.installer.confirm", side_effect=decline):
+            rc, stdout, _ = self.invoke("install", "--client", "hermes", "--terminal")
+        self.assertEqual((rc, shown), (3, [notice.TEXT]))
+        self.assertNotIn("Beta software", stdout)
+        self.assertEqual(self.invoke("status", "--json")[2], "")
 
     def test_interrupted_host_onboarding_resumes_without_reinstalling(self):
         self.host("trailcam", "v9.8.7")

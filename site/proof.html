@@ -94,6 +94,7 @@ summary ... 20 ok, 89 refused, 0 FAIL</code></pre>
     <!-- docs/limits.md §§1, 3, 4, 9; README.md Status. -->
     <h2 id="limits-title">Where job isolation stops</h2>
     <p>Outside text (a page, mail, pull request or chat message) that reaches a scheduled job, or a parser bug while reading it, can hand an attacker control over what that job does next. Item 17 limits the job to its own uid, its own state, explicitly granted inputs, and the door operations it is granted. It does not protect against root on the box, kernel or systemd bugs, misuse of the job’s own allowed operations, or what a model decides.</p>
+    <p class="subtle">Item 17 has not undergone an independent external security audit. Do not treat its isolation features as a guarantee of security.</p>
     <p><strong>Out of scope:</strong> multi-host setups, containers, other distributions (untested), isolating accounts that can already become root, judging request meaning, and filtering responses.</p>
     <!-- Item 32 status from the operator; behavior and limits from skeptic review §§1–2 and growth review §roadmap. -->
     <article class="panel operator">
