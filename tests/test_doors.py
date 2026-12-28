@@ -5,9 +5,10 @@ import unittest
 from contextlib import redirect_stdout
 from io import StringIO
 from pathlib import Path
+from unittest.mock import patch
 
 from cli import door as door_cli
-from common import config, doors, tokens
+from common import config, doors, paths, tokens
 
 
 def definition():
@@ -140,11 +141,31 @@ class DoorV2(unittest.TestCase):
             with self.subTest(pattern=pattern), self.assertRaisesRegex(doors.DoorError, "match"):
                 match(pattern)
 
+    def test_match_patterns_have_a_bounded_cost(self):
+        def match(pattern):
+            return with_rules({"query": {"a": {"match": pattern}}})
+
+        for pattern in ("[a-z0-9.]{1,64}@[a-z0-9.]{1,255}", "[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}", "[!-~]{0,4096}"):
+            with self.subTest(pattern=pattern):
+                match(pattern)
+        for pattern in ("[a-z]{1,1365}[a-z]{1,1365}[a-z]{1365}[0-9]", "[a-z]{1,1000}[a-z]{1,1000}[0-9]",
+                        "[a-z]{1,2000}[a-z]{2000}[0-9]"):
+            with self.subTest(pattern=pattern), self.assertRaisesRegex(doors.DoorError, "too many steps"):
+                match(pattern)
+
+    def test_rules_cannot_list_the_credential_parameter(self):
+        key = {"type": "query", "param": "api_key", "credential": "reader"}
+        with self.assertRaisesRegex(doors.DoorError, "query.api_key"):
+            with_rules({"query": {"api_key": {"text": 10, "optional": True}}}, auth=key)
+        with_rules({"query": {"page": {"text": 10}}}, auth=key)
+
     def test_rules_cannot_list_a_header_that_is_not_the_callers(self):
         def listed(name, **changes):
             return with_rules({"headers": {name: {"text": 10}}}, **changes)
 
         listed("x-version")
+        with patch.object(paths, "PREFIX", "example"), self.assertRaisesRegex(doors.DoorError, "x-example-other"):
+            listed("x-example-other")
         listed("authorization", auth={"type": "none"})
         key = {"type": "header", "header": "X-Api-Key", "credential": "reader"}
         for name, changes in (("X-Version", {}), ("host", {}), ("content-length", {}), ("transfer-encoding", {}),

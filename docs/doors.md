@@ -55,7 +55,7 @@ Every key is optional. `"rules": {}` allows no query and no body.
 | `max_bytes` | Largest body: at most 8388608 (8 MiB), or the door's own upload limit with `"body": "any"` | 1048576 (1 MiB) |
 | `no_secrets` | `true` refuses a query or body with text that looks like a key. Not possible with `"body": "any"` | off |
 | `query` | Named fields, or `"any"` | no query allowed |
-| `headers` | More headers to pass on, by lower-case name, each with an allowed value. Not the credential's header, `Host`, length, connection or Item 17 headers. `authorization` only with `auth.type` `none` | only the usual headers pass |
+| `headers` | More headers to pass on, by lower-case name, each with an allowed value. Not the credential's header, `Host`, length, connection or Item 17 headers. `authorization` only with `auth.type` `none`. The Kubernetes workload relay passes on only `Content-Type` and `Accept`: a row that requires another listed header refuses workloads, and an optional one is dropped | only the usual headers pass |
 | `body` | `{"json": <allowed value>}`, or `"any"`, which checks only the size | no body allowed |
 
 | Allowed value | Accepts |
@@ -70,7 +70,7 @@ Every key is optional. `"rules": {}` allows no query and no body.
 
 A named field or header is required unless it has `"optional": true`. Query fields and headers are text, so they cannot use `list` or `fields`, and `in` takes texts only.
 
-`match` is a small part of regular expressions: single characters or `[...]` sets, each with an optional `{n}` or `{n,m}`. Write a special character with a backslash. At most two parts can have a variable length, and the whole text can have at most 4096 characters.
+`match` is a small part of regular expressions: single characters or `[...]` sets, each with an optional `{n}` or `{n,m}`. Write a special character with a backslash. At most two parts can have a variable length, and the whole text can have at most 4096 characters. `door add` also refuses a pattern that takes too many steps to check, such as two long ranges in a row or a long range before a long fixed part.
 
 The gate also refuses content that a service could read in a second way:
 

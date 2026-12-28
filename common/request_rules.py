@@ -16,7 +16,8 @@ from common.secret_shapes import secret_shaped
 DEFAULT_BYTES = 1024 * 1024
 READ_BYTES = 8 * 1024 * 1024  # the largest body the gate reads as JSON
 DEPTH = 64
-MATCH_LENGTH = 4096  # the longest text a `match` can accept; with two variable parts this also bounds its cost
+MATCH_LENGTH = 4096  # the longest text a `match` can accept
+MATCH_STEPS = 128  # the most steps a `match` may need per character, so its cost grows with the body and not faster
 KEYS = {"max_bytes", "no_secrets", "query", "headers", "body"}
 LATER_BODIES = ("mcp", "rpc", "graphql")
 VALUES = {"in": set(), "match": set(), "text": set(), "int": set(), "list": {"size"}, "fields": {"more"}, "any": set()}
@@ -130,15 +131,23 @@ def _range(value, where: str, least: int | None = None) -> None:
 
 def _pattern(pattern, where: str) -> None:
     at = longest = variable = 0
+    parts = []
     while isinstance(pattern, str) and (part := PART.match(pattern, at)):
         at = part.end()
-        low, high = part.groups()
-        longest += int(high or low or 1)
-        variable += high is not None and int(high) != int(low)
+        low = int(part[1] or 1)
+        high = int(part[2] or low)
+        parts.append((low, high))
+        longest += high
+        variable += high != low
     if not at or at != len(pattern):
         raise RuleError(f"{where}.match: expected characters or [sets], each with an optional {{n}} or {{n,m}}")
     if variable > 2 or longest > MATCH_LENGTH:
         raise RuleError(f"{where}.match: at most two parts of variable length and {MATCH_LENGTH} characters in all")
+    steps = 1
+    for low, high in reversed(parts):  # each length a part can have may try everything after it again
+        steps = high + (high - low + 1) * steps
+    if steps > MATCH_STEPS * max(longest, 1):
+        raise RuleError(f"{where}.match: takes too many steps; use smaller ranges or a shorter text after them")
     try:
         re.compile(pattern)
     except re.error as e:
