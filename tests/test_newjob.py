@@ -51,6 +51,12 @@ class Grants(unittest.TestCase):
         m = schema.parse(data)
         self.assertEqual(m.tctx()["anthropic"]["params"], data["routes"]["anthropic"])
 
+    def test_job_rules_are_refused_until_they_are_enforced(self):
+        data = job()
+        data["routes"]["reports"]["rules"] = {}
+        with self.assertRaisesRegex(schema.ManifestError, "job rules are not supported yet"):
+            schema.parse(data)
+
     def test_forward_reaches_a_tailnet_address_only_when_the_site_lists_it_alone(self):
         def forward(cidrs, address, to=None):
             data = job() | {"sandbox": {"forward": {"peer": {"to": to or f"{address}:443", "allow": [address]}}}}

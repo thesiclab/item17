@@ -294,7 +294,9 @@ def door_version(door) -> str:
     policy = [door.name, door.upstream, [auth.type, auth.credential, auth.header, auth.prefix, auth.param],
               sorted(door.users),
               sorted((r.id, sorted(r.methods), r.exact, r.prefix, r.tier, None if r.users is None else sorted(r.users),
-                      *([] if r.pattern is None else [r.pattern]))  # only when set, so other doors keep their version
+                      # Only when set, so other doors keep their version. A pattern starts with /, rules with {.
+                      *([] if r.pattern is None else [r.pattern]),
+                      *([] if r.rules is None else [json.dumps(r.rules, sort_keys=True)]))
                      for r in door.rows)]
     if door.enrollment_id is not None:
         policy.append(door.enrollment_id)
