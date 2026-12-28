@@ -10,7 +10,7 @@ import socket
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from item17_client import env_name, header_name
+from item17_client import env_name, header_name, prefix
 
 ENV = env_name("GW")
 GATE = env_name("GATE_SOCKET")
@@ -18,6 +18,11 @@ HOP_HEADER = header_name("Hop")
 TOKEN_HEADER = header_name("Token")
 MAX_BODY = 4 * 1024 * 1024
 DOOR = re.compile(r"[a-z][a-z0-9-]{0,30}")
+HEADER_NAME = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
+HEADER_VALUE = re.compile(r"[ -~]*")
+# Host, length and connection headers belong to the client.
+OWN_HEADERS = frozenset({"connection", "content-length", "host", "keep-alive", "proxy-authenticate",
+                         "proxy-authorization", "proxy-connection", "te", "trailer", "transfer-encoding", "upgrade"})
 
 
 class Refused(Exception):
@@ -63,12 +68,37 @@ def _conn(timeout, headers):
     return UnixHTTPConnection(gate, timeout)
 
 
+def check_headers(headers: dict[str, str], own: str = prefix()) -> None:
+    """Raise ValueError for a header a caller may not set. The gate decides which of the others pass on."""
+    for name, value in headers.items():
+        if not HEADER_NAME.fullmatch(name):
+            raise ValueError("a header name has a character that is not allowed")
+        if name.lower() in OWN_HEADERS or name.lower().startswith(("x-item17-", f"x-{own}-")):
+            raise ValueError(f"header {name} cannot be set by the caller")
+        if not HEADER_VALUE.fullmatch(value):
+            raise ValueError(f"the value of header {name} has a character that is not allowed")
+
+
+def parse_headers(lines: list[str]) -> dict[str, str]:
+    """The headers of repeated `--header 'Name: value'` options, with lower-case names."""
+    headers = {}
+    for line in lines:
+        name, colon, value = line.partition(":")
+        if not colon:
+            raise ValueError("--header expects 'Name: value'")
+        if name.lower() in headers:
+            raise ValueError("the same --header name was given twice")
+        headers[name.lower()] = value.strip(" \t")
+    return headers
+
+
 def request(door: str, method: str, path: str, *, body: bytes | None = None,
             headers: dict[str, str] | None = None, timeout: float = 30) -> tuple[int, dict[str, str], bytes]:
     """Return (upstream status, headers, bytes), or raise Refused for a local refusal. Never retries."""
     if not DOOR.fullmatch(door) or not path.startswith("/") or path.startswith("//") or "#" in path:
         raise ValueError("expected a door name and an absolute path with an optional query")
-    outbound = {k: v for k, v in (headers or {}).items() if k.lower() in ("accept", "content-type")}
+    outbound = dict(headers or {})
+    check_headers(outbound)
     outbound["Connection"] = "close"
     with closing(_conn(timeout, outbound)) as conn:
         try:

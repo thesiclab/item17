@@ -37,4 +37,6 @@ sudo /usr/local/lib/trailcam-fw/tools/item17-native door remove reports --operat
 
 An allowed operator can call the installed door with `item17-door reports GET /reports`. A request body comes from standard input and is sent as `application/json`; add `--content-type TYPE` for anything else.
 
+`--header 'Name: value'` sends one more header and can be repeated, for example `item17-door --header 'If-None-Match: "example"' reports GET /reports`. It replaces the command's own `Accept` or `Content-Type`. The job command `gw` has the same option, and `gw.request` takes a `headers` dictionary. The clients refuse the pass and approval headers and every other `X-Item17-…` or `X-<prefix>-…` header, `Host`, length and connection headers, and values with line breaks, control characters or non-ASCII text. The gate decides which of the other headers reach the service and drops the rest without an error.
+
 A version 1 declaration does not become a version 2 door by changing its version number: review the fixed destination, credential placement, callers, and each method/path/tier before adding a new definition.

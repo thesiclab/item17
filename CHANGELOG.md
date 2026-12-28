@@ -10,6 +10,7 @@
 - The wallet looks up an x402 seller's name once per request and connects to an address from that lookup ([#272](https://github.com/thesiclab/item17/issues/272)).
 - The wallet refuses an x402 seller when one of its addresses is assigned to the machine itself ([#277](https://github.com/thesiclab/item17/issues/277)).
 - A door file can set `max_body_bytes` to take uploads up to 50 MiB. Every other door keeps its limit. A large upload's slot is free again once the request has been sent. `item17-door` has a `--content-type` option. See `docs/doors.md` ([#282](https://github.com/thesiclab/item17/issues/282)).
+- The door clients send the extra headers a caller gives: `item17-door` and `gw` have a repeatable `--header 'Name: value'` option, and `gw.request` no longer drops headers. Pass, approval, host, length and connection headers are refused. The gate still passes on only the headers it knows ([#294](https://github.com/thesiclab/item17/issues/294)).
 - Job files accept a `[monitor]` table that tells your own watcher how long a job may go without a good run. Item 17 checks the table and does not watch the job itself ([#279](https://github.com/thesiclab/item17/issues/279)).
 - `[classes.release_data_binds]` can list exact read-only legacy data paths per class using release code roots.
   The paths still have to pass the normal sandbox bind rules and cannot be used as command or brief paths. A whole
