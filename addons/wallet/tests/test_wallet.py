@@ -93,6 +93,20 @@ class ConfigBoundary(unittest.TestCase):
         self.assertIn("block not found", stderr.getvalue())
         deploy.assert_not_called()
 
+    def test_setup_uses_the_same_error_text_for_every_rehearsal_failure(self):
+        path = "/v2/FAKE-PATH-KEY?token=FAKE-QUERY-KEY"
+        url = "https://rpc.example" + path
+        c = conf.parse({"rpc": url})
+        said = []
+        with patch.object(wallet_cli.setup, "anvil", return_value="anvil"), \
+                patch.object(wallet_cli.setup, "ForkNode") as node:
+            node.return_value.rpc.call.side_effect = evm.RpcError(f"HTTP error 403 for {url} : no access to {path}")
+            self.assertEqual(wallet_cli.setup.choose_module(c, said.append), "allowance")
+        out = "\n".join(said)
+        self.assertIn("HTTP error 403", out)
+        for part in ("rpc.example", "FAKE-PATH-KEY", "FAKE-QUERY-KEY"):
+            self.assertNotIn(part, out)
+
     def test_credential_directory_is_checked_before_encryption(self):
         self.directory.chmod(0o775)
         out = self.directory / "wallet-key"

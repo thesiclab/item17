@@ -148,7 +148,7 @@ def choose_module(c: confmod.Conf, say=print) -> str:
     try:
         failed = rehearse_roles(node.rpc, c, node.fund_token)
     except (evm.RpcError, evm.TxFailed, RuntimeError) as e:
-        failed = [f"the rehearsal itself failed: {e}"]
+        failed = [f"the rehearsal itself failed: {_without_address(str(e), c.rpc)}"]
     finally:
         node.close()
     if failed:

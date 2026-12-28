@@ -40,6 +40,7 @@ gas ETH. Then it waits for tomorrow's refill. Signed x402 payments expire after 
 
 `item17-wallet setup` (default `--module auto`) first rehearses the Roles rules on a local anvil fork of the chain
 with throwaway keys (Foundry's `anvil` on the box; without it, Roles is used without a rehearsal and setup says so).
+Foundry v1.1.0 or newer is needed, because setup passes a negative `--fork-block-number`.
 If any rule is not enforced, it installs the Safe Allowance Module instead and says why. Then the chain caps only
 the day (`day_cap + x402_daily`, one allowance); the allowlist and the per-payment cap are kept by the signer, and
 subscriptions are off (the module cannot tie an allowance to a payee).
