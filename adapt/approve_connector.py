@@ -58,6 +58,7 @@ NONCE_KEEP_S = 2 * SKEW_S + 5
 NONCE_MAX = 4096
 FRESH_S = 15                # a key report older than this is no key (the connector polls every 2 s)
 SYNC_STALE_S = 15           # an offer the touch service has not renewed for this long is dropped
+KEY_WAIT_S = 30             # the key waits this long for the touch: an offer with less time left is not handed out
 CONNECTORS_MAX_N = 4
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
 NONCE_RE = re.compile(r"^[A-Za-z0-9_-]{22}$")
@@ -183,7 +184,7 @@ class Relay:
         now = self.now()
         with self.lock:
             was = self.seen.pop(name, 0) > now
-            offer = self.offer if payload["key"] and self.offer and self.offer["until"] > now and \
+            offer = self.offer if payload["key"] and self.offer and self.offer["until"] - now >= KEY_WAIT_S and \
                 now - self.offer["at"] <= SYNC_STALE_S and self.offer["job"] != self.answered else None
             if payload["key"]:     # the connector does not poll while its key waits for the touch
                 self.seen[name] = offer["until"] if offer else now + FRESH_S

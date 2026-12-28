@@ -36,7 +36,7 @@ The enrolled YubiKey can stay plugged into the operator's own computer. A small 
 3. The key blinks, one touch signs the hash, and the connector sends the signature back.
 4. The touch service checks that signature against the enrolled key. Only then does it add its own. A signature from any other key is dropped.
 
-A key at the connector is asked first. A key plugged into the host works when no connector has one.
+A key at the connector is asked first. If that brings no valid signature, a key plugged into the host gets the next turn. With no key in the host, the connector is asked again. A key plugged into the host also works when no connector has one.
 
 The connector signs each call with its own key, and the approval page answers it only from an address in `[approve] operator_devices`. That key cannot approve anything: whoever holds it can only claim a YubiKey is there or drop a touch.
 
