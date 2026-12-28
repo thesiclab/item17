@@ -391,7 +391,8 @@ PORT_NAME_RE = re.compile(r"^[a-z][a-z0-9]{0,15}$")
 ADDR_PORT_RE = re.compile(r"^([0-9]{1,3}(?:\.[0-9]{1,3}){3}):([0-9]{1,5})$")
 NAME_PORT_RE = re.compile(r"^((?:[a-z0-9-]+\.)+[a-z]{2,63}):([0-9]{1,5})$")
 # a forwarder's allow list may never reach these (loopback, this-host, the other private ranges, link-local); a LAN
-# target allows exactly its own address
+# target allows exactly its own address. A tailnet target passes only when lan_cidrs lists that one address (_forward).
+TAILNET = ipaddress.ip_network("100.64.0.0/10")
 NOT_FIXED_UPSTREAM = tuple(ipaddress.ip_network(n) for n in (
     "127.0.0.0/8", "0.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "100.64.0.0/10", "169.254.0.0/16", "::1/128",
     "fe80::/10", "fc00::/7"))
@@ -446,7 +447,11 @@ def _forward(d, where: str) -> dict:
                 net = ipaddress.ip_network(a, strict=False)
             except ValueError:
                 raise ManifestError(f"{w}.allow: {a} is not an address or CIDR") from None
-            if net.prefixlen == 0 or any(net.version == bad.version and net.overlaps(bad) for bad in NOT_FIXED_UPSTREAM):
+            # lan_cidrs must name the address itself: a wider range there does not open the tailnet
+            listed = lan_addr and net.subnet_of(TAILNET) and net in map(
+                ipaddress.ip_network, config.site().v("network", "lan_cidrs"))
+            if net.prefixlen == 0 or not listed and any(
+                    net.version == bad.version and net.overlaps(bad) for bad in NOT_FIXED_UPSTREAM):
                 raise ManifestError(f"{w}.allow: {a} is not a fixed upstream")
             if net.prefixlen < (16 if net.version == 4 else 29):
                 raise ManifestError(f"{w}.allow: {a} is too wide")

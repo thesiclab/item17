@@ -1,9 +1,10 @@
+import json
 import tempfile
 import tomllib
 from pathlib import Path
 import unittest
 
-from common import doors
+from common import config, doors
 from manifest import generate, newjob, schema
 from tests.test_doors import definition
 
@@ -49,6 +50,26 @@ class Grants(unittest.TestCase):
         data["routes"] = {"anthropic": {"formerly-invalid": {"anything": [10, False]}}}
         m = schema.parse(data)
         self.assertEqual(m.tctx()["anthropic"]["params"], data["routes"]["anthropic"])
+
+    def test_forward_reaches_a_tailnet_address_only_when_the_site_lists_it_alone(self):
+        def forward(cidrs, address, to=None):
+            data = job() | {"sandbox": {"forward": {"peer": {"to": to or f"{address}:443", "allow": [address]}}}}
+            site = f'schema = 1\n[site]\nname = "example"\n[network]\nlan_cidrs = {json.dumps(cidrs)}\n'
+            with config.using(config.loads(site)):
+                return "\n".join(generate.forward_units(schema.parse(data)).values())
+
+        units = forward(["100.64.0.7/32"], "100.64.0.7")
+        self.assertIn("--exit-idle-time=10min 100.64.0.7:443\n", units)
+        self.assertIn("IPAddressAllow=100.64.0.7\n", units)
+        for cidrs, address, to, error in (
+                (["100.64.0.7/32"], "100.64.0.8", None, "lan_cidrs"),
+                (["100.64.0.0/10"], "100.64.0.7", None, "not a fixed upstream"),
+                (["100.64.0.6/31"], "100.64.0.7", None, "not a fixed upstream"),
+                (["100.64.0.7/32"], "100.64.0.7", "peer.example.com:443", "not a fixed upstream"),
+                (["100.64.0.7/32"], "100.64.0.0/10", "100.64.0.7:443", "exactly its own address"),
+                (["127.0.0.1/32"], "127.0.0.1", None, "not a fixed upstream")):
+            with self.subTest(cidrs=cidrs, address=address, to=to), self.assertRaisesRegex(schema.ManifestError, error):
+                forward(cidrs, address, to)
 
     def test_main_queue_trigger_preserves_fallback_timer(self):
         data = job()
