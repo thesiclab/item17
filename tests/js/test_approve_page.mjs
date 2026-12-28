@@ -94,6 +94,36 @@ const buttons = (el) => el.all().filter((x) => x.tag === "button");
   assert.match(texts(e.ids.main), /open an issue/);
 }
 
+// a root service's document: shown as characters in a part that opens; no Approve when its hash is not the signed one
+{
+  const text = "#!/bin/sh\necho '<img src=x onerror=alert(1)>'\n";
+  const args_sha256 = createHash("sha256").update(text).digest("hex");
+  const doc = { ...record, subject: { ...record.subject, door: "root_service", args_sha256 } };
+  const answer = { ...begin, record_b64u: page.b64uEncode(new TextEncoder().encode(JSON.stringify(doc))) };
+  const open = async (a) => {
+    const e = env({ "/api/begin": a }, "/r/q20300102120000-0123abcd");
+    new page.Page(e).start();
+    for (let i = 0; i < 5; i++) await flush();
+    return { pre: e.ids.main.all().find((x) => x.tag === "pre"), main: e.ids.main,
+             labels: buttons(e.ids.main).map((b) => b.textContent) };
+  };
+  const good = await open({ ...answer, text });
+  assert.equal(good.pre.textContent, text);
+  assert.equal(good.pre.children.length, 0);
+  assert.equal(good.pre.parent.tag, "details");
+  assert.match(texts(good.main), /\(2 lines\)/);
+  assert.ok(good.labels.some((l) => l.startsWith("Approve")), good.labels);
+  for (const wrong of [text + " ", "", null]) {
+    const bad = await open({ ...answer, text: wrong });
+    assert.equal(bad.pre, undefined);
+    assert.ok(!bad.labels.some((l) => l.startsWith("Approve")), bad.labels);
+    assert.ok(bad.labels.includes("Deny"), bad.labels);
+    assert.match(texts(bad.main), /cannot be approved here/);
+  }
+  assert.doesNotMatch(readFileSync(new URL("../../adapt/static/approve.js", import.meta.url), "utf8"),
+                      /innerHTML|outerHTML|insertAdjacentHTML|document\.write/);
+}
+
 // a lost answer after the signature: never stuck on Verifying, the button comes back
 {
   const e = env({ "/api/begin": begin, "/api/finish": "throw" }, "/r/q20300102120000-0123abcd");
