@@ -244,6 +244,31 @@ class AllowanceOnFork(WalletOnFork):
 
 
 @needs_anvil
+class ForkStart(unittest.TestCase):
+    def test_a_failed_start_shows_why_and_hides_the_key(self):
+        class Refuses(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_POST(self):
+                body = f"no access for {self.path}".encode()
+                self.send_response(403)
+                self.send_header("content-length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), Refuses)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        with self.assertRaises(RuntimeError) as e:
+            Fork(f"http://127.0.0.1:{srv.server_address[1]}/v2/not-a-real-key")
+        self.assertIn("exit code 1", str(e.exception))
+        self.assertIn("HTTP error 403 with body: no access for", str(e.exception))
+        self.assertNotIn("not-a-real-key", str(e.exception))
+
+
+@needs_anvil
 class ModuleChoice(unittest.TestCase):
     def test_rehearsal_passes_and_a_failure_falls_back(self):
         fork = Fork()

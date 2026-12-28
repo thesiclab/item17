@@ -7,11 +7,14 @@ by the test (wallet.evm.Key.new) and lives only in this process; the fork never 
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import socket
 import subprocess
+import tempfile
 import time
 import unittest
+import urllib.parse
 
 from wallet import evm
 
@@ -38,13 +41,24 @@ def _port() -> int:
     return p
 
 
+def _without_address(text: str, url: str) -> str:
+    """anvil's output with every URL, and the parts of `url` that can hold a key, taken out."""
+    text = re.sub(r"\w+://\S+", "<address>", text)
+    u = urllib.parse.urlsplit(url)
+    secrets = [u.username, u.password, *u.path.split("/"), *re.split("[&=]", u.query)]
+    for s in sorted(filter(None, secrets), key=len, reverse=True):
+        text = text.replace(s, "<hidden>").replace(urllib.parse.unquote(s), "<hidden>")
+    return text
+
+
 class Fork:
-    def __init__(self):
+    def __init__(self, fork_rpc: str = FORK_RPC):
         self.port = _port()
         self.url = f"http://127.0.0.1:{self.port}"
-        self.proc = subprocess.Popen([anvil_bin(), "--fork-url", FORK_RPC, "--port", str(self.port), "--silent",
+        self.log = tempfile.TemporaryFile()
+        self.proc = subprocess.Popen([anvil_bin(), "--fork-url", fork_rpc, "--port", str(self.port), "--silent",
                                       "--chain-id", "8453", "--no-rate-limit"],
-                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                                     stdout=self.log, stderr=subprocess.STDOUT)
         self.rpc = evm.Rpc(self.url, timeout=120)
         end = time.monotonic() + 90
         while True:
@@ -52,9 +66,15 @@ class Fork:
                 self.rpc.chain_id()
                 break
             except OSError:
-                if time.monotonic() > end or self.proc.poll() is not None:
-                    self.close()
-                    raise RuntimeError("anvil fork did not start")
+                code = self.proc.poll()
+                if time.monotonic() > end or code is not None:
+                    self.proc.kill()
+                    self.proc.wait()
+                    self.log.seek(0)
+                    out = _without_address(self.log.read().decode(errors="replace"), fork_rpc)
+                    self.log.close()
+                    why = "no answer in 90 s" if code is None else f"exit code {code}"
+                    raise RuntimeError(f"anvil fork did not start ({why}):\n{out}") from None
                 time.sleep(0.3)
 
     def close(self):
@@ -63,6 +83,7 @@ class Fork:
             self.proc.wait(10)
         except subprocess.TimeoutExpired:
             self.proc.kill()
+        self.log.close()
 
     def fund_eth(self, addr: str, wei: int = 10**18):
         self.rpc.call("anvil_setBalance", addr, hex(wei))
