@@ -81,7 +81,8 @@ def check(sysv):
             if manifest.site_managed:
                 # The site owns the unit definitions. Check the known unit names without comparing
                 # them to an unrelated native rendering.
-                for unit in (*manifest.units, *manifest.timers, manifest.path_unit, manifest.queue_path_unit):
+                for unit in (*manifest.units, *manifest.timers, *manifest.relay_units, manifest.path_unit,
+                             manifest.queue_path_unit):
                     if unit and not Path(sysv.p(SYSTEM_UNIT_DIR + unit)).is_file():
                         errors.append(f"{SYSTEM_UNIT_DIR}{unit}: missing site-managed unit")
                 continue

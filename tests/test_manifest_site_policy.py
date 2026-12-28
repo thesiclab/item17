@@ -17,13 +17,13 @@ PROFILE = '''schema = 1
 name = "fixture"
 [operator]
 job_code_dirs = ["/srv/jobs"]
-forbidden_bind_paths = ["/srv/jobs/records/restricted"]
+forbidden_bind_paths = ["/srv/jobs/restricted"]
 [jobs_store]
 enabled = true
 [classes]
 read_everything = ["sample-worker"]
 [classes.release_data_binds]
-sample-reader = ["/srv/jobs/records/", "/srv/jobs/records/restricted", "/srv/pub", "/usr/local/lib/i17-jobs/run",
+sample-reader = ["/srv/jobs/records/", "/srv/jobs/restricted", "/srv/pub", "/usr/local/lib/i17-jobs/run",
                  "/usr/local/lib/i17-jobs-private/sample-reader"]
 [classes.site_managed.sample-worker]
 manifest_keys = ["installer_metadata"]
@@ -114,11 +114,25 @@ class ManifestSitePolicy(unittest.TestCase):
                 (legacy, legacy, {"code_roots": []}, "is outside"),
                 (legacy, legacy, {"bind_read_only": [], "bind_read_write": [legacy]}, "is outside"),
                 (legacy, legacy, {"bind_read_write": [legacy]}, "must not be writable"),
-                ("/home/operator", "/home/operator", {}, "is outside"),
-                ("/srv/jobs", "/srv/jobs", {}, "is outside")):   # holds a forbidden_bind_paths entry
+                ("/home/operator", "/home/operator", {}, "holds the operator's home"),
+                ("/home", "/home", {}, "holds the operator's home"),
+                ("/srv/jobs", "/srv/jobs", {}, "a path no job may bind")):
             with self.subTest(folder=folder, listed=listed, changes=changes), \
                     self.assertRaisesRegex(schema.ManifestError, error):
                 parse(folder, listed, **changes)
+
+    def test_a_listed_subfolder_cannot_hold_the_home_or_a_forbidden_path(self):
+        for code_dir, listed, forbidden in (("/srv/jobs", "/srv/jobs/records", "/srv/jobs/records/restricted"),
+                                            ("/home", "/home/operator", "/srv/jobs/restricted")):
+            profile = PROFILE.replace('job_code_dirs = ["/srv/jobs"]', f'job_code_dirs = ["{code_dir}"]')
+            profile = profile.replace('forbidden_bind_paths = ["/srv/jobs/restricted"]',
+                                      f'forbidden_bind_paths = ["{forbidden}"]')
+            profile = profile.replace('sample-reader = ["/srv/jobs/records/",', f'sample-reader = ["{listed}",')
+            data = reader()
+            data["sandbox"]["bind_read_only"] = [listed]
+            with self.subTest(listed=listed), config.using(config.loads(profile)), \
+                    self.assertRaisesRegex(schema.ManifestError, "holds the operator's home or a path no job may bind"):
+                schema.parse(data)
 
     def test_read_only_allowance_does_not_authorize_a_write_bind_of_the_same_path(self):
         profile = PROFILE.replace('job_code_dirs = ["/srv/jobs"]', 'job_code_dirs = ["/srv/pub/data/legacy"]')
@@ -132,7 +146,7 @@ class ManifestSitePolicy(unittest.TestCase):
                 schema.parse(data)
 
     def test_release_data_bind_cannot_bypass_other_checks(self):
-        for bind, error in (("/srv/jobs/records/restricted", "may never be bound"),
+        for bind, error in (("/srv/jobs/restricted", "may never be bound"),
                             ("/srv/pub", "is outside"),
                             (paths.JOBS_RUN, "release store is bound by the generator"),
                             (paths.JOBS_PRIVATE_STORE + "/sample-reader", "release store is bound by the generator")):
@@ -219,6 +233,42 @@ class ManifestSitePolicy(unittest.TestCase):
                              ["/etc/systemd/system/i17-job-sample-worker-test.service: missing site-managed unit"])
             (units / "i17-job-sample-worker-test.service").write_text("[Service]\nExecStart=/usr/local/bin/sample-probe\n")
             self.assertEqual(newjob.check(system), [])
+
+    def test_checker_reports_missing_relay_units_of_a_site_class(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            system = newjob.System(tmp)
+            manifests = Path(system.p(paths.MANIFEST_DIR))
+            manifests.mkdir(parents=True)
+            (manifests / "sample-worker.toml").write_text(MANAGED + '''
+[service]
+heartbeat_sec = 60
+ingress = { web = "127.0.0.1:8090" }
+
+[sandbox.forward.api]
+to = "api.example.com:443"
+allow = ["192.0.2.20"]
+''')
+            units = Path(system.p("/etc/systemd/system"))
+            units.mkdir(parents=True)
+            for name in ("sample-worker", "sample-worker-test"):
+                (units / f"i17-job-{name}.service").write_text("[Service]\n")
+            relays = [f"i17-job-sample-worker-{name}" for name in
+                      ("in-web.socket", "in-web.service", "fwd-api.socket", "fwd-api.service")]
+            self.assertEqual(newjob.check(system),
+                             [f"/etc/systemd/system/{unit}: missing site-managed unit" for unit in relays])
+            for unit in relays:
+                (units / unit).write_text("[Unit]\n")
+            self.assertEqual(newjob.check(system), [])
+
+    def test_newjob_refuses_to_prepare_a_site_class(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            file = Path(tmp) / "jobs/sample-worker/job.toml"
+            file.parent.mkdir(parents=True)
+            file.write_text(MANAGED)
+            with redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(newjob.main(["sample-worker", "--jobs-dir", f"{tmp}/jobs", "--root", tmp]), 1)
+            self.assertEqual(out.getvalue(), "")
+            self.assertIn("private installer", err.getvalue())
 
     def test_extension_keys_are_scoped_by_class_and_namespace(self):
         for cls in ("sample-unlisted", "sample-other"):

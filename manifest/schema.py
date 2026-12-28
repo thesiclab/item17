@@ -252,6 +252,12 @@ class Manifest:
         return self.queue_target_unit.removesuffix(".service") + ".path"
 
     @property
+    def relay_units(self) -> list[str]:
+        """The socket and relay units of service.ingress and sandbox.forward."""
+        names = [f"in-{n}" for n in (self.service or {}).get("ingress", {})] + [f"fwd-{n}" for n in self.forward]
+        return [f"{_v('PREFIX')}-job-{self.job_class}-{n}{kind}" for n in names for kind in (".socket", ".service")]
+
+    @property
     def queue_target_unit(self) -> str:
         if self.queue_trigger == "@main":
             return self.unit
@@ -824,14 +830,14 @@ def parse(data: dict, source: str = "") -> Manifest:
             raise ManifestError(f"{w}.sandbox: path {p!r} is not normalized")
         if any(norm == f or norm.startswith(f + "/") for f in _v('FORBIDDEN_BIND_PREFIXES')):
             raise ManifestError(f"{w}.sandbox: {p} may never be bound into a job")
+        data_folder = norm in config.site().v("classes", "release_data_binds").get(cls, ())
+        if data_folder and any(_within(f, norm) for f in (_v('AGENT_HOME'), *_v('FORBIDDEN_BIND_PREFIXES'))):
+            raise ManifestError(f"{w}.sandbox: {p} holds the operator's home or a path no job may bind")
         if norm in _v('STATE_BINDS').get(cls, ()):
             continue      # a state folder this class owns outside /var/lib ([classes] state_binds)
         # JOB_CODE_DIRS are prefixes ending in "/", so they match what is inside a folder, never the folder itself. A
-        # class with code_roots may read a whole one that [classes] release_data_binds names, unless that would also
-        # show it the operator's home or a path no job may bind.
-        if (code_roots and p in binds_ro and norm + "/" in _v('JOB_CODE_DIRS')
-                and norm in config.site().v("classes", "release_data_binds").get(cls, ())
-                and not any(_within(f, norm) for f in (_v('AGENT_HOME'), *_v('FORBIDDEN_BIND_PREFIXES')))):
+        # class with code_roots may read a whole one that [classes] release_data_binds names.
+        if data_folder and code_roots and p in binds_ro and norm + "/" in _v('JOB_CODE_DIRS'):
             continue
         if not any(norm.startswith(a) for a in _v('ALLOWED_BIND_PREFIXES') + _v('JOB_CODE_DIRS')):
             raise ManifestError(f"{w}.sandbox: {p} is outside /srv/pub, /srv/queue, /usr/local and the class code "

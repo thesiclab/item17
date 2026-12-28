@@ -11,7 +11,7 @@
 - Job files accept a `[monitor]` table that tells your own watcher how long a job may go without a good run. Item 17 checks the table and does not watch the job itself ([#279](https://github.com/thesiclab/item17/issues/279)).
 - `[classes.release_data_binds]` can list exact read-only legacy data paths per class using release code roots.
   The paths still have to pass the normal sandbox bind rules and cannot be used as command or brief paths. A whole
-  `job_code_dirs` folder can be listed too, unless it holds the operator's home or a forbidden path ([#280](https://github.com/thesiclab/item17/issues/280)).
+  `job_code_dirs` folder can be listed too. No listed path may hold the operator's home or a forbidden path ([#280](https://github.com/thesiclab/item17/issues/280)).
 - `[classes.site_managed.<class>]` declares `manifest_keys` and `sandbox_keys` for private installer metadata.
   Core reads these manifests and reserves their UIDs, but native install, removal and shell generation refuse
   them. `newjob --check` verifies that their unit files exist; the site verifies the contents. Site-managed classes
