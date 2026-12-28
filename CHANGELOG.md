@@ -28,6 +28,8 @@
   cannot request public door grants, raw credentials or `read_everything` ([#280](https://github.com/thesiclab/item17/issues/280)).
 - A door row can use `path.pattern`, where `*` is exactly one path segment. The gateway now has one route per door
   and answers 403 instead of 404 for a path that no row has; the gate still answers 404 first ([#294](https://github.com/thesiclab/item17/issues/294)).
+- Item 17 installed without a version number can be uninstalled after an update, also when the update was undone.
+  Uninstall refused before with `installed paths changed`. A host with this problem is repaired by its next update.
 - Updating the host software, and undoing an update, also restart the mint, so it can read doors that use newer
   fields. The undo stops before any change and names the jobs and doors to remove first when the older version
   cannot read them ([#306](https://github.com/thesiclab/item17/issues/306)).

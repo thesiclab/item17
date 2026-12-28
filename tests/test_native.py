@@ -374,6 +374,29 @@ def parse(doc, *args, **kwargs):
         self.assertFalse(self.fw.exists())
         self.assertFalse(self.etc.exists())
 
+    def test_an_install_without_a_version_number_can_be_removed_after_an_update(self):
+        self.run_native("install", "--gateway", self.gateway)
+        self.run_native("refresh", "--release-version", "v0.3.1")
+        self.assertEqual((self.etc / "release-version").read_text(), "v0.3.1\n")
+        self.run_native("uninstall", installed=True)
+        self.assertFalse(self.etc.exists())
+
+    def test_an_install_without_a_version_number_can_be_removed_after_an_undone_update(self):
+        self.run_native("install", "--gateway", self.gateway)
+        self.run_native("refresh", "--release-version", "v0.3.1")
+        self.undo_refresh()
+        self.assertFalse((self.etc / "release-version").exists())
+        self.run_native("uninstall", installed=True)
+        self.assertFalse(self.etc.exists())
+
+    def test_an_update_repairs_a_record_without_the_version_file(self):
+        self.run_native("install", "--gateway", self.gateway)
+        (self.etc / "release-version").write_text("v0.3.0\n")  # an older update wrote it but did not record it
+        self.assertIn("installed paths changed", self.run_native("uninstall", expected=1, installed=True))
+        self.run_native("refresh", "--release-version", "v0.3.1")
+        self.run_native("uninstall", installed=True)
+        self.assertFalse(self.etc.exists())
+
     def run_undo(self, pattern):
         undo = max(self.state.glob(pattern))
         result = subprocess.run(["bash", str(undo), "--yes"], env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin",
