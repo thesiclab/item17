@@ -1,0 +1,15 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["verdict", "risk", "what", "findings"],
+  "properties": {
+    "verdict": {"type": "string", "enum": ["pass", "fail"]},
+    "risk": {"type": "string", "enum": ["low", "medium", "high"]},
+    "what": {"type": "string", "description": "One sentence, one line, at most 400 characters"},
+    "findings": {
+      "type": "array",
+      "description": "At most 20 items",
+      "items": {"type": "string", "description": "One problem, one line, at most 400 characters"}
+    }
+  }
+}
