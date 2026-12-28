@@ -12,6 +12,9 @@ tests/test_mint.py	314	1	narrowing test: topic 1 is outside the class's grant
 tests/test_tools.py	*	93.184.216.34	sample public address for the doctor's resolver fake
 tests/test_newjob.py	*	149.154.160.0/20	a published public range (Telegram's) in an IPAddressAllow= test
 tests/test_newjob.py	*	149.154.160.0	a published public range (Telegram's) in an IPAddressAllow= test
+tests/test_newjob.py	*	100.64.0.6	sample tailnet address for the sandbox.forward test
+tests/test_newjob.py	*	100.64.0.7	sample tailnet address for the sandbox.forward test
+tests/test_newjob.py	*	100.64.0.8	sample tailnet address for the sandbox.forward test
 tests/site/testbox.toml	*	10.20.0.5	the test site's sample LAN MCP host (inside its lan_cidrs 10.20.0.0/16)
 manifest/schema.py	*	co.uk	public-suffix example in a docstring
 tools/scrub_check.py	*	*	the checker's own rule tables
