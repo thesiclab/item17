@@ -26,6 +26,7 @@ READS = ("GET", "HEAD")
 FILE_MAX = 64 * 1024
 MAX_BODY = 16 * 1024 * 1024        # the largest request body the gate takes for a door without max_body_bytes
 MAX_BODY_CEILING = 50 * 1024 * 1024  # the most a door file can raise it to
+LARGE_TIMEOUT = 600  # seconds a client waits on a large upload, as long as the gate does
 SESSION_UNIT = "session"
 
 
@@ -296,6 +297,15 @@ def load(path: str | os.PathLike, *, installed: bool = False) -> Door:
             return _load_named(f, path)
     with open(path, "rb") as f:
         return loads(f.read(FILE_MAX + 1), path)
+
+
+def body_limit(name: str, default: int) -> int:
+    """How much a client command may send: its own default, or the higher limit the installed door file sets."""
+    try:
+        door = load(Path(paths.DOORS_DIR, f"{name}.json"), installed=True)
+    except (OSError, ValueError, config.SiteError):
+        return default
+    return door.max_body if door.max_body > MAX_BODY else default
 
 
 def _load_named(f, path: str) -> Door:
