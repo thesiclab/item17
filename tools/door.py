@@ -1,6 +1,6 @@
 """item17-door: the operator's session calls a door (docs/doors.md).
 
-    item17-door [--content-type TYPE] NAME METHOD PATH [< body]
+    item17-door [--content-type TYPE] [--header 'NAME: VALUE']... NAME METHOD PATH [< body]
 
 Asks the mint for a door pass (only the operator's uid gets one), sends METHOD /NAME/PATH through the gate, and prints
 the answer's body. The first line on stderr is always `HTTP <status>` (0 when nothing answered). Exit 0 for a 2xx
@@ -16,9 +16,11 @@ import os
 import socket
 import sys
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path[:0] = [ROOT, os.path.join(ROOT, "client")]
 
 from common import doors, paths  # noqa: E402
+from item17_client import gw  # noqa: E402
 
 BODY_MAX = 1 << 20
 
@@ -60,15 +62,21 @@ def door_pass(path: str | None = None) -> str:
 
 
 def call(name: str, method: str, path: str, body: bytes = b"", content_type: str | None = None,
-         timeout: float = 60) -> tuple[int, bytes]:
+         timeout: float = 60, extra: dict[str, str] | None = None) -> tuple[int, bytes]:
     if not doors.NAME_RE.fullmatch(name) or method not in doors.METHODS or not path.startswith("/"):
         raise ValueError("usage: item17-door NAME METHOD /PATH")
+    extra = extra or {}
+    gw.check_headers(extra, paths.PREFIX)
+    given = {header.lower() for header in extra}
     token = door_pass()
     c = UnixHTTP(paths.GATE_SOCKET, timeout)
     try:
-        headers = {paths.TOKEN_HEADER: token, "Accept": "application/json"}
-        if body or method in ("POST", "PUT", "PATCH"):
+        headers = {paths.TOKEN_HEADER: token}
+        if "accept" not in given:
+            headers["Accept"] = "application/json"
+        if (body or method in ("POST", "PUT", "PATCH")) and "content-type" not in given:
             headers["Content-Type"] = content_type or "application/json"
+        headers.update(extra)
         c.request(method, f"/{name}{path}", body=body or None, headers=headers)
         r = c.getresponse()
         return r.status, r.read()
@@ -82,6 +90,8 @@ def main(argv=None) -> int:
     parser.add_argument("method")
     parser.add_argument("path")
     parser.add_argument("--content-type", default="application/json")
+    parser.add_argument("--header", action="append", default=[], metavar="'NAME: VALUE'",
+                        help="send this header too (repeatable)")
     args = parser.parse_args(argv)
     name, method, path = args.name, args.method, args.path
     body, timeout = b"", 60
@@ -94,7 +104,8 @@ def main(argv=None) -> int:
                 print(f"HTTP 0\nbody over {limit >> 20} MiB", file=sys.stderr)
                 return 1
     try:
-        status, out = call(name, method, path, body, args.content_type, timeout)
+        status, out = call(name, method, path, body, args.content_type, timeout,
+                           gw.parse_headers(args.header))
     except (OSError, ValueError, http.client.HTTPException) as e:
         print(f"HTTP 0\n{name}: {e}", file=sys.stderr)
         return 1

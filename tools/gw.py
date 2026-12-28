@@ -15,6 +15,8 @@ def main(argv=None):
     parser.add_argument("method")
     parser.add_argument("path")
     parser.add_argument("--content-type", default="application/json")
+    parser.add_argument("--header", action="append", default=[], metavar="'NAME: VALUE'",
+                        help="send this header too (repeatable)")
     args = parser.parse_args(argv)
     body = None if sys.stdin.isatty() or args.method in ("GET", "HEAD") else sys.stdin.buffer.read(gw.MAX_BODY + 1)
     timeout = 30
@@ -24,9 +26,11 @@ def main(argv=None):
         if len(body) > limit:
             parser.error("request body exceeds the client limit")
     try:
+        headers = gw.parse_headers(args.header)
+        if body and "content-type" not in headers:
+            headers["Content-Type"] = args.content_type
         status, _, payload = gw.request(args.door, args.method, args.path, body=body or None,
-                                        headers={"Content-Type": args.content_type} if body else None,
-                                        timeout=timeout)
+                                        headers=headers, timeout=timeout)
     except (gw.Refused, OSError, ValueError) as exc:
         print(f"gw: {exc}", file=sys.stderr)
         return 1

@@ -849,7 +849,7 @@ class Gate:
                 # Display only the declared row path, never an untrusted URL or its query.
                 method = (summary or "").partition(" ")[0]
                 methods = method if method in row.methods else ", ".join(row.methods)
-                title = printable(f"{methods} {row.exact or row.prefix}", av.SUMMARY_CHARS)
+                title = printable(f"{methods} {row.path}", av.SUMMARY_CHARS)
                 subject = {"action": action, "actions": actions, "args_sha256": digest, "door": door,
                            "summary": [title, printable(caller, av.SUMMARY_CHARS)]}
                 rid, r = self._new("touch", subject, title, door=door, tier=tier, args_sha256=digest,
