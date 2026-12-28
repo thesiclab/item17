@@ -756,8 +756,8 @@ check 'install undo record' test -f "$STATE/undo-native-install-$INSTALL_TS.sh"
     b.plan = [f"Refresh the Item 17 host software in $LIB_NATIVE from {old} to $NEW_VERSION.",
               "Keep doors, seals, job classes, moved keys, approvals and settings as they are.",
               "Add $UNIT_DIR/$PROVIDER_RELAY (started only when a provider door is added).",
-              "Restart $PREFIX-agw.service and $PREFIX-gate.service, and $PREFIX-approve.service if it runs; "
-              "agent tool calls pause for a moment.",
+              "Restart $PREFIX-mint.service, $PREFIX-agw.service and $PREFIX-gate.service, and "
+              "$PREFIX-approve.service if it runs; agent tool calls pause for a moment.",
               "Update the install undo so a later uninstall removes the new files too."]
     b.apply = r'''
 SAVE="$STATE/refresh-$TS.before"
@@ -774,7 +774,7 @@ for i in "${!NFILES[@]}"; do
 done
 (umask 077; printf '%s' "$INSTALL_UNDO_TEXT" >"$STATE/undo-native-install-$INSTALL_TS.sh")
 root_cmd systemctl daemon-reload
-root_cmd systemctl restart "$PREFIX-agw.service" "$PREFIX-gate.service"
+root_cmd systemctl restart "$PREFIX-mint.service" "$PREFIX-agw.service" "$PREFIX-gate.service"
 root_cmd systemctl try-restart "$PREFIX-approve.service" "$PROVIDER_RELAY"
 printf '%s\n' "$NEW_VERSION" >"$ROOT$ETC/release-version"
 # The uninstall compares these records: replace only the framework's part of them.
@@ -797,7 +797,30 @@ fi
 SAVE="$STATE/refresh-$TS.before"
 [[ -f "$SAVE/applied" ]] || exit 0
 say "Return the Item 17 host software to the copy saved before the refresh."
-if [[ ${ITEM17_ROLLBACK:-} != 1 ]]; then confirm; fi
+if [[ ${ITEM17_ROLLBACK:-} != 1 ]]; then
+    # One job or door file the older version cannot read stops every door, so the saved code reads each one first.
+    # Jobs come first in the list: a door cannot be removed while a job uses it.
+    unread=$(ITEM17_SITE="$ROOT$SITE_CONFIG" "${NATIVE_SIM_PY:-$NATIVE_PY}" -IB -c '
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from common import doors
+from manifest import schema
+for path in sorted(Path(sys.argv[2]).glob("*.toml")):
+    try:
+        schema.load(path)
+    except schema.ManifestError:
+        print("job", path.stem)
+for path in sorted(Path(sys.argv[3]).glob("*.json")):
+    if not path.name.endswith(".probe.json"):
+        try:
+            doors.loads(path.read_bytes(), installed=True)
+        except doors.DoorError:
+            print("door", path.stem)
+' "$SAVE/fw" "$ROOT$JOBS" "$ROOT$DOORS") || die 'could not check the installed jobs and doors with the saved version; nothing was changed'
+    [[ -z "$unread" ]] || die "the saved version cannot read these jobs or doors; remove them first: ${unread//$'\n'/, } (nothing was changed)"
+    confirm
+fi
 rm -rf -- "$ROOT$LIB_NATIVE"
 cp -a -- "$SAVE/fw" "$ROOT$LIB_NATIVE"
 if [[ -f "$SAVE/release-version" ]]; then cp -a -- "$SAVE/release-version" "$ROOT$ETC/release-version"; fi
@@ -809,7 +832,7 @@ if [[ ! -f "$SAVE/had-relay" && -f "$ROOT$UNIT_DIR/$PROVIDER_RELAY" ]]; then
     rm -f -- "$ROOT$UNIT_DIR/$PROVIDER_RELAY"
 fi
 root_cmd systemctl daemon-reload
-root_cmd systemctl restart "$PREFIX-agw.service" "$PREFIX-gate.service"
+root_cmd systemctl restart "$PREFIX-mint.service" "$PREFIX-agw.service" "$PREFIX-gate.service"
 root_cmd systemctl try-restart "$PREFIX-approve.service"
 if [[ "$SIMULATE" != 1 ]]; then "$NATIVE_PY" -IB "$RUNTIME" test; fi
 rm -f -- "$SAVE/applied"

@@ -25,6 +25,9 @@
   cannot request public door grants, raw credentials or `read_everything` ([#280](https://github.com/thesiclab/item17/issues/280)).
 - A door row can use `path.pattern`, where `*` is exactly one path segment. The gateway now has one route per door
   and answers 403 instead of 404 for a path that no row has; the gate still answers 404 first ([#294](https://github.com/thesiclab/item17/issues/294)).
+- Updating the host software, and undoing an update, also restart the mint, so it can read doors that use newer
+  fields. The undo stops before any change and names the jobs and doors to remove first when the older version
+  cannot read them ([#306](https://github.com/thesiclab/item17/issues/306)).
 
 ## 0.4.0 (2026-12-22)
 
