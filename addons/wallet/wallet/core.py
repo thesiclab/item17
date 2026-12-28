@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import errno
 import http.client
 import ipaddress
 import json
@@ -27,6 +28,18 @@ UA = "item17-wallet/1"
 FETCH_MAX = 4 * 1024 * 1024
 
 
+def _own(addr: str) -> bool:
+    """Whether this machine holds the address: only its own addresses can be bound."""
+    try:
+        with socket.socket(socket.AF_INET6 if ":" in addr else socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.bind((addr, 0))
+    except OSError as e:
+        if e.errno in (errno.EADDRNOTAVAIL, errno.EAFNOSUPPORT):
+            return False
+        raise
+    return True
+
+
 def _public_only(host: str, port: int) -> list[str]:
     """The host's addresses, all public: x402 resources are on the public internet, never the box's own or LAN."""
     try:
@@ -36,6 +49,8 @@ def _public_only(host: str, port: int) -> list[str]:
     ips = [ipaddress.ip_address(a.split("%")[0]) for a in addrs]
     if not ips or not all((getattr(ip, "ipv4_mapped", None) or ip).is_global for ip in ips):
         raise Refused("x402: public addresses only")
+    if any(_own(a) for a in addrs):
+        raise Refused("x402: public addresses only, not this machine's own")
     return addrs
 
 

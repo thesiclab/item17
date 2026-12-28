@@ -140,6 +140,12 @@ class X402Addresses(unittest.TestCase):
             with self.assertRaises(core.Refused):
                 core._public_only(host, 80)
 
+    def test_only_an_address_of_this_machine_is_its_own(self):
+        from wallet import core
+        self.assertTrue(core._own("127.0.0.1"))
+        self.assertFalse(core._own(PUBLIC4))
+        self.assertFalse(core._own(PUBLIC6))
+
 
 PUBLIC4, PUBLIC6 = "93.184.216.34", "2606:2800:220:1:248:1893:25c8:1946"
 
@@ -216,6 +222,12 @@ class X402Connections(unittest.TestCase):
             with self.subTest(ip=ip), self.assertRaises(Refused):
                 self.dns["api.example.com"] = [[PUBLIC4, ip]]
                 self.get("http://api.example.com/x")
+        self.assertEqual(self.connected, [])
+
+    def test_a_public_address_of_this_machine_refuses_the_host(self):
+        self.dns["api.example.com"] = [[PUBLIC4, PUBLIC6]]
+        with patch("wallet.core._own", lambda addr: addr == PUBLIC6), self.assertRaises(Refused):
+            self.get("http://api.example.com/x")
         self.assertEqual(self.connected, [])
 
     def test_an_ipv6_address_in_the_url(self):
