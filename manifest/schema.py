@@ -334,6 +334,8 @@ def _route(name: str, d: dict, where: str) -> dict:
         raise ManifestError(f"{where}: invalid door name")
     if not isinstance(d, dict):
         raise ManifestError(f"{where}: expected a table")
+    if "rules" in d:
+        raise ManifestError(f"{where}.rules: job rules are not supported yet")
     out = dict(d)
     if "rows" in out:
         out["rows"] = _strlist(out, "rows", where, tiers.ID_RE)

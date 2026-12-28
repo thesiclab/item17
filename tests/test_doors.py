@@ -2,9 +2,12 @@ import copy
 import json
 import tempfile
 import unittest
+from contextlib import redirect_stdout
+from io import StringIO
 from pathlib import Path
 
-from common import doors, tokens
+from cli import door as door_cli
+from common import config, doors, tokens
 
 
 def definition():
@@ -27,6 +30,12 @@ def with_paths(*paths):
     del doc["test"]
     doc["rows"] = [{"id": f"reports-{i}", "methods": ["GET"], "path": path, "tier": "free"}
                    for i, path in enumerate(paths)]
+    return doors.parse(doc)
+
+
+def with_rules(rules, **changes):
+    doc = dict(definition(), **changes)
+    doc["rows"][1]["rules"] = rules
     return doors.parse(doc)
 
 
@@ -82,6 +91,78 @@ class DoorV2(unittest.TestCase):
         versions = {tokens.door_version(with_paths(path)) for path in (
             {"pattern": "/a/*"}, {"pattern": "/b/*"}, {"exact": "/a"}, {"prefix": "/a"})}
         self.assertEqual(len(versions), 4)
+
+    def test_rules_change_the_version(self):
+        versions = {tokens.door_version(door) for door in (
+            doors.parse(definition()), with_rules({}), with_rules({"query": "any"}),
+            with_rules({"query": {"a": {"in": ["1"]}}}), with_rules({"query": {"a": {"in": ["2"]}}}))}
+        self.assertEqual(len(versions), 5)
+
+    def test_rules_that_are_not_enforced_yet_are_refused(self):
+        for rules, message in (
+            ({"body": {"mcp": {"tools": ["a"]}}}, "mcp is not supported yet"),
+            ({"body": {"rpc": {"methods": ["a"]}}}, "rpc is not supported yet"),
+            ({"body": {"graphql": {"query": ["a"]}}}, "graphql is not supported yet"),
+            ({"show": ["a"]}, "show is not supported yet"),
+        ):
+            with self.subTest(rules=rules), self.assertRaisesRegex(doors.DoorError, message):
+                with_rules(rules)
+
+    def test_malformed_rules_are_refused(self):
+        def field(value):
+            return {"body": {"json": {"fields": {"a": value}}}}
+
+        for rules in (
+            None, [], {"other": 1}, {"body": None}, {"body": {}}, {"body": {"form": {}}}, {"body": {"json": {}}},
+            {"body": {"json": {"any": True}, "mcp": {}}}, {"body": {"json": {"any": True, "optional": True}}},
+            {"max_bytes": 0}, {"max_bytes": True}, {"max_bytes": 8 * 1024 * 1024 + 1},
+            {"body": "any", "max_bytes": doors.MAX_BODY + 1}, {"no_secrets": False}, {"no_secrets": True, "body": "any"},
+            {"query": None}, {"query": {"a": {"in": [1]}}}, {"query": {"a": {"fields": {}}}},
+            {"query": {"a": {"list": {"text": 1}, "size": [0, 1]}}},
+            field({}), field({"text": 1, "int": [1, 2]}), field({"text": 1, "size": [0, 1]}), field({"text": 0}),
+            field({"text": 1, "optional": False}), field({"any": False}), field({"in": []}), field({"in": [1.5]}),
+            field({"int": [2, 1]}), field({"int": [1]}), field({"int": [False, True]}),
+            field({"list": {"text": 1}}), field({"list": {"text": 1}, "size": [-1, 1]}),
+            field({"list": {"text": 1, "optional": True}, "size": [0, 1]}), field({"fields": {}, "more": 1}),
+        ):
+            with self.subTest(rules=rules), self.assertRaisesRegex(doors.DoorError, "reports-write.rules"):
+                with_rules(rules)
+
+    def test_match_takes_only_the_small_pattern_language(self):
+        def match(pattern):
+            return with_rules({"query": {"a": {"match": pattern}}})
+
+        for pattern in ("[A-Z]{2,10}-[0-9]{1,7}", "[^<>]{1,3000}", r"[0-9]{9,11}\.[0-9]{6}", "[!-~]{1,1024}", "a"):
+            with self.subTest(pattern=pattern):
+                match(pattern)
+        for pattern in ("", 7, "a+", "a*", "a?", ".", "(a)", "a|b", "^a", "a$", r"\d", r"[\w]", "[a", "[]", "[z-a]", "a{2,1}",
+                        "a{1,}", "a{1}{2}", "a{1,2}b{1,2}c{1,2}", "a{4097}"):
+            with self.subTest(pattern=pattern), self.assertRaisesRegex(doors.DoorError, "match"):
+                match(pattern)
+
+    def test_rules_cannot_list_a_header_that_is_not_the_callers(self):
+        def listed(name, **changes):
+            return with_rules({"headers": {name: {"text": 10}}}, **changes)
+
+        listed("x-version")
+        listed("authorization", auth={"type": "none"})
+        key = {"type": "header", "header": "X-Api-Key", "credential": "reader"}
+        for name, changes in (("X-Version", {}), ("host", {}), ("content-length", {}), ("transfer-encoding", {}),
+                              ("connection", {}), ("x-item17-approval", {}), ("authorization", {}),
+                              ("authorization", {"auth": key}), ("x-api-key", {"auth": key})):
+            with self.subTest(name=name), self.assertRaisesRegex(doors.DoorError, "headers"):
+                listed(name, **changes)
+
+    def test_add_plan_shows_rules_and_rows_without_them(self):
+        def plan(door):
+            with redirect_stdout(StringIO()) as out:
+                door_cli.Pipeline(door_cli.Host(config.site(), "/nonexistent"), "/records").plan(door, False)
+            return out.getvalue()
+
+        self.assertEqual(plan(doors.parse(definition())).count("content not checked"), 1)
+        checked = plan(with_rules({"query": "any"}))
+        self.assertNotIn("content not checked", checked)
+        self.assertIn('{"query": "any"}', checked)
 
     def test_credential_shapes(self):
         for auth, expected in (

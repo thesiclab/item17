@@ -1,0 +1,300 @@
+"""The `rules` of a door row: `validate` reads them from a door file, `check` holds one request against them.
+
+The gate sends on the bytes it checked, so `check` also refuses whatever a service could read in a second way.
+"""
+from __future__ import annotations
+
+import json
+import math
+import re
+from urllib.parse import unquote_to_bytes
+
+from common import paths
+from common.httpmini import HOP_HEADERS, HttpError, Request
+from common.secret_shapes import secret_shaped
+
+DEFAULT_BYTES = 1024 * 1024
+READ_BYTES = 8 * 1024 * 1024  # the largest body the gate reads as JSON
+DEPTH = 64
+MATCH_LENGTH = 4096  # the longest text a `match` can accept; with two variable parts this also bounds its cost
+KEYS = {"max_bytes", "no_secrets", "query", "headers", "body"}
+LATER_BODIES = ("mcp", "rpc", "graphql")
+VALUES = {"in": set(), "match": set(), "text": set(), "int": set(), "list": {"size"}, "fields": {"more"}, "any": set()}
+HEADER = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
+OWN_HEADERS = HOP_HEADERS | {"host", "content-length", "transfer-encoding"}
+# One part of a `match`: a character or a [set], then an optional {n} or {n,m}.
+PART = re.compile(r"(?:\[\^?(?:\\[^\w\s]|[^\\\[\]^])+\]|\\[^\w\s]|[^\\\[\](){}.*+?^$|])"
+                  r"(?:\{([0-9]{1,4})(?:,([0-9]{1,4}))?\})?")
+JSON_TYPE = re.compile(r'application/json(?:[ \t]*;[ \t]*charset=(?:utf-8|"utf-8"))?', re.IGNORECASE)
+WHOLE = re.compile(r"0|-?[1-9][0-9]{0,18}")
+PLAIN_NAME = re.compile(r"[A-Za-z0-9_.-]{1,40}")
+
+
+class RuleError(ValueError):
+    """The rules in a door file are not valid."""
+
+
+# ---------------------------------------------------------------- the door file
+
+
+def validate(rules, auth, max_body: int) -> None:
+    """`auth` is the door's DoorAuth and `max_body` its upload limit."""
+    if not isinstance(rules, dict):
+        raise RuleError("expected an object")
+    if "show" in rules:
+        raise RuleError("show is not supported yet")
+    if unknown := set(rules) - KEYS:
+        raise RuleError(f"unknown key {min(unknown)!r}; expected {', '.join(sorted(KEYS))}")
+    body = rules.get("body")
+    if "body" in rules and body != "any":
+        if not isinstance(body, dict) or len(body) != 1:
+            raise RuleError('body: expected "any" or {"json": <value>}')
+        kind, value = next(iter(body.items()))
+        if kind in LATER_BODIES:
+            raise RuleError(f"body kind {kind} is not supported yet")
+        if kind != "json":
+            raise RuleError(f"body: unknown kind {kind!r}")
+        _value(value, "body")
+    limit = max_body if body == "any" else READ_BYTES
+    size = rules.get("max_bytes", DEFAULT_BYTES)
+    if type(size) is not int or not 1 <= size <= limit:
+        raise RuleError(f"max_bytes: expected a whole number from 1 to {limit}")
+    if rules.get("no_secrets", True) is not True:
+        raise RuleError("no_secrets: expected true, or leave it out")
+    if "no_secrets" in rules and body == "any":
+        raise RuleError('no_secrets: not possible with the body "any", which is not read')
+    if rules.get("query") != "any":
+        _named(rules.get("query", {}), "query", text=True)
+        if auth.param is not None and auth.param in rules.get("query", {}):
+            raise RuleError(f"query.{auth.param}: the door's credential goes there")
+    headers = rules.get("headers", {})
+    _named(headers, "headers", text=True)
+    for name in headers:
+        if not HEADER.fullmatch(name):
+            raise RuleError(f"headers: {name!r} is not a lower-case header name")
+        if name in OWN_HEADERS or name.startswith(("x-item17-", f"x-{paths.PREFIX}-")):
+            raise RuleError(f"headers.{name}: Item 17 sets this header itself")
+        if name == (auth.header or "").lower() or name == "authorization" and auth.type != "none":
+            raise RuleError(f"headers.{name}: the door's credential goes there")
+
+
+def _named(fields, where: str, *, text: bool = False, depth: int = 0) -> None:
+    if not isinstance(fields, dict):
+        raise RuleError(f"{where}: expected an object of named fields")
+    for name, value in fields.items():
+        if not 1 <= len(name) <= 200 or not name.isprintable():
+            raise RuleError(f"{where}: expected printable field names of 1–200 characters")
+        _value(value, f"{where}.{name}", text=text, named=True, depth=depth)
+
+
+def _value(rule, where: str, *, text: bool = False, named: bool = False, depth: int = 0) -> None:
+    """`text`: a query or header value, which is always text. `named`: a field, which can be optional."""
+    if depth >= DEPTH:
+        raise RuleError(f"rules are nested deeper than {DEPTH} levels")
+    kinds = [k for k in VALUES if k in rule] if isinstance(rule, dict) else []
+    if len(kinds) != 1:
+        raise RuleError(f"{where}: expected exactly one of {', '.join(VALUES)}")
+    kind, = kinds
+    if unknown := set(rule) - {kind} - VALUES[kind] - ({"optional"} if named else set()):
+        raise RuleError(f"{where}: unexpected key {min(unknown)!r}")
+    for flag in ("optional", "more", "any"):
+        if rule.get(flag, True) is not True:
+            raise RuleError(f"{where}.{flag}: expected true, or leave it out")
+    if text and kind in ("list", "fields"):
+        raise RuleError(f"{where}: a query field or header cannot be a {kind} value")
+    want = rule[kind]
+    if kind == "in":
+        types = (str,) if text else (str, bool, int)
+        if not isinstance(want, list) or not want or any(type(x) not in types for x in want):
+            raise RuleError(f"{where}.in: expected a nonempty list of " +
+                            ("texts" if text else "texts, whole numbers, true or false"))
+    elif kind == "match":
+        _pattern(want, where)
+    elif kind == "text":
+        if type(want) is not int or want < 1:
+            raise RuleError(f"{where}.text: expected the largest number of characters")
+    elif kind == "int":
+        _range(want, f"{where}.int")
+    elif kind == "list":
+        _range(rule.get("size"), f"{where}.size", least=0)
+        _value(want, f"{where}[]", depth=depth + 1)
+    elif kind == "fields":
+        _named(want, where, depth=depth + 1)
+
+
+def _range(value, where: str, least: int | None = None) -> None:
+    if (not isinstance(value, list) or len(value) != 2 or any(type(n) is not int for n in value)
+            or value[0] > value[1] or least is not None and value[0] < least):
+        raise RuleError(f"{where}: expected [smallest, largest]")
+
+
+def _pattern(pattern, where: str) -> None:
+    at = longest = variable = 0
+    while isinstance(pattern, str) and (part := PART.match(pattern, at)):
+        at = part.end()
+        low, high = part.groups()
+        longest += int(high or low or 1)
+        variable += high is not None and int(high) != int(low)
+    if not at or at != len(pattern):
+        raise RuleError(f"{where}.match: expected characters or [sets], each with an optional {{n}} or {{n,m}}")
+    if variable > 2 or longest > MATCH_LENGTH:
+        raise RuleError(f"{where}.match: at most two parts of variable length and {MATCH_LENGTH} characters in all")
+    try:
+        re.compile(pattern)
+    except re.error as e:
+        raise RuleError(f"{where}.match: {e}") from None
+
+
+# ---------------------------------------------------------------- one request
+
+
+def max_bytes(rules: dict) -> int:
+    return rules.get("max_bytes", DEFAULT_BYTES)
+
+
+def check(rules: dict, req: Request, headers: dict[str, str]) -> None:
+    """Raise HttpError unless the row's rules allow the request. `headers` are the ones the gate will send on."""
+    if len(req.body) > max_bytes(rules):
+        raise HttpError(413, "body too large")
+    query, body, no_secrets = rules.get("query", {}), rules.get("body"), "no_secrets" in rules
+    if query != "any" or no_secrets:
+        given = _read_query(req.query)
+        if no_secrets:
+            _refuse_secrets("\n".join([*given, *given.values()]), "query")
+        if query != "any":
+            _check_fields(query, given, "query", text=True)
+    listed = rules.get("headers", {})
+    _check_fields(listed, {name: headers[name] for name in listed if name in headers}, "headers", text=True)
+    if body is None:
+        if req.body:
+            raise HttpError(403, "no body allowed")
+    elif body != "any":
+        if req.header_all("content-encoding"):
+            raise HttpError(403, "Content-Encoding is not allowed")
+        if not JSON_TYPE.fullmatch(headers.get("content-type", "")):
+            raise HttpError(403, "Content-Type must be application/json in UTF-8")
+        doc, texts = _read_json(req.body)
+        if no_secrets:
+            _refuse_secrets(texts, "body")
+        _check_value(body["json"], doc, "body")
+
+
+def _refuse_secrets(texts: str, where: str) -> None:
+    if what := secret_shaped(texts):
+        raise HttpError(403, f"{where} holds text that looks like {what}")
+
+
+def _read_query(query: str) -> dict[str, str]:
+    if not query:
+        return {}
+    if ";" in query or re.search(r"%(?![0-9A-Fa-f]{2})", query):
+        raise HttpError(400, "query has a ; or a broken %")
+    if "+" in query:
+        raise HttpError(400, "query has a +; write a space as %20 and a plus sign as %2B")
+    fields = {}
+    for pair in query.split("&"):
+        if "=" not in pair:
+            raise HttpError(400, "query has a name without =")
+        try:
+            name, value = (unquote_to_bytes(part).decode() for part in pair.split("=", 1))
+        except UnicodeDecodeError:
+            raise HttpError(400, "query is not UTF-8") from None
+        if re.search(r"[\x00-\x1f\x7f-\x9f]", name + value):
+            raise HttpError(400, "query has a control character")
+        if name in fields:
+            raise HttpError(400, "query has the same field twice")
+        fields[name] = value
+    return fields
+
+
+def _unique(pairs: list[tuple]) -> dict:
+    doc = dict(pairs)
+    if len(doc) != len(pairs):
+        raise HttpError(400, "body has the same key twice")
+    return doc
+
+
+def _whole(digits: str) -> int:
+    if len(digits) > 20 or not -2**63 <= (number := int(digits)) < 2**64:
+        raise HttpError(400, "body has a number that is too large")
+    return number
+
+
+def _real(digits: str) -> float:
+    if math.isinf(number := float(digits)):
+        raise HttpError(400, "body has a number that is too large")
+    return number
+
+
+def _constant(name: str):
+    raise HttpError(400, f"body has {name}, which is not JSON")
+
+
+def _read_json(body: bytes | bytearray) -> tuple[object, str]:
+    """The document, and every key and text in it, one per line."""
+    try:
+        doc = json.loads(body.decode(), object_pairs_hook=_unique, parse_int=_whole, parse_float=_real,
+                         parse_constant=_constant)
+    except (ValueError, RecursionError):
+        raise HttpError(400, "body is not valid JSON in UTF-8") from None
+    texts, level, depth = [], [[doc]], 0
+    while level:
+        if depth > DEPTH:
+            raise HttpError(400, f"body is nested deeper than {DEPTH} levels")
+        deeper = []
+        for container in level:
+            if isinstance(container, dict):
+                texts.extend(container)
+                container = container.values()
+            for item in container:
+                if isinstance(item, str):
+                    texts.append(item)
+                elif isinstance(item, (dict, list)):
+                    deeper.append(item)
+        level, depth = deeper, depth + 1
+    joined = "\n".join(texts)
+    try:
+        joined.encode()
+    except UnicodeEncodeError:
+        raise HttpError(400, "body has half a surrogate pair") from None
+    return doc, joined
+
+
+def _check_fields(fields: dict, given: dict, where: str, *, text: bool = False, more: bool = False) -> None:
+    folded = {name.casefold() for name in fields} if more else ()
+    for name in given:
+        if name not in fields and (not more or name.casefold() in folded):
+            # The caller made this name up, and refusals are logged.
+            shown = f"{where}.{name}" if PLAIN_NAME.fullmatch(name) and not secret_shaped(name) else f"a field in {where}"
+            raise HttpError(403, f"{shown} is not allowed")
+    for name, rule in fields.items():
+        if name in given:
+            _check_value(rule, given[name], f"{where}.{name}", text=text)
+        elif "optional" not in rule:
+            raise HttpError(403, f"{where}.{name} is missing")
+
+
+def _check_value(rule: dict, value, where: str, *, text: bool = False) -> None:
+    if "any" in rule:
+        return
+    if "in" in rule:
+        ok = any(type(x) is type(value) and x == value for x in rule["in"])
+    elif "match" in rule:
+        ok = isinstance(value, str) and re.fullmatch(rule["match"], value) is not None
+    elif "text" in rule:
+        ok = isinstance(value, str) and 1 <= len(value) <= rule["text"]
+    elif "int" in rule:
+        if text:
+            value = int(value) if WHOLE.fullmatch(value) else None
+        ok = type(value) is int and rule["int"][0] <= value <= rule["int"][1]
+    elif "list" in rule:
+        ok = isinstance(value, list) and rule["size"][0] <= len(value) <= rule["size"][1]
+        if ok:
+            for i, item in enumerate(value):
+                _check_value(rule["list"], item, f"{where}[{i}]")
+    else:
+        ok = isinstance(value, dict)
+        if ok:
+            _check_fields(rule["fields"], value, where, more="more" in rule)
+    if not ok:
+        raise HttpError(403, f"{where} does not have an allowed value")

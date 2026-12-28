@@ -22,11 +22,70 @@ A door connects allowed callers to one fixed service. Its root-owned policy file
 This example uses a reserved domain. Replace the destination and review the rows for your own service before installation.
 
 - `upstream` is a fixed `https://host[:port]` origin or `unix:/run/<directory>/<name>.sock`. A caller cannot set it.
-- `auth.type` is `none`, `bearer` (the Authorization header), `header` (set `header` and optionally `prefix`), or `query` (set `param`). For authenticated doors, `credential` names a seal; it is never the credential value. OAuth, refresh, and request-content checks belong in a local adapter behind a Unix socket, not in the door file.
+- `auth.type` is `none`, `bearer` (the Authorization header), `header` (set `header` and optionally `prefix`), or `query` (set `param`). For authenticated doors, `credential` names a seal; it is never the credential value. OAuth, refresh, signing and lookups belong in a local adapter behind a Unix socket, not in the door file.
 - `users` can name `session` (the configured operator), `jobs` (installed classes whose manifests grant this door), `job:<class>` (a named class with a grant), or `workloads` (Kubernetes pods enrolled in `[kubernetes.workloads]`, see [agent mail](agent-mail.md#one-agent-per-kubernetes-pod)). A row can narrow that audience.
 - Every row needs a stable `<door>-…` ID, an explicit list of HTTP methods, one `path.exact`, `path.prefix` or `path.pattern`, and a `free`, `window`, or `touch` [tier](approve.md). Prefixes match whole path segments: `/reports` matches `/reports/monthly`, not `/reports-old`. In a pattern, `*` is exactly one whole segment: `{"pattern": "/api/sites/*/stats"}` matches `/api/sites/7/stats`, not `/api/sites/7/8/stats`. Rows with a method in common may not match the same path. A request with no permitted row is denied.
+- A row can have `rules` that limit the content of its requests, see [Request rules](#request-rules). Without them the gate checks the method and path only, and `door add` prints `content not checked` for every such row that is not a plain read.
 - `max_body_bytes` is optional and lets this one door take larger uploads: more than 16777216 (16 MiB) and at most 52428800 (50 MiB). Without it the gate accepts request bodies up to 16 MiB, the job command `tools/gw` sends up to 4 MiB and `item17-door` sends up to 1 MiB. Only the door file can raise the limit, and response limits do not change. A body over 16 MiB needs a `Content-Length`; the gate checks the pass before reading it and holds at most two such uploads at once, for all callers together. Another one gets status 429 and can be tried again later. Each upload over 16 MiB has 60 seconds to reach the gate. A job that calls `gw.request` itself should pass a longer `timeout` than the default 30 seconds. The Kubernetes workload relay keeps its own 16 MiB limit.
 - `test` is an optional safe read for enrollment and class TEST. It describes the expected HTTP status, not an extra grant.
+
+## Request rules
+
+`rules` on a row lists what a request may contain. The gate refuses everything else before it asks for approval and before it sends anything. It never rewrites a request: the service gets exactly the bytes that were checked.
+
+```json
+{"id": "reports-create", "methods": ["POST"], "path": {"exact": "/reports"}, "tier": "window",
+ "rules": {
+   "max_bytes": 40960,
+   "no_secrets": true,
+   "query": {"draft": {"in": ["true", "false"], "optional": true}},
+   "headers": {"x-reports-version": {"match": "[0-9]{1,3}"}},
+   "body": {"json": {"fields": {
+     "title": {"text": 200},
+     "team": {"match": "[A-Z]{2,10}-[0-9]{1,7}"},
+     "tags": {"list": {"text": 40}, "size": [0, 10], "optional": true}
+   }}}
+ }}
+```
+
+Every key is optional. `"rules": {}` allows no query and no body.
+
+| Key | Meaning | When it is left out |
+| --- | --- | --- |
+| `max_bytes` | Largest body: at most 8388608 (8 MiB), or the door's own upload limit with `"body": "any"` | 1048576 (1 MiB) |
+| `no_secrets` | `true` refuses a query or body with text that looks like a key. Not possible with `"body": "any"` | off |
+| `query` | Named fields, or `"any"` | no query allowed |
+| `headers` | More headers to pass on, by lower-case name, each with an allowed value. Not the credential's header, `Host`, length, connection or Item 17 headers. `authorization` only with `auth.type` `none` | only the usual headers pass |
+| `body` | `{"json": <allowed value>}`, or `"any"`, which checks only the size | no body allowed |
+
+| Allowed value | Accepts |
+| --- | --- |
+| `{"in": ["a", false, 3]}` | Exactly one of these. The type counts: `0` is not `false` |
+| `{"match": "[A-Z]{2,10}-[0-9]{1,7}"}` | Text that matches in full |
+| `{"text": 3000}` | Any text of 1 to 3000 characters |
+| `{"int": [1, 200]}` | A whole number in this range |
+| `{"list": <allowed value>, "size": [1, 100]}` | A list of this length where every item fits |
+| `{"fields": {...}, "more": true}` | An object with these fields. Without `more`, a field that is not listed is refused; with it, such a field is not checked |
+| `{"any": true}` | Anything |
+
+A named field or header is required unless it has `"optional": true`. Query fields and headers are text, so they cannot use `list` or `fields`, and `in` takes texts only.
+
+`match` is a small part of regular expressions: single characters or `[...]` sets, each with an optional `{n}` or `{n,m}`. Write a special character with a backslash. At most two parts can have a variable length, and the whole text can have at most 4096 characters.
+
+The gate also refuses content that a service could read in a second way:
+
+- JSON with the same key twice, `NaN` or `Infinity`, a number too large to hold, more than 64 levels, half a surrogate pair, a byte order mark, or anything that is not UTF-8.
+- With `more`, a field that differs from a listed one only in upper and lower case.
+- A JSON body without `Content-Type: application/json`, with a charset other than UTF-8, or with a `Content-Encoding`.
+- A query with the same field twice, a name without `=`, a broken `%`, `;`, `+` or a control character. Write a space as `%20` and a plus sign as `%2B`. This applies when `query` names fields or `no_secrets` is on.
+
+`no_secrets` knows common key formats and long strings of letters and digits. It is a safety net, not proof that a request holds no secret.
+
+`door add` refuses rules it does not know. MCP, JSON-RPC and GraphQL bodies, `show`, and two rows for the same method and path are not supported yet. Job files cannot narrow a door's rules yet either; a `rules` key under `[routes.<door>]` is refused.
+
+A version of Item 17 without request rules cannot read a door file that has them, and then no door works. Remove those doors before you go back to an older version.
+
+## Install and use
 
 Review the policy and provision any referenced seal. From the configured operator's login, install or revoke the door with:
 

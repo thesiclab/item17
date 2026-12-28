@@ -18,8 +18,8 @@ and to agree a fix and disclosure date with you after that. There is no bug boun
 In scope, anything that lets a job class do more than its manifest allows:
 
 - a job uid reaching another job's files, the operator's files, or any credential;
-- getting past the gate's fixed verbs, the mint's checks (caller, unit, manifest, replay, pid reuse), the token's
-  scope, or the nft rule on the gate-to-agentgateway hop;
+- getting past the gate's fixed verbs, a door row's rules, the mint's checks (caller, unit, manifest, replay, pid
+  reuse), the token's scope, or the nft rule on the gate-to-agentgateway hop;
 - a job reaching the network outside the chain (except the exceptions its manifest states);
 - a generated unit, nft table or sysusers file that is weaker than the manifest says;
 - a root subcommand's script that changes something its printed plan did not name, or an undo that leaves state

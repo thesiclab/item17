@@ -30,6 +30,12 @@
 - Updating the host software, and undoing an update, also restart the mint, so it can read doors that use newer
   fields. The undo stops before any change and names the jobs and doors to remove first when the older version
   cannot read them ([#306](https://github.com/thesiclab/item17/issues/306)).
+- A door row can have `rules` for the content of a request: its size, query fields, extra headers, JSON body and text
+  that looks like a key. The gate checks them before it asks for approval and before it sends anything. Doors without
+  rules work as before. See `docs/doors.md` ([#294](https://github.com/thesiclab/item17/issues/294)).
+- `rules` is now a reserved word under `[routes.<door>]` in a job file and is refused, because job rules are not
+  supported yet. An adapter parameter with that name needs a new name before the update
+  ([#294](https://github.com/thesiclab/item17/issues/294)).
 
 ## 0.4.0 (2026-12-22)
 
