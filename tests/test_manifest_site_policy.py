@@ -97,6 +97,29 @@ class ManifestSitePolicy(unittest.TestCase):
                 data["sandbox"].update(bind_read_only=ro, bind_read_write=["/srv/jobs/records/"])
                 schema.parse(data)
 
+    def test_a_whole_job_code_folder_is_readable_only_when_the_site_lists_it(self):
+        def parse(folder, listed, **changes):
+            profile = PROFILE.replace('job_code_dirs = ["/srv/jobs"]', f'job_code_dirs = ["{folder}"]')
+            profile = profile.replace('sample-reader = ["/srv/jobs/records/",', f'sample-reader = ["{listed}",')
+            data = reader()
+            data["sandbox"].update({"bind_read_only": [folder]} | changes)
+            with config.using(config.loads(profile)):
+                return schema.parse(data)
+
+        legacy = "/home/operator/jobs"
+        self.assertEqual(parse(legacy, legacy).bind_read_only, [legacy])
+        for folder, listed, changes, error in (
+                (legacy, "/home/operator/other", {}, "is outside"),
+                (legacy, legacy + "/data", {}, "is outside"),
+                (legacy, legacy, {"code_roots": []}, "is outside"),
+                (legacy, legacy, {"bind_read_only": [], "bind_read_write": [legacy]}, "is outside"),
+                (legacy, legacy, {"bind_read_write": [legacy]}, "must not be writable"),
+                ("/home/operator", "/home/operator", {}, "is outside"),
+                ("/srv/jobs", "/srv/jobs", {}, "is outside")):   # holds a forbidden_bind_paths entry
+            with self.subTest(folder=folder, listed=listed, changes=changes), \
+                    self.assertRaisesRegex(schema.ManifestError, error):
+                parse(folder, listed, **changes)
+
     def test_read_only_allowance_does_not_authorize_a_write_bind_of_the_same_path(self):
         profile = PROFILE.replace('job_code_dirs = ["/srv/jobs"]', 'job_code_dirs = ["/srv/pub/data/legacy"]')
         profile = profile.replace('sample-reader = ["/srv/jobs/records/",', 'sample-reader = ["/srv/pub/data/",')
