@@ -90,7 +90,7 @@ class Pipeline:
     def plan(self, door: doors.Door, new_seal: bool) -> None:
         print(f"Add door {door.name}: {door.service} ({door.account}), {door.upstream}")
         for row in door.rows:
-            print(f"  {row.id}: {', '.join(row.methods)} {row.exact or row.prefix} [{row.tier}]")
+            print(f"  {row.id}: {', '.join(row.methods)} {row.path} [{row.tier}]")
         if "max_body_bytes" in door.doc:
             print(f"Uploads: up to {door.max_body} bytes per request (the usual limit is {doors.MAX_BODY}).")
         if new_seal:

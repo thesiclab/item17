@@ -26,13 +26,10 @@ class TestAgentgatewayGen(unittest.TestCase):
             with self.subTest(auth=auth):
                 door = doors.parse(dict(reports_door(auth).doc, upstream="https://reports.example.invalid:8443"))
                 cfg = gen.generate({}, doors={door.name: door}, creds_dir="/test/seals")
-                by_row = {r["name"]: r for r in cfg["routes"]}
-                self.assertEqual(set(by_row), {"reports-read", "reports-publish", "reports-delete"})
-                self.assertEqual(by_row["reports-read"]["matches"], [
-                    {"path": {"pathPrefix": "/reports/reports"}, "method": "GET"}])
-                self.assertEqual(by_row["reports-publish"]["matches"], [
-                    {"path": {"exact": "/reports/publish"}, "method": "POST"}])
-                backend = by_row["reports-read"]["backends"][0]
+                [route] = cfg["routes"]
+                self.assertEqual(route["name"], "reports")
+                self.assertEqual(route["matches"], [{"path": {"pathPrefix": "/reports"}}])
+                backend = route["backends"][0]
                 self.assertEqual(backend["host"], "reports.example.invalid:8443")
                 self.assertEqual(backend["policies"]["backendTLS"], {})
                 if expected is None:
@@ -41,6 +38,29 @@ class TestAgentgatewayGen(unittest.TestCase):
                     self.assertEqual(backend["policies"]["backendAuth"]["key"], {
                         "value": {"file": "/test/seals/reading-seal"}, "location": expected,
                     })
+
+    def test_condition_names_each_row_a_caller_can_use(self):
+        def condition(door, manifests):
+            [route] = gen.generate(manifests, doors={door.name: door})["routes"]
+            [rule] = route["policies"]["authorization"]["rules"]
+            return rule["require"]
+
+        job, door = reporter(), reports_door()
+        _, read, publish, delete = condition(door, {job.job_class: job}).split("(request.method in ")
+        for text, method, path, row_id in (
+            (read, "GET", 'request.path.startsWith("/reports/reports/")', "reports-read"),
+            (publish, "POST", 'request.path == "/reports/publish"', "reports-publish"),
+            (delete, "POST", 'request.path == "/reports/report"', "reports-delete"),
+        ):
+            with self.subTest(row=row_id):
+                self.assertTrue(text.startswith(f'["{method}"] && '))
+                self.assertIn(path, text)
+                self.assertIn(f'"{row_id}" in jwt.tctx["reports"].rows', text)
+        self.assertIn(job.unit, publish)
+        self.assertNotIn(job.test_unit, publish)
+        self.assertNotIn(job.unit, delete)
+        only_jobs = doors.parse(dict(door.doc, users=["job:reporter"], rows=door.doc["rows"][:2]))
+        self.assertEqual(condition(only_jobs, {}), "false")
 
     def test_missing_seal_or_tampered_config_does_not_replace_previous_config(self):
         door = reports_door({"type": "bearer", "credential": "report-seal"})
@@ -60,7 +80,7 @@ class TestAgentgatewayGen(unittest.TestCase):
             seals.mkdir(parents=True)
             (seals / "report-seal").touch()
             self.assertEqual(gen.write_checked({job.job_class: job}, **kwargs), [])
-            self.assertEqual(len(json.loads(cfg.read_text().split("\n", 1)[1])["routes"]), 3)
+            self.assertEqual(len(json.loads(cfg.read_text().split("\n", 1)[1])["routes"]), 1)
             cfg.write_bytes(b"manual edit")
             self.assertIn("differs", gen.write_checked({}, **kwargs)[0])
             self.assertEqual(cfg.read_bytes(), b"manual edit")

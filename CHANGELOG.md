@@ -3,6 +3,7 @@
 ## Unreleased
 
 - A root service can ask the approval service for one Touch and spend it once, with `root/ask` and `root/use`. An open window never covers it, and it is never part of a batch. See `docs/approve.md` ([#298](https://github.com/thesiclab/item17/issues/298)).
+- `item17-native door add` and `door remove` accept `ITEM17_CONFIRMED=1` from root, as `klass add` does, so an installer that already asked can run them ([#298](https://github.com/thesiclab/item17/issues/298)).
 - A job file may forward to a Tailscale address when `[network] lan_cidrs` lists that exact address as `/32`. Other addresses in that range are still refused ([#281](https://github.com/thesiclab/item17/issues/281)).
 - The Install page uses Trailcam's normal install command. The `--with-item17` option and `trailcam item17 prepare`, which it described before, do not work with current Trailcam ([#264](https://github.com/thesiclab/item17/issues/264)).
 - `item17 install` and `item17-native install` print a short beta notice on stderr before the plan and the first question. The site shows it beside the install commands ([#262](https://github.com/thesiclab/item17/issues/262)).
@@ -11,6 +12,7 @@
 - The wallet looks up an x402 seller's name once per request and connects to an address from that lookup ([#272](https://github.com/thesiclab/item17/issues/272)).
 - The wallet refuses an x402 seller when one of its addresses is assigned to the machine itself ([#277](https://github.com/thesiclab/item17/issues/277)).
 - A door file can set `max_body_bytes` to take uploads up to 50 MiB. Every other door keeps its limit. A large upload's slot is free again once the request has been sent. `item17-door` has a `--content-type` option. See `docs/doors.md` ([#282](https://github.com/thesiclab/item17/issues/282)).
+- The door clients send the extra headers a caller gives: `item17-door` and `gw` have a repeatable `--header 'Name: value'` option, and `gw.request` no longer drops headers. Pass, approval, host, length and connection headers are refused. The gate still passes on only the headers it knows ([#294](https://github.com/thesiclab/item17/issues/294)).
 - Job files accept a `[monitor]` table that tells your own watcher how long a job may go without a good run. Item 17 checks the table and does not watch the job itself ([#279](https://github.com/thesiclab/item17/issues/279)).
 - `[classes.release_data_binds]` can list exact read-only legacy data paths per class using release code roots.
   The paths still have to pass the normal sandbox bind rules and cannot be used as command or brief paths. A whole
@@ -19,6 +21,8 @@
   Core reads these manifests and reserves their UIDs, but native install, removal and shell generation refuse
   them. `newjob --check` verifies that their unit files exist; the site verifies the contents. Site-managed classes
   cannot request public door grants, raw credentials or `read_everything` ([#280](https://github.com/thesiclab/item17/issues/280)).
+- A door row can use `path.pattern`, where `*` is exactly one path segment. The gateway now has one route per door
+  and answers 403 instead of 404 for a path that no row has; the gate still answers 404 first ([#294](https://github.com/thesiclab/item17/issues/294)).
 
 ## 0.4.0 (2026-12-22)
 

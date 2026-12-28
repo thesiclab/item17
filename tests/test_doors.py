@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from common import doors
+from common import doors, tokens
 
 
 def definition():
@@ -22,6 +22,14 @@ def definition():
     }
 
 
+def with_paths(*paths):
+    doc = definition()
+    del doc["test"]
+    doc["rows"] = [{"id": f"reports-{i}", "methods": ["GET"], "path": path, "tier": "free"}
+                   for i, path in enumerate(paths)]
+    return doors.parse(doc)
+
+
 class DoorV2(unittest.TestCase):
     def test_segment_match_and_principal_narrowing(self):
         door = doors.loads(json.dumps(definition()).encode())
@@ -37,6 +45,43 @@ class DoorV2(unittest.TestCase):
         for selected in (["reports-missing"], [write.id]):
             with self.assertRaises(doors.DoorError):
                 door.allowed_rows("read-only", selected)
+
+    def test_pattern_star_is_exactly_one_segment(self):
+        row = with_paths({"pattern": "/api/sites/*/stats"}).rows[0]
+        self.assertEqual(row.path, "/api/sites/*/stats")
+        self.assertTrue(row.matches("GET", "/api/sites/7/stats"))
+        self.assertFalse(row.matches("POST", "/api/sites/7/stats"))
+        for path in ("/api/sites/stats", "/api/sites//stats", "/api/sites/7/8/stats", "/api/sites/7/stats/",
+                     "/api/sites/7/stats/x", "/api/sites/7", "/x/api/sites/7/stats"):
+            with self.subTest(path=path):
+                self.assertFalse(row.matches("GET", path))
+        for pattern in ("/api/sites", "/api/*x/stats", "/api/**", "*", "/api//*", "/api/../*", "/api/*?x=1", 7, None):
+            with self.subTest(pattern=pattern), self.assertRaises(doors.DoorError):
+                with_paths({"pattern": pattern})
+
+    def test_rows_that_share_a_path_are_refused(self):
+        star = {"pattern": "/a/*/c"}
+        for other, shared in (
+            ({"exact": "/a/b/c"}, True), ({"exact": "/a/b"}, False), ({"exact": "/a/b/d"}, False),
+            ({"prefix": "/"}, True), ({"prefix": "/a/b"}, True), ({"prefix": "/a/b/c"}, True),
+            ({"prefix": "/a/b/c/d"}, False), ({"prefix": "/b"}, False),
+            ({"pattern": "/a/b/*"}, True), ({"pattern": "/*/b/c"}, True), ({"pattern": "/a/*/d"}, False),
+            ({"pattern": "/a/*"}, False),
+        ):
+            for paths in ((star, other), (other, star)):
+                with self.subTest(paths=paths):
+                    if shared:
+                        with self.assertRaisesRegex(doors.DoorError, "overlapping"):
+                            with_paths(*paths)
+                    else:
+                        with_paths(*paths)
+
+    def test_only_a_pattern_changes_the_version(self):
+        self.assertEqual(tokens.door_version(doors.parse(definition())),
+                         "464aecd97cd6c46fbd39051e69ee0f0d2238a3ba7ea9db6bf3f469428383298a")
+        versions = {tokens.door_version(with_paths(path)) for path in (
+            {"pattern": "/a/*"}, {"pattern": "/b/*"}, {"exact": "/a"}, {"prefix": "/a"})}
+        self.assertEqual(len(versions), 4)
 
     def test_credential_shapes(self):
         for auth, expected in (

@@ -166,6 +166,27 @@ with config.using(site), patch("cli.door.Host", return_value=host):
             os.close(tty)
             os.waitpid(pid, 0)
 
+    def test_confirmed_flag_skips_the_door_question_for_root_only(self):
+        for operation, target in (("add", self.definition), ("remove", "reports")):
+            args = Namespace(operation=operation, file=target, name=target, secret_fd=None)
+            with self.subTest(operation=operation), patch("cli.door.Host"), patch("cli.native.native_state"), \
+                    patch("cli.door.Pipeline") as pipeline, \
+                    patch("cli.native.open", create=True, side_effect=OSError("asked")):
+                pipeline.return_value.check_add.return_value = False
+                change = getattr(pipeline.return_value, operation)
+                with patch.dict(os.environ):
+                    os.environ.pop("ITEM17_CONFIRMED", None)
+                    with self.assertRaisesRegex(OSError, "asked"):
+                        native.door_main(args, None, self.root, False)
+                change.assert_not_called()
+                with patch.dict(os.environ, ITEM17_CONFIRMED="1"):
+                    self.assertEqual(native.door_main(args, None, self.root, False), 0)
+                    change.assert_called_once()
+                    with patch("os.geteuid", return_value=1000), patch("cli.native.door_main") as door_main:
+                        self.assertEqual(native.main(["door", operation, str(target), "--operator", OPERATOR],
+                                                     repo=REPO), 1)
+                        door_main.assert_not_called()
+
     def test_secret_fd_preserves_bytes_except_one_final_line_ending(self):
         for source, expected in (
             (b"\xffr\\n \n\n", b"\xffr\\n \n"),
@@ -284,16 +305,17 @@ systemctl() {
         self.assertFalse((self.etc / "doors/reports.json").exists())
         self.run_native("door", "add", self.definition, installed=True)
         self.assertTrue((self.seals / "reports-reader").is_file())
-        self.assertEqual({row["name"] for row in self.route_rows()}, {"reports-read", "reports-write"})
+        self.assertEqual([route["name"] for route in self.route_rows()], ["reports"])
         dropin = self.root / "etc/systemd/system/trailcam-agw.service.d/20-doors.conf"
         self.assertIn("LoadCredentialEncrypted=reports-reader:", dropin.read_text())
 
         out = self.run_native("klass", "add", self.job, installed=True)
         self.assertIn("TEST: trailcam-job-report-writer-test.service", out)
         self.assertTrue((self.etc / "jobs/report-writer.toml").is_file())
-        rows = {row["name"]: row for row in self.route_rows()}
-        self.assertIn("trailcam-job-report-writer-test.service", str(rows["reports-read"]))
-        self.assertNotIn("trailcam-job-report-writer-test.service", str(rows["reports-write"]))
+        rule = self.route_rows()[0]["policies"]["authorization"]["rules"][0]["require"]
+        read, write = rule.split("(request.method in ")[1:]
+        self.assertIn("trailcam-job-report-writer-test.service", read)
+        self.assertNotIn("trailcam-job-report-writer-test.service", write)
         self.assertIn("remove the class first", self.run_native("door", "remove", "reports", expected=1, installed=True))
         self.run_native("uninstall", expected=1, installed=True)
 

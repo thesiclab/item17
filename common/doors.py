@@ -51,10 +51,18 @@ class DoorRow:
     prefix: str | None
     tier: str
     users: tuple[str, ...]
+    pattern: str | None = None
+
+    @property
+    def path(self) -> str:
+        return self.exact or self.pattern or self.prefix
 
     def matches(self, method: str, path: str) -> bool:
-        return method in self.methods and (path == self.exact if self.exact is not None else
-                                          _within(path, self.prefix))
+        if method not in self.methods:
+            return False
+        if self.pattern is not None:
+            return _segments_fit(self.pattern.split("/"), path.split("/"))
+        return path == self.exact if self.exact is not None else _within(path, self.prefix)
 
     def allows(self, job_class: str | None) -> bool:
         if job_class is None:
@@ -90,13 +98,18 @@ class Door:
 
     def tier_rows(self) -> list[dict]:
         return [{"id": row.id, "area": f"door {self.name}", "action": row.id,
-                 "what": f"{', '.join(row.methods)} {row.exact or row.prefix}", "tier": row.tier,
+                 "what": f"{', '.join(row.methods)} {row.path}", "tier": row.tier,
                  "fixed": False, "set_by": "operator", "count_14d": None, "history": []}
                 for row in self.rows]
 
 
 def _within(path: str, prefix: str) -> bool:
     return path == prefix or path.startswith(prefix.rstrip("/") + "/")
+
+
+def _segments_fit(a: list[str], b: list[str]) -> bool:
+    """Whether two split paths can be the same path; * stands for one segment that is not empty."""
+    return len(a) == len(b) and all(x == y or "*" in (x, y) and "" not in (x, y) for x, y in zip(a, b))
 
 
 def _keys(doc, required: set[str], optional: set[str], where: str) -> None:
@@ -193,11 +206,13 @@ def _users(value, where: str) -> tuple[str, ...]:
 def _rows_overlap(a: DoorRow, b: DoorRow) -> bool:
     if not any(method in b.methods for method in a.methods):
         return False
-    if a.exact is not None:
-        return b.matches(next(m for m in a.methods if m in b.methods), a.exact)
-    if b.exact is not None:
-        return _within(b.exact, a.prefix)
-    return _within(a.prefix, b.prefix) or _within(b.prefix, a.prefix)
+    x, y = (r.path.split("/") if r.prefix is None else r.prefix.rstrip("/").split("/") for r in (a, b))
+    # A prefix row also covers every longer path, so only its own segments are compared.
+    if a.prefix is not None:
+        y = y[:len(x)]
+    if b.prefix is not None:
+        x = x[:len(y)]
+    return _segments_fit(x, y)
 
 
 def parse(doc, source: str = "door", *, installed: bool = False) -> Door:
@@ -238,10 +253,16 @@ def parse(doc, source: str = "door", *, installed: bool = False) -> Door:
         ids.add(rid)
         methods = _sequence(value["methods"], METHODS.__contains__, f"{rid}.methods")
         path = value["path"]
-        if not isinstance(path, dict) or set(path) not in ({"exact"}, {"prefix"}):
-            raise DoorError(f"{rid}.path: expected exactly one of exact or prefix")
+        if not isinstance(path, dict) or set(path) not in ({"exact"}, {"prefix"}, {"pattern"}):
+            raise DoorError(f"{rid}.path: expected exactly one of exact, prefix or pattern")
         match, target = next(iter(path.items()))
-        validate_path(target)
+        if match == "pattern":
+            segments = target.split("/") if isinstance(target, str) else []
+            if "*" not in segments or any("*" in s and s != "*" for s in segments):
+                raise DoorError(f"{rid}.path.pattern: expected * as at least one whole path segment")
+            validate_path(target.replace("*", "x"))
+        else:
+            validate_path(target)
         if match == "prefix" and target != "/" and target.endswith("/"):
             raise DoorError(f"{rid}.path.prefix: no trailing slash except at /")
         tier = value["tier"]
@@ -250,7 +271,7 @@ def parse(doc, source: str = "door", *, installed: bool = False) -> Door:
         audience = _users(value["users"], f"{rid}.users") if "users" in value else users
         if any(u not in users and not (u.startswith("job:") and "jobs" in users) for u in audience):
             raise DoorError(f"{rid}.users: must narrow the door's users")
-        row = DoorRow(rid, methods, path.get("exact"), path.get("prefix"), tier, audience)
+        row = DoorRow(rid, methods, path.get("exact"), path.get("prefix"), tier, audience, path.get("pattern"))
         if any(_rows_overlap(row, previous) for previous in rows):
             raise DoorError(f"{rid}: overlapping method and path rows")
         rows.append(row)

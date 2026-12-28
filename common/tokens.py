@@ -293,7 +293,8 @@ def door_version(door) -> str:
     auth = door.auth
     policy = [door.name, door.upstream, [auth.type, auth.credential, auth.header, auth.prefix, auth.param],
               sorted(door.users),
-              sorted((r.id, sorted(r.methods), r.exact, r.prefix, r.tier, None if r.users is None else sorted(r.users))
+              sorted((r.id, sorted(r.methods), r.exact, r.prefix, r.tier, None if r.users is None else sorted(r.users),
+                      *([] if r.pattern is None else [r.pattern]))  # only when set, so other doors keep their version
                      for r in door.rows)]
     if door.enrollment_id is not None:
         policy.append(door.enrollment_id)

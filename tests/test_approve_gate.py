@@ -45,7 +45,7 @@ class Base(unittest.TestCase):
         self.g = self.gate()
 
     def catalog(self):
-        rows = [SimpleNamespace(id=name, tier=tier, methods=("POST",), exact=None, prefix="/reports")
+        rows = [SimpleNamespace(id=name, tier=tier, methods=("POST",), path="/reports")
                 for name, tier in self.rows.items()]
         return {"reports": SimpleNamespace(rows=rows, tier_rows=lambda: [
             {"id": r.id, "area": "door reports", "action": r.id, "what": "POST /reports", "tier": r.tier,
