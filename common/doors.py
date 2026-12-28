@@ -24,6 +24,9 @@ SOCKET_RE = re.compile(r"/run/(?:[A-Za-z0-9_-][A-Za-z0-9._-]*/)+[A-Za-z0-9_-][A-
 METHODS = ("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS")
 READS = ("GET", "HEAD")
 FILE_MAX = 64 * 1024
+MAX_BODY = 16 * 1024 * 1024        # the largest request body the gate takes for a door without max_body_bytes
+MAX_BODY_CEILING = 50 * 1024 * 1024  # the most a door file can raise it to
+LARGE_TIMEOUT = 600  # seconds a client waits on a large upload, as long as the gate does
 SESSION_UNIT = "session"
 
 
@@ -73,6 +76,7 @@ class Door:
     test: dict | None
     doc: dict = field(repr=False, compare=False)
     enrollment_id: str | None = None
+    max_body: int = MAX_BODY
 
     def allowed_rows(self, job_class: str | None, selected: list[str] | None = None) -> tuple[DoorRow, ...]:
         allowed = tuple(r for r in self.rows if r.allows(job_class))
@@ -198,9 +202,13 @@ def _rows_overlap(a: DoorRow, b: DoorRow) -> bool:
 
 def parse(doc, source: str = "door", *, installed: bool = False) -> Door:
     optional = {"test", "enrollment_id", "template"} if installed else {"test"}
-    _keys(doc, {"v", "door", "service", "account", "upstream", "auth", "users", "rows"}, optional | {"api_mode"}, source)
+    _keys(doc, {"v", "door", "service", "account", "upstream", "auth", "users", "rows"},
+          optional | {"api_mode", "max_body_bytes"}, source)
     if "api_mode" in doc and doc["api_mode"] not in PROVIDER_MODES:
         raise DoorError(f"{source}: invalid provider API mode")
+    max_body = doc.get("max_body_bytes", MAX_BODY)
+    if "max_body_bytes" in doc and (type(max_body) is not int or not MAX_BODY < max_body <= MAX_BODY_CEILING):
+        raise DoorError(f"{source}: max_body_bytes must be over {MAX_BODY} and at most {MAX_BODY_CEILING}")
     enrollment_id = doc.get("enrollment_id")
     if "enrollment_id" in doc and (
         not isinstance(enrollment_id, str) or not re.fullmatch(r"[0-9a-f]{32}", enrollment_id)
@@ -260,7 +268,7 @@ def parse(doc, source: str = "door", *, installed: bool = False) -> Door:
             raise DoorError("test.expect: expected a 2xx status")
         if not any(row.tier == "free" and row.matches(test["method"], path) for row in rows):
             raise DoorError("test: must match a free read row")
-    return Door(name, service, account, upstream, auth, users, tuple(rows), test, doc, enrollment_id)
+    return Door(name, service, account, upstream, auth, users, tuple(rows), test, doc, enrollment_id, max_body)
 
 
 def _unique_object(pairs: list[tuple]) -> dict:
@@ -289,6 +297,15 @@ def load(path: str | os.PathLike, *, installed: bool = False) -> Door:
             return _load_named(f, path)
     with open(path, "rb") as f:
         return loads(f.read(FILE_MAX + 1), path)
+
+
+def body_limit(name: str, default: int) -> int:
+    """How much a client command may send: its own default, or the higher limit the installed door file sets."""
+    try:
+        door = load(Path(paths.DOORS_DIR, f"{name}.json"), installed=True)
+    except (OSError, ValueError, config.SiteError):
+        return default
+    return door.max_body if door.max_body > MAX_BODY else default
 
 
 def _load_named(f, path: str) -> Door:

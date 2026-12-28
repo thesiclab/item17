@@ -1,6 +1,6 @@
 """item17-door: the operator's session calls a door (docs/doors.md).
 
-    item17-door NAME METHOD PATH [< body]
+    item17-door [--content-type TYPE] NAME METHOD PATH [< body]
 
 Asks the mint for a door pass (only the operator's uid gets one), sends METHOD /NAME/PATH through the gate, and prints
 the answer's body. The first line on stderr is always `HTTP <status>` (0 when nothing answered). Exit 0 for a 2xx
@@ -9,6 +9,7 @@ answer, 1 otherwise. The session never sees the door's key: agentgateway adds it
 
 from __future__ import annotations
 
+import argparse
 import http.client
 import json
 import os
@@ -58,11 +59,12 @@ def door_pass(path: str | None = None) -> str:
     return resp["token"]
 
 
-def call(name: str, method: str, path: str, body: bytes = b"", content_type: str | None = None) -> tuple[int, bytes]:
+def call(name: str, method: str, path: str, body: bytes = b"", content_type: str | None = None,
+         timeout: float = 60) -> tuple[int, bytes]:
     if not doors.NAME_RE.fullmatch(name) or method not in doors.METHODS or not path.startswith("/"):
         raise ValueError("usage: item17-door NAME METHOD /PATH")
     token = door_pass()
-    c = UnixHTTP(paths.GATE_SOCKET)
+    c = UnixHTTP(paths.GATE_SOCKET, timeout)
     try:
         headers = {paths.TOKEN_HEADER: token, "Accept": "application/json"}
         if body or method in ("POST", "PUT", "PATCH"):
@@ -75,19 +77,24 @@ def call(name: str, method: str, path: str, body: bytes = b"", content_type: str
 
 
 def main(argv=None) -> int:
-    argv = sys.argv[1:] if argv is None else argv
-    if len(argv) != 3:
-        print(__doc__.strip().splitlines()[2].strip(), file=sys.stderr)
-        return 2
-    name, method, path = argv
-    body = b""
+    parser = argparse.ArgumentParser(prog="item17-door", description="Call an installed door from the operator's session.")
+    parser.add_argument("name")
+    parser.add_argument("method")
+    parser.add_argument("path")
+    parser.add_argument("--content-type", default="application/json")
+    args = parser.parse_args(argv)
+    name, method, path = args.name, args.method, args.path
+    body, timeout = b"", 60
     if method in ("POST", "PUT", "PATCH") and not sys.stdin.isatty():
         body = sys.stdin.buffer.read(BODY_MAX + 1)
         if len(body) > BODY_MAX:
-            print("HTTP 0\nbody over 1 MiB", file=sys.stderr)
-            return 1
+            limit, timeout = doors.body_limit(name, BODY_MAX), doors.LARGE_TIMEOUT
+            body += sys.stdin.buffer.read(limit + 1 - len(body))
+            if len(body) > limit:
+                print(f"HTTP 0\nbody over {limit >> 20} MiB", file=sys.stderr)
+                return 1
     try:
-        status, out = call(name, method, path, body)
+        status, out = call(name, method, path, body, args.content_type, timeout)
     except (OSError, ValueError, http.client.HTTPException) as e:
         print(f"HTTP 0\n{name}: {e}", file=sys.stderr)
         return 1

@@ -214,3 +214,12 @@ class TestAgentgatewayLive(unittest.TestCase):
         self.assertNotIn("authorization", self.seen[-1][2])
         for _, _, headers, _ in self.seen:
             self.assertNotIn(paths.TOKEN_HEADER, headers)
+
+    def test_raised_door_carries_a_50_mb_upload_to_a_socket_upstream(self):
+        old = self.catalog["reports"]
+        self.catalog["reports"] = replace(old, max_body=doors.MAX_BODY_CEILING)
+        self.addCleanup(self.catalog.__setitem__, "reports", old)
+        body = b"x" * 50_001_000
+        status, _, data = gate_request(self.gate, "POST", "/reports/publish", self.token, body=body)
+        self.assertEqual((status, data), (200, b"ok"))
+        self.assertTrue(self.seen.pop()[3] == body)

@@ -91,6 +91,8 @@ class Pipeline:
         print(f"Add door {door.name}: {door.service} ({door.account}), {door.upstream}")
         for row in door.rows:
             print(f"  {row.id}: {', '.join(row.methods)} {row.exact or row.prefix} [{row.tier}]")
+        if "max_body_bytes" in door.doc:
+            print(f"Uploads: up to {door.max_body} bytes per request (the usual limit is {doors.MAX_BODY}).")
         if new_seal:
             print(f"Seal the credential as {door.auth.credential}; render and reload the gateway.")
         elif door.auth.credential:

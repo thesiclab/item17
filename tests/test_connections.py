@@ -1,5 +1,7 @@
+import io
 import json
 import os
+from contextlib import redirect_stdout
 from pathlib import Path
 import tempfile
 import unittest
@@ -112,6 +114,19 @@ class ConnectionsTests(unittest.TestCase):
                     pipeline.restore(record)
                     self.assertEqual(definition.read_bytes(), doors.dumps(enrolled))
                     self.assertEqual(seal.read_bytes(), b"encrypted fixture")
+
+    def test_add_plan_shows_a_raised_upload_limit(self):
+        doc = json.loads(connections.fill(provider_template(), ["host=reports.example.org", "account=Example",
+                                                                 "seal=reports-seal"], self.fail))
+        pipeline = door.Pipeline(door.Host(config.site(), "/nonexistent"), "/records")
+
+        def plan(**extra):
+            with redirect_stdout(io.StringIO()) as out:
+                pipeline.plan(doors.parse({**doc, **extra}), False)
+            return out.getvalue()
+
+        self.assertIn("up to 50000000 bytes", plan(max_body_bytes=50_000_000))
+        self.assertNotIn("Uploads", plan())
 
     def test_relay_only_mints_for_operator_approved_provider_paths(self):
         template = provider_template()
