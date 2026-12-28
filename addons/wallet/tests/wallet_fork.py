@@ -56,8 +56,9 @@ class Fork:
         self.port = _port()
         self.url = f"http://127.0.0.1:{self.port}"
         self.log = tempfile.TemporaryFile()
-        self.proc = subprocess.Popen([anvil_bin(), "--fork-url", fork_rpc, "--port", str(self.port), "--silent",
-                                      "--chain-id", "8453", "--no-rate-limit"],
+        # 10 blocks back: a public RPC can name its newest block and then answer "block not found" for its state (#287)
+        self.proc = subprocess.Popen([anvil_bin(), "--fork-url", fork_rpc, "--fork-block-number=-10",
+                                      "--port", str(self.port), "--silent", "--chain-id", "8453", "--no-rate-limit"],
                                      stdout=self.log, stderr=subprocess.STDOUT)
         self.rpc = evm.Rpc(self.url, timeout=120)
         end = time.monotonic() + 90

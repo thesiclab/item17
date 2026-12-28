@@ -8,6 +8,7 @@ import tempfile
 import threading
 import unittest
 import unittest.mock
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from tests.wallet_fork import USDC, Fork, needs_anvil
@@ -245,24 +246,50 @@ class AllowanceOnFork(WalletOnFork):
 
 @needs_anvil
 class ForkStart(unittest.TestCase):
-    def test_a_failed_start_shows_why_and_hides_the_key(self):
-        class Refuses(BaseHTTPRequestHandler):
+    def upstream(self, answer) -> str:
+        """A local RPC to fork from; answer(path, request body) gives the HTTP status and the body."""
+        class H(BaseHTTPRequestHandler):
             def log_message(self, *a):
                 pass
 
             def do_POST(self):
-                body = f"no access for {self.path}".encode()
-                self.send_response(403)
+                status, body = answer(self.path, self.rfile.read(int(self.headers["content-length"])))
+                self.send_response(status)
+                self.send_header("content-type", "application/json")
                 self.send_header("content-length", str(len(body)))
                 self.end_headers()
-                self.wfile.write(body)
+                try:
+                    self.wfile.write(body)
+                except ConnectionError:
+                    pass  # anvil was stopped while it still had requests open
 
-        srv = ThreadingHTTPServer(("127.0.0.1", 0), Refuses)
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
         threading.Thread(target=srv.serve_forever, daemon=True).start()
         self.addCleanup(srv.server_close)
         self.addCleanup(srv.shutdown)
+        return f"http://127.0.0.1:{srv.server_address[1]}"
+
+    def test_starts_when_the_newest_block_cannot_be_read_yet(self):
+        base = Fork()
+        self.addCleanup(base.close)
+        base.rpc.call("anvil_mine", hex(12))
+        newest = base.rpc.call("eth_getBlockByNumber", "latest", False)["hash"]
+
+        def answer(path, body):
+            q = json.loads(body)
+            if any(isinstance(p, dict) and p.get("blockHash") == newest for p in q.get("params") or []):
+                error = {"code": -32001, "message": f"block not found: hash {newest}"}
+                return 200, json.dumps({"jsonrpc": "2.0", "id": q["id"], "error": error}).encode()
+            req = urllib.request.Request(base.url, body, {"content-type": "application/json"})
+            with urllib.request.urlopen(req, timeout=60) as r:
+                return 200, r.read()
+
+        Fork(self.upstream(answer)).close()
+
+    def test_a_failed_start_shows_why_and_hides_the_key(self):
+        url = self.upstream(lambda path, body: (403, f"no access for {path}".encode()))
         with self.assertRaises(RuntimeError) as e:
-            Fork(f"http://127.0.0.1:{srv.server_address[1]}/v2/not-a-real-key")
+            Fork(f"{url}/v2/not-a-real-key")
         self.assertIn("exit code 1", str(e.exception))
         self.assertIn("HTTP error 403 with body: no access for", str(e.exception))
         self.assertNotIn("not-a-real-key", str(e.exception))
@@ -272,16 +299,14 @@ class ForkStart(unittest.TestCase):
 class ModuleChoice(unittest.TestCase):
     def test_rehearsal_passes_and_a_failure_falls_back(self):
         fork = Fork()
-        try:
-            c = conf.parse({"chain_id": 8453, "rpc": fork.url, "allowlist": {"bob": evm.Key.new().address}})
-            self.assertEqual(setup.rehearse_roles(fork.rpc, c, lambda token, to, amount: fork.mint_usdc(to, amount)), [])
-        finally:
-            fork.close()
+        self.addCleanup(fork.close)
+        c = conf.parse({"chain_id": 8453, "rpc": fork.url, "allowlist": {"bob": evm.Key.new().address}})
+        self.assertEqual(setup.rehearse_roles(fork.rpc, c, lambda token, to, amount: fork.mint_usdc(to, amount)), [])
         orig = setup.rehearse_roles
         setup.rehearse_roles = lambda *a: ["a send over the per-payment cap is refused"]
         try:
             said = []
-            c = conf.parse({"chain_id": 8453, "rpc": "https://mainnet.base.org"})
+            c = conf.parse({"chain_id": 8453, "rpc": fork.url})
             self.assertEqual(setup.choose_module(c, said.append), "allowance")
             self.assertTrue(any("Falling back" in s for s in said))
         finally:
