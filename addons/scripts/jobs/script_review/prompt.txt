@@ -30,4 +30,4 @@ Answer with one JSON object and nothing else:
 - risk: "low", "medium" or "high".
 - what: one sentence, at most 300 characters, saying what the script really changes. Do not repeat the agent's claim unless the script does it.
 - findings: a list of at most 20 short texts, each at most 300 characters: every reason for a fail and every doubt the person should know. Name the part and the command. Use an empty list when there is nothing to say.
-Write each text on one line in plain English. Never repeat a secret; say where it is. Name an invisible character by its code, such as U+202E.
+Write each text on one line in plain English. Use only ordinary spaces. Never repeat a secret; say where it is. Name an invisible character by its code, such as U+202E.
