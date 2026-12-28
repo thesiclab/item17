@@ -44,6 +44,8 @@ If any rule is not enforced, it installs the Safe Allowance Module instead and s
 the day (`day_cap + x402_daily`, one allowance); the allowlist and the per-payment cap are kept by the signer, and
 subscriptions are off (the module cannot tie an allowance to a payee).
 
+If the fork itself does not start, setup stops before it deploys anything and shows what `anvil` said.
+
 ## Setup
 
 Install Item 17 first. As root, extract its verified release archive under `/root` with

@@ -9,10 +9,13 @@ Allowance Module and says why. Without anvil on the box it keeps Roles and says 
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import socket
 import subprocess
+import tempfile
 import time
+import urllib.parse
 
 from wallet import conf as confmod, evm, safe as S
 
@@ -24,6 +27,20 @@ def anvil() -> str | None:
     return shutil.which("anvil") or (home if os.path.exists(home) else None)
 
 
+class ForkError(RuntimeError):
+    """anvil did not start; the message says why, without the RPC's address or a key in it."""
+
+
+def _without_address(text: str, url: str) -> str:
+    """anvil's output with every URL, and the parts of `url` that name the host or can hold a key, taken out."""
+    text = re.sub(r"\w+://\S+", "<address>", text)
+    u = urllib.parse.urlsplit(url)
+    secrets = [u.hostname, u.username, u.password, *u.path.split("/"), *re.split("[&=]", u.query)]
+    for s in sorted(filter(None, secrets), key=len, reverse=True):
+        text = text.replace(s, "<hidden>").replace(urllib.parse.unquote(s), "<hidden>")
+    return text
+
+
 class ForkNode:
     """anvil forking `url`; every key used on it is made here and thrown away."""
 
@@ -32,9 +49,11 @@ class ForkNode:
         s.bind(("127.0.0.1", 0))
         self.port = s.getsockname()[1]
         s.close()
-        self.proc = subprocess.Popen([anvil(), "--fork-url", url, "--port", str(self.port), "--silent",
-                                      "--chain-id", str(chain_id), "--no-rate-limit"],
-                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.log = tempfile.TemporaryFile()
+        # 10 blocks back: a public RPC can name its newest block and then answer "block not found" for its state (#287)
+        self.proc = subprocess.Popen([anvil(), "--fork-url", url, "--fork-block-number=-10",
+                                      "--port", str(self.port), "--silent", "--chain-id", str(chain_id),
+                                      "--no-rate-limit"], stdout=self.log, stderr=subprocess.STDOUT)
         self.rpc = evm.Rpc(f"http://127.0.0.1:{self.port}", timeout=120)
         end = time.monotonic() + 90
         while True:
@@ -42,9 +61,15 @@ class ForkNode:
                 self.rpc.chain_id()
                 return
             except OSError:
-                if time.monotonic() > end or self.proc.poll() is not None:
-                    self.close()
-                    raise RuntimeError("anvil fork did not start")
+                code = self.proc.poll()
+                if time.monotonic() > end or code is not None:
+                    self.proc.kill()
+                    self.proc.wait()
+                    self.log.seek(0)
+                    out = _without_address(self.log.read().decode(errors="replace"), url)
+                    self.log.close()
+                    why = "no answer in 90 s" if code is None else f"exit code {code}"
+                    raise ForkError(f"anvil fork did not start ({why}):\n{out}") from None
                 time.sleep(0.3)
 
     def close(self):
@@ -53,6 +78,7 @@ class ForkNode:
             self.proc.wait(10)
         except subprocess.TimeoutExpired:
             self.proc.kill()
+        self.log.close()
 
     def impersonate(self, sender: str, to: str, data: bytes) -> None:
         self.rpc.call("anvil_impersonateAccount", sender)
