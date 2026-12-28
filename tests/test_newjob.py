@@ -98,6 +98,23 @@ class Grants(unittest.TestCase):
             with self.subTest(monitor=monitor), self.assertRaisesRegex(schema.ManifestError, error):
                 schema.parse(data | {"monitor": monitor})
 
+    def test_monitor_limits(self):
+        scheduled = job() | {"schedule": {"on_calendar": ["daily"], "helpers": {"verify": {"on_calendar": ["weekly"]}}}}
+        scheduled["helpers"]["verify"] = ["/bin/echo", "verify"]
+        always_on = job() | {"service": {"heartbeat_sec": 60}}
+        for data, key, monitor, low, below, high, above in (
+                (scheduled, "success_within", lambda v: {"success_within": v}, "15min", "14min", "100d", "101d"),
+                (scheduled, "helpers.verify", lambda v: {"success_within": "26h", "helpers": {"verify": v}},
+                 "15min", "14min", "100d", "101d"),
+                (always_on, "heartbeat_within", lambda v: {"heartbeat_within": v}, "5min", "4min", "1d", "25h")):
+            for span in (low, high):
+                with self.subTest(key=key, accepted=span):
+                    schema.parse(data | {"monitor": monitor(span)})
+            for span in (below, above):
+                with self.subTest(key=key, refused=span), \
+                        self.assertRaisesRegex(schema.ManifestError, f"monitor.{key}: a span like"):
+                    schema.parse(data | {"monitor": monitor(span)})
+
     def test_deterministic_scaffold_has_no_grants_and_stays_disabled(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "root"
