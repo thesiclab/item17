@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `item17-native door add` and `door remove` accept `ITEM17_CONFIRMED=1` from root, as `klass add` does, so an installer that already asked can run them ([#298](https://github.com/thesiclab/item17/issues/298)).
 - A job file may forward to a Tailscale address when `[network] lan_cidrs` lists that exact address as `/32`. Other addresses in that range are still refused ([#281](https://github.com/thesiclab/item17/issues/281)).
 - The Install page uses Trailcam's normal install command. The `--with-item17` option and `trailcam item17 prepare`, which it described before, do not work with current Trailcam ([#264](https://github.com/thesiclab/item17/issues/264)).
 - `item17 install` and `item17-native install` print a short beta notice on stderr before the plan and the first question. The site shows it beside the install commands ([#262](https://github.com/thesiclab/item17/issues/262)).

@@ -35,6 +35,8 @@ sudo /usr/local/lib/trailcam-fw/tools/item17-native door add reports.json --oper
 sudo /usr/local/lib/trailcam-fw/tools/item17-native door remove reports --operator "$(id -un)"
 ```
 
+Both show their plan and ask first. A root script that already asked can set `ITEM17_CONFIRMED=1` to skip that question. A new credential is still typed at the terminal, or passed with `--secret-fd`.
+
 An allowed operator can call the installed door with `item17-door reports GET /reports`. A request body comes from standard input and is sent as `application/json`; add `--content-type TYPE` for anything else.
 
 A version 1 declaration does not become a version 2 door by changing its version number: review the fixed destination, credential placement, callers, and each method/path/tier before adding a new definition.
