@@ -792,20 +792,27 @@ SAVE="$STATE/refresh-$TS.before"
 [[ -f "$SAVE/applied" ]] || exit 0
 say "Return the Item 17 host software to the copy saved before the refresh."
 if [[ ${ITEM17_ROLLBACK:-} != 1 ]]; then
-    # One door the older gate cannot read makes it refuse every request, so the saved code reads each door first.
-    unread=$("${NATIVE_SIM_PY:-$NATIVE_PY}" -IB -c '
+    # One job or door file the older version cannot read stops every door, so the saved code reads each one first.
+    # Jobs come first in the list: a door cannot be removed while a job uses it.
+    unread=$(ITEM17_SITE="$ROOT$SITE_CONFIG" "${NATIVE_SIM_PY:-$NATIVE_PY}" -IB -c '
 import sys
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
 from common import doors
-for path in sorted(Path(sys.argv[2]).glob("*.json")):
+from manifest import schema
+for path in sorted(Path(sys.argv[2]).glob("*.toml")):
+    try:
+        schema.load(path)
+    except schema.ManifestError:
+        print("job", path.stem)
+for path in sorted(Path(sys.argv[3]).glob("*.json")):
     if not path.name.endswith(".probe.json"):
         try:
             doors.loads(path.read_bytes(), installed=True)
         except doors.DoorError:
-            print(path.stem)
-' "$SAVE/fw" "$ROOT$DOORS") || die 'could not check the installed doors with the saved version; nothing was changed'
-    [[ -z "$unread" ]] || die "the saved version cannot read these doors; remove them first: ${unread//$'\n'/, } (nothing was changed)"
+            print("door", path.stem)
+' "$SAVE/fw" "$ROOT$JOBS" "$ROOT$DOORS") || die 'could not check the installed jobs and doors with the saved version; nothing was changed'
+    [[ -z "$unread" ]] || die "the saved version cannot read these jobs or doors; remove them first: ${unread//$'\n'/, } (nothing was changed)"
     confirm
 fi
 rm -rf -- "$ROOT$LIB_NATIVE"

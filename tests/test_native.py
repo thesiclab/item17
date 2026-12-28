@@ -274,13 +274,15 @@ systemctl() {
         return result.stdout + result.stderr
 
     def age_installed_software(self):
-        """Make the installed code stand in for a version from before max_body_bytes."""
-        with (self.fw / "common/doors.py").open("a") as f:
-            f.write('''
+        """Make the installed code stand in for a version from before max_body_bytes and [monitor]."""
+        for name, field, error in (("common/doors.py", "max_body_bytes", "DoorError"),
+                                   ("manifest/schema.py", "monitor", "ManifestError")):
+            with (self.fw / name).open("a") as f:
+                f.write(f'''
 _parse = parse
 def parse(doc, *args, **kwargs):
-    if "max_body_bytes" in doc:
-        raise DoorError("unknown field")
+    if "{field}" in doc:
+        raise {error}("unknown field")
     return _parse(doc, *args, **kwargs)
 ''')
 
@@ -289,6 +291,31 @@ def parse(doc, *args, **kwargs):
         self.definition.write_text(json.dumps({**door, "max_body_bytes": doors.MAX_BODY_CEILING}))
         self.run_native("door", "add", self.definition, installed=True)
 
+    def host(self):
+        return {p: (p.lstat().st_mtime_ns, p.read_bytes() if p.is_file() else None) for p in self.root.rglob("*")}
+
+    def test_refresh_undo_stops_while_a_job_needs_the_newer_version(self):
+        self.run_native("install", "--gateway", self.gateway, "--release-version", "v0.3.0")
+        self.age_installed_software()
+        self.run_native("door", "add", self.definition, installed=True)
+        self.run_native("klass", "add", self.job, installed=True)
+        self.run_native("refresh", "--release-version", "v0.3.1")
+        self.job.write_text(self.job.read_text().replace("report-writer", "report-reader").replace("20042", "20043")
+                            .replace('"POST"', '"GET"') + '\n[monitor]\nnone = "started by hand"\n')
+        self.run_native("klass", "add", self.job, installed=True)
+        self.add_large_upload_door()
+
+        before = self.host()
+        self.assertIn("remove them first: job report-reader, door uploads (nothing was changed)",
+                      self.undo_refresh(expected=1))
+        self.assertEqual(self.host(), before)
+
+        self.run_native("klass", "remove", "report-reader", installed=True)
+        self.run_native("door", "remove", "uploads", installed=True)
+        self.undo_refresh()
+        self.assertEqual((self.etc / "release-version").read_text(), "v0.3.0\n")
+        self.assertTrue((self.etc / "jobs/report-writer.toml").is_file())
+
     def test_refresh_undo_stops_while_a_door_needs_the_newer_version(self):
         self.run_native("install", "--gateway", self.gateway, "--release-version", "v0.3.0")
         self.age_installed_software()
@@ -296,11 +323,9 @@ def parse(doc, *args, **kwargs):
         self.run_native("refresh", "--release-version", "v0.3.1")
         self.add_large_upload_door()
 
-        def host():
-            return {p: (p.lstat().st_mtime_ns, p.read_bytes() if p.is_file() else None) for p in self.root.rglob("*")}
-        before = host()
-        self.assertIn("remove them first: uploads (nothing was changed)", self.undo_refresh(expected=1))
-        self.assertEqual(host(), before)
+        before = self.host()
+        self.assertIn("remove them first: door uploads (nothing was changed)", self.undo_refresh(expected=1))
+        self.assertEqual(self.host(), before)
 
         self.run_native("door", "remove", "uploads", installed=True)
         self.undo_refresh()
