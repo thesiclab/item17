@@ -90,6 +90,14 @@ class Review(unittest.TestCase):
                 self.answer(text, **changes)
                 self.assertEqual(self.run_one()["verdict"], "fail")
 
+    def test_text_over_the_asked_length_is_still_published(self):
+        asked = {int(n) for n in re.findall(r"at most (\d+) characters", review.PROMPT + json.dumps(review.SCHEMA))}
+        self.assertEqual(len(asked), 1, "the prompt and the schema ask for different lengths")
+        long = "x" * (asked.pop() + 100)
+        answer = {**GOOD, "verdict": "fail", "what": long, "findings": [long]}
+        self.answer(json.dumps(answer))
+        self.assertEqual(self.run_one()["findings"], [long])
+
     def test_timeout_replaces_an_older_pass_with_a_fail(self):
         self.assertEqual(self.run_one()["verdict"], "pass")
         for error in (TimeoutError(), review.gw.Refused(0, "door transport failed")):
