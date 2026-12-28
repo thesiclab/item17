@@ -166,6 +166,27 @@ with config.using(site), patch("cli.door.Host", return_value=host):
             os.close(tty)
             os.waitpid(pid, 0)
 
+    def test_confirmed_flag_skips_the_door_question_for_root_only(self):
+        for operation, target in (("add", self.definition), ("remove", "reports")):
+            args = Namespace(operation=operation, file=target, name=target, secret_fd=None)
+            with self.subTest(operation=operation), patch("cli.door.Host"), patch("cli.native.native_state"), \
+                    patch("cli.door.Pipeline") as pipeline, \
+                    patch("cli.native.open", create=True, side_effect=OSError("asked")):
+                pipeline.return_value.check_add.return_value = False
+                change = getattr(pipeline.return_value, operation)
+                with patch.dict(os.environ):
+                    os.environ.pop("ITEM17_CONFIRMED", None)
+                    with self.assertRaisesRegex(OSError, "asked"):
+                        native.door_main(args, None, self.root, False)
+                change.assert_not_called()
+                with patch.dict(os.environ, ITEM17_CONFIRMED="1"):
+                    self.assertEqual(native.door_main(args, None, self.root, False), 0)
+                    change.assert_called_once()
+                    with patch("os.geteuid", return_value=1000), patch("cli.native.door_main") as door_main:
+                        self.assertEqual(native.main(["door", operation, str(target), "--operator", OPERATOR],
+                                                     repo=REPO), 1)
+                        door_main.assert_not_called()
+
     def test_secret_fd_preserves_bytes_except_one_final_line_ending(self):
         for source, expected in (
             (b"\xffr\\n \n\n", b"\xffr\\n \n"),

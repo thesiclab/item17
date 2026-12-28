@@ -1189,6 +1189,8 @@ def parser():
 def confirm(simulate=False):
     if simulate:
         return input("Go ahead? [y/N] ").strip().lower() == "y"
+    if confirmed():
+        return True
     # A terminal is not seekable, so use distinct input and output streams.
     with open("/dev/tty", "r") as reader, open("/dev/tty", "w") as writer:
         print("Go ahead? [y/N] ", end="", file=writer, flush=True)
@@ -1273,7 +1275,8 @@ def door_main(args, site, root, simulate):
 
 
 def confirmed():
-    # Set by the root stage when the setup page showed the plan and the system password window confirmed it.
+    # Set by a root caller whose plan was confirmed already, such as the setup page's root stage. main() refuses
+    # real changes by any other user.
     return os.environ.get("ITEM17_CONFIRMED") == "1"
 
 

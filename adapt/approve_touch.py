@@ -21,6 +21,7 @@ root approval service over its one Unix socket as a signer. Once a second it:
 
 The key may be plugged in here or into the operator's own computer (the YubiKey connector, adapt/approve_connector.py);
 a key at the connector goes first, and its assertion is checked against the enrolled key before this service co-signs.
+When the connector was asked and no proof came of it, a key plugged in here gets the next turn.
 
 The circle is a display. What is signed is decided here and checked again by the root executor.
 """
@@ -212,6 +213,7 @@ class Touch:
         self.indicator, self.clock, self.run = indicator, clock, run
         self.connector, self.approvers_path = connector, approvers_path
         self.remote: dict = {}                  # the enrolled desk keys while the connector's key is the one to ask
+        self.here_next = False                  # the connector was asked last and gave no proof: a key here goes first
         self.last_doc: dict | None = None
         self.last_write = 0
         self.records: dict[str, str] = {}       # request -> the record_b64u this service began (reused)
@@ -228,8 +230,15 @@ class Touch:
             self.log.event("approval_socket_failed", op=op, error=type(e).__name__)
             return None
 
+    def key_here(self) -> bool:
+        try:
+            return bool(desk.list_devices(self.run))
+        except desk.DeskError as e:
+            self.log.event("device_list_failed", reason=e.reason)
+            return False
+
     def desk_ready(self) -> list:
-        """The enrolled desk keys when one is plugged in: at the connector (it goes first) or here."""
+        """The enrolled desk keys when one is plugged in: at the connector (it goes first, unless here_next) or here."""
         self.remote = {}
         if not self.key_path or self.now() < self.off_until:
             return []
@@ -239,15 +248,14 @@ class Touch:
         creds = sorted((k["id"], k["label"]) for k in keys["approvers"] if k.get("kind") == "desk")
         if not creds:
             return []
-        if self.connector is not None and self.connector.ready():
+        here = self.key_here() if self.here_next else None
+        if not here and self.connector is not None and self.connector.ready():
             self.remote = desk_keys(self.approvers_path, self.rp_id, self.client.owner)
             if self.remote:
                 return creds
-        try:
-            return creds if desk.list_devices(self.run) else []
-        except desk.DeskError as e:
-            self.log.event("device_list_failed", reason=e.reason)
-            return []
+        if here is None:
+            here = self.key_here()
+        return creds if here else []
 
     def show(self, doc: dict) -> bool:
         """True when the file on disk says exactly this doc (the key is armed only for what is shown)."""
@@ -310,6 +318,7 @@ class Touch:
     def _signed(self, records: list, creds: list, *, batch: bool, request: str, n: int = 1):
         """A desk proof, or None: a timeout (nobody touched) asks again next step; any other failure backs off."""
         ask = self.ask_connector if self.remote else None
+        self.here_next = False
         try:
             if batch:
                 return desk.desk_proof_batch(records, self.rp_id, "https://" + self.rp_id, creds, self.key_path,
@@ -317,6 +326,7 @@ class Touch:
             return desk.desk_proof(records[0], self.rp_id, "https://" + self.rp_id, creds, self.key_path,
                                    timeout_s=KEY_TIMEOUT_S, run=self.run, ask=ask)
         except (desk.DeskError, av.Refused) as e:
+            self.here_next = ask is not None
             if e.reason != "timeout":
                 self.log.event("desk_touch_failed", request=request, reason=e.reason, n=n)
                 self.off_until = self.now() + FAIL_BACKOFF_S

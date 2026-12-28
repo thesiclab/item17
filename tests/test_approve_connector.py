@@ -63,6 +63,7 @@ class ConnectorBase(DeskBase):
         self.here = False                      # a key plugged into the approval host
         self.there = True                      # a key plugged into the operator's computer
         self.touch_s = 0                       # how long the operator takes to touch
+        self.key_error = b""                   # what fido2-assert there prints when it ends without a touch
         self.t.connector = touch.Connector(self.client, clock=lambda: self.w.now, sleep=self.sleep)
         self.t.approvers_path = self.w.paths.approvers
         self.connector_turn()
@@ -78,6 +79,8 @@ class ConnectorBase(DeskBase):
             self.w.now += self.touch_s
             offer = {k: v for k, v in self.g.connector.offer.items() if k != "at"}
             self.key_while_touching = self.g.connector.sync({"offer": offer})["key"]
+            if self.key_error:
+                return 1, b"", self.key_error
         elif argv[0] != tc.FIDO_TOKEN:
             return tc.run(argv, data, timeout)
         self.plugged = self.there
@@ -85,12 +88,14 @@ class ConnectorBase(DeskBase):
         return p.returncode, p.stdout, p.stderr
 
     def connector_turn(self):
-        tc.once(self.cfg, self.api, self.laptop_run)
+        wait = tc.once(self.cfg, self.api, self.laptop_run)
+        self.next_poll = self.w.now + wait
 
     def sleep(self, seconds):
         self.w.now += int(seconds)
-        with mock.patch.object(tc, "log"):
-            self.connector_turn()
+        if self.w.now >= self.next_poll:       # every 2 s, as the connector's own loop does
+            with mock.patch.object(tc, "log"):
+                self.connector_turn()
 
 
 class PageConn:
@@ -137,6 +142,36 @@ class ConnectorTouch(ConnectorBase):
         self.step()
         self.assertEqual(self.key_while_touching, "laptop")
         self.assertEqual(self.status(rid)["state"], "ok")
+
+    def test_after_an_unanswered_wait_the_key_is_asked_only_for_the_next_offer(self):
+        rid = self.park()
+        self.touch_s, self.key_error = 30, b"FIDO_ERR_ACTION_TIMEOUT"
+        self.step()
+        self.assertEqual(self.touches, 1)      # not again for the seconds the offer had left
+        self.assertEqual(self.g.connector.sync({"offer": None})["key"], "laptop")
+        self.w.now += ac.FRESH_S               # a held-back offer does not stretch the last key report
+        self.assertIsNone(self.g.connector.sync({"offer": None})["key"])
+        self.connector_turn()
+        self.touch_s, self.key_error = 25, b""
+        self.step()
+        self.assertEqual((self.status(rid)["state"], self.touches), ("ok", 2))
+
+    def test_a_key_here_gets_the_turn_after_a_connector_ask_without_a_proof(self):
+        for n, (wait, error) in enumerate(((30, b"FIDO_ERR_ACTION_TIMEOUT"), (0, b"FIDO_ERR_NO_CREDENTIALS"))):
+            with self.subTest(error=error):
+                self.here, self.touches = False, 0
+                self.touch_s, self.key_error = wait, error
+                rid = self.park(h=f"{n}a" * 32)
+                self.step()
+                self.step()
+                self.assertEqual(self.touches, 2)              # no key here: the connector is asked again
+                self.here = True
+                self.step()
+                self.assertEqual((self.status(rid)["state"], self.touches), ("ok", 2))
+                self.touch_s, self.key_error = 0, b""
+                rid = self.park(h=f"{n}b" * 32)
+                self.step()                                    # the connector goes first again
+                self.assertEqual((self.status(rid)["state"], self.touches), ("ok", 3))
 
     def test_a_key_that_is_not_enrolled_is_never_co_signed(self):
         other = SoftAuthenticator(self.w.root, av.ALG_ES256, "not enrolled", kind="desk")
