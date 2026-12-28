@@ -128,6 +128,9 @@ tests/test_approve_push.py	*	fcm.googleapis.com	Chrome's public Web Push service
 adapt/approve_gate.py	*	fcm.googleapis.com	Chrome's public Web Push service: the only push host phone alerts use
 jobs/approve_push/push.py	*	approvals@example.invalid	the VAPID contact default, a reserved example domain
 docs/approve.md	*	fcm.googleapis.com	Chrome's public Web Push service: the only push host phone alerts use
+tests/test_approve_connector.py	*	100.64.0.1	sample private page address: operator devices need private ones
+tests/test_approve_connector.py	*	100.64.0.7	sample private address of a listed operator device
+tests/test_approve_connector.py	*	100.64.0.9	sample private address of an unlisted device
 tests/test_native.py	*	*	sample page and device addresses (private ones the page accepts, public ones it refuses) for approve-page setup
 docs/trailcam-native.md	*	*	sample private page and device addresses (100.64.0.x) in the approve-page setup example
 addons/wallet/wallet/conf.py	*	mainnet.base.org	Base's public RPC, the default for chain 8453

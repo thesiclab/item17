@@ -16,6 +16,10 @@ The existing approval page is an installable web app, not a separate phone-store
 
 From the operator's terminal, run `item17 approvals enroll phone` and follow the enrollment instructions. Open the approval page on the phone and add it to the home screen. The phone can approve with its passkey while the page is open. This public setup does not configure Telegram or phone push notifications. For the Tailscale certificate, start the installed profile's `*-approve-cert.service` before expiry.
 
+### YubiKey approvals
+
+The install includes the desk touch service and the YubiKey connector, both off. With them, one touch on a YubiKey approves what waits, and the key can stay plugged into your own computer. See [Desk touch](approve.md#desk-touch) for the setup. Stop and disable the approval services before you uninstall; the uninstall then removes the enrolled connectors, the touch service's status folder and the service accounts, and its undo restores the enrolments.
+
 For Hermes on another machine, use [`item17 install --client hermes --remote`](install-contract.md#remote-pairing-and-transport) to pair that client's browser passkey and use the remote host's approvals and Sas Mode.
 
 ### Release assets

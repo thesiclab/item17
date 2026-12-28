@@ -12,6 +12,7 @@ kernel names the caller (SO_PEERCRED); its user decides what it may ask:
   The gate's service UID submits the matched row, verified caller and request digest to decide,
   optionally consuming the exact parked request. The operator and enrolled signers use the
   separate approval commands. Only the configured operator can request Sas activation or renewal.
+  The page's service also relays the YubiKey connector's signed calls (adapt/approve_connector.py).
 A peer with no role is closed at accept; at most WORKERS_MAX connections are served at once.
 
 """
@@ -35,6 +36,7 @@ from socketserver import StreamRequestHandler, ThreadingMixIn, UnixStreamServer
 if __name__ == "__main__":  # the installed entry point runs with python3 -I
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from adapt import approve_connector  # noqa: E402
 from adapt import approve_exec as ax  # noqa: E402
 from adapt.approve_gate_exec import parse_gate_state, read_gate_file  # noqa: E402
 from common import approve_canon as canon  # noqa: E402
@@ -67,8 +69,9 @@ SAS_FULL_AT = (1, 5, 20)
 
 OPERATOR_OPS = ("reviews", "pending", "state", "status", "approvers", "tiers", "window/begin", "doors/list",
                 "sas/begin", "sas/renew", "sas/off", "sas/status", "lock_up", "cancel", "cancel/all")
-SIGNER_OPS = ("begin", "finish", "finish_batch", "desk_queue")
+SIGNER_OPS = ("begin", "finish", "finish_batch", "desk_queue", "connector/sync")
 WEB_OPS = ("reviews", "pending", "state", "status", "approvers", "tiers", "window/begin",
+           "connector/poll", "connector/answer",
            "lock_up", "cancel", "cancel/all", "begin", "finish", "finish_batch", "deny", "key/add/start",
            "key/add/attest", "key/remove/begin")
 TEXT_MAX = 120
@@ -175,6 +178,8 @@ class Gate:
         self.owner = executor.owner
         self.window_path = os.path.join(p.gate_dir, "window.json")
         self.lockup_path = os.path.join(p.gate_dir, "lockup.json")
+        self.connector = approve_connector.Relay(os.path.join(os.path.dirname(p.approvers), "connectors.json"),
+                                                 owner_uid=lambda: self.owner, clock=self.now, ev=self.ev)
 
     # -------------------------------------------------------------- state
 
@@ -957,6 +962,18 @@ class Gate:
         except Exception as e:  # noqa: BLE001 - fail closed
             self.ev("approve_error", err=type(e).__name__)
             return {"v": 1, "ok": False, "reason": "bad_shape"}
+
+    # -------------------------------------------------------------- the YubiKey connector (signed, relayed)
+
+    def op_connector_poll(self, body: dict) -> dict:
+        return self.connector.poll(body)
+
+    def op_connector_answer(self, body: dict) -> dict:
+        return self.connector.answer_op(body)
+
+    def op_connector_sync(self, body: dict) -> dict:
+        """The touch service's side: signers only, never the page."""
+        return self.connector.sync(body)
 
     # -------------------------------------------------------------- the touch circle (docs/approve.md, Desk touch)
 
