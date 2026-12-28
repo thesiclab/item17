@@ -57,7 +57,8 @@ ENTRY_KEYS = frozenset(("kind", "subject", "target", "state", "sent_at", "not_af
 ENROLL_MAX = 20                    # key enrolments open at once (the page is reachable on the network)
 ENROLL_TOKEN_LIFE_S = 600
 PUSH_PREFIX = b"item17-approve-push/v1\n"   # what a phone's passkey signs to opt in to alerts
-PUSH_MAX = 8                       # phones that get alerts (the newest), and opt-ins open at once
+PUSH_OFF_PREFIX = b"item17-approve-push-off/v1\n"   # what a passkey signs to turn one phone's alerts off
+PUSH_MAX = 8                       # phones that get alerts (the newest), and opt-ins and opt-outs open at once
 ENDPOINT_RE = re.compile(r"^https://fcm\.googleapis\.com/(fcm/send|wp)/[A-Za-z0-9_:-]{16,1024}$")
 CANCELLED = "operator_cancelled"   # the result of an operator cancel
 DENIED = "operator_denied"         # the result of a signed Deny: it holds for the same call until the request's life ends
@@ -75,7 +76,8 @@ SIGNER_OPS = ("begin", "finish", "finish_batch", "desk_queue", "connector/sync")
 WEB_OPS = ("reviews", "pending", "state", "status", "approvers", "tiers", "window/begin",
            "connector/poll", "connector/answer",
            "lock_up", "cancel", "cancel/all", "begin", "finish", "finish_batch", "deny", "key/add/start",
-           "key/add/attest", "key/remove/begin", "push/state", "push/begin", "push/finish", "push/off")
+           "key/add/attest", "key/remove/begin", "push/state", "push/begin", "push/finish",
+           "push/off/begin", "push/off/finish")
 PUSH_OPS = ("push/poll", "push/off")      # the alert sender (adapt/approve_push.py): no operation that approves
 TEXT_MAX = 120
 WAITING_MAX = 50
@@ -84,6 +86,10 @@ WINDOW_ENTRY = "window"
 
 def push_challenge(endpoint: str, token: str) -> bytes:
     return hashlib.sha256(PUSH_PREFIX + canon.canonical({"endpoint": endpoint, "token": token})).digest()
+
+
+def push_off_challenge(sid: str, token: str) -> bytes:
+    return hashlib.sha256(PUSH_OFF_PREFIX + canon.canonical({"id": sid, "token": token})).digest()
 
 
 def _read_lockup(path, owner, now):
@@ -180,7 +186,7 @@ class Gate:
         self.clock = clock
         self.spawn = spawn or (lambda fn, *a: threading.Thread(target=fn, args=a, daemon=True).start())
         self.enrolling: dict = {}      # key/add/start tokens -> {"at", "label"} (in memory: a restart asks again)
-        self.push_pending: dict = {}   # push/begin tokens -> {"at", "endpoint"}
+        self.push_pending: dict = {}   # push/begin tokens -> {"at", "endpoint"}, push/off/begin tokens -> {"at", "id"}
         self.push_path = os.path.join(os.path.dirname(state_path), "push-subscriptions.json")
         self.catalog = catalog or (lambda: doors.load_dir(paths.DOORS_DIR))
         self.lock = threading.RLock()
@@ -501,47 +507,72 @@ class Gate:
             return {"v": 1, "ok": True, "subscriptions": [{k: s[k] for k in ("id", "label", "added")}
                                                           for s in self._push_subs()]}
 
+    def _push_token(self, **what) -> dict:
+        """A one-time token for one opt-in (endpoint) or one opt-out (id)."""
+        now, tok = self.now(), canon.b64u_encode(os.urandom(16))
+        with self.lock:
+            self.push_pending = {k: e for k, e in self.push_pending.items() if e["at"] + ENROLL_TOKEN_LIFE_S > now}
+            if len(self.push_pending) >= PUSH_MAX:
+                raise Bad("rate", "too many phone alert changes are open; wait 10 minutes")
+            self.push_pending[tok] = {"at": now, **what}
+        return {"v": 1, "ok": True, "token": tok}
+
+    def _push_signed(self, body: dict, field: str, challenge) -> tuple[str, av.Credential]:
+        """What the token was made for (its endpoint or id) and the passkey that signed exactly that and the token."""
+        self._keys(body, {"token", "assertion"})
+        with self.lock:
+            e = self.push_pending.pop(body["token"], None) if isinstance(body["token"], str) else None
+        if e is None or field not in e or e["at"] + ENROLL_TOKEN_LIFE_S <= self.now():
+            raise Bad("not_eligible", "the phone alert change is unknown or older than 10 minutes")
+        cred = self.precheck(challenge(e[field], body["token"]), body["assertion"])
+        if cred.kind == "desk":
+            raise Bad("desk_only", "phone alerts are changed with a passkey on the page")
+        return e[field], cred
+
+    def _push_drop(self, sid: str) -> None:
+        with self.lock:
+            subs = self._push_subs()
+            left = [s for s in subs if s["id"] != sid]
+            if len(left) == len(subs):
+                raise Bad("not_eligible", "no such phone")
+            self._push_save(left)
+
     def op_push_begin(self, body: dict) -> dict:
         self._keys(body, {"endpoint"})
         if not isinstance(body["endpoint"], str) or not ENDPOINT_RE.fullmatch(body["endpoint"]):
             raise Bad("bad_shape", "phone alerts work with Chrome's push service only")
         if not os.path.exists(self.push_key_path):
             raise Bad("not_eligible", "phone alerts are not set up")
-        now, tok = self.now(), canon.b64u_encode(os.urandom(16))
-        with self.lock:
-            self.push_pending = {k: e for k, e in self.push_pending.items() if e["at"] + ENROLL_TOKEN_LIFE_S > now}
-            if len(self.push_pending) >= PUSH_MAX:
-                raise Bad("rate", "too many opt-ins are open; wait 10 minutes")
-            self.push_pending[tok] = {"at": now, "endpoint": body["endpoint"]}
-        return {"v": 1, "ok": True, "token": tok}
+        return self._push_token(endpoint=body["endpoint"])
 
     def op_push_finish(self, body: dict) -> dict:
         """The phone's own passkey signs the endpoint and the one-time token; only then is the phone added."""
-        self._keys(body, {"token", "assertion"})
-        now = self.now()
-        with self.lock:
-            e = self.push_pending.pop(body["token"], None) if isinstance(body["token"], str) else None
-        if e is None or e["at"] + ENROLL_TOKEN_LIFE_S <= now:
-            raise Bad("not_eligible", "the opt-in is unknown or older than 10 minutes")
-        cred = self.precheck(push_challenge(e["endpoint"], body["token"]), body["assertion"])
-        if cred.kind == "desk":
-            raise Bad("desk_only", "a phone opts in with its own passkey")
-        sid = hashlib.sha256(e["endpoint"].encode()).hexdigest()[:8]
+        endpoint, cred = self._push_signed(body, "endpoint", push_challenge)
+        sid = hashlib.sha256(endpoint.encode()).hexdigest()[:8]
         with self.lock:
             subs = [s for s in self._push_subs() if s["id"] != sid]
-            subs.append({"id": sid, "endpoint": e["endpoint"], "label": cred.label, "added": now})
+            subs.append({"id": sid, "endpoint": endpoint, "label": cred.label, "added": self.now()})
             self._push_save(subs[-PUSH_MAX:])
         self.ev("push_on", id=sid, credential_label=cred.label)
         return {"v": 1, "ok": True, "id": sid, "label": cred.label}
 
-    def op_push_off(self, body: dict) -> dict:
+    def op_push_off_begin(self, body: dict) -> dict:
         self._keys(body, {"id"})
-        with self.lock:
-            subs = self._push_subs()
-            left = [s for s in subs if s["id"] != body["id"]]
-            if len(left) == len(subs):
-                raise Bad("not_eligible", "no such phone")
-            self._push_save(left)
+        if body["id"] not in [s["id"] for s in self._push_subs()]:
+            raise Bad("not_eligible", "no such phone")
+        return self._push_token(id=body["id"])
+
+    def op_push_off_finish(self, body: dict) -> dict:
+        """An enrolled passkey signs the phone's id and the one-time token; only then is the phone dropped."""
+        sid, cred = self._push_signed(body, "id", push_off_challenge)
+        self._push_drop(sid)
+        self.ev("push_off", id=sid, credential_label=cred.label)
+        return {"v": 1, "ok": True}
+
+    def op_push_off(self, body: dict) -> dict:
+        """For the alert sender only: drop a phone the push service calls gone."""
+        self._keys(body, {"id"})
+        self._push_drop(body["id"])
         self.ev("push_off", id=body["id"])
         return {"v": 1, "ok": True}
 

@@ -134,9 +134,13 @@ operator_devices = {{ phone = "100.64.0.7" }}
         (self.root / "push.json").write_text('{"v":1,"vapid_public":"KEY"}')
         a = self.svc.handle("GET", "/api/push/key", {"host": RP_ID}, b"")
         self.assertEqual((a.status, json.loads(a.body)["vapid_public"]), (200, "KEY"))
-        self.assertEqual(self.post("/api/push/off", {"id": "0123abcd"}, "100.64.0.9").status, 403)
-        self.assertEqual(self.post("/api/push/off", {"id": "0123abcd"}, "100.64.0.7").status, 200)
-        self.assertEqual(self.post("/api/push/poll", {}).status, 404)
+        for path, body in (("state", {}), ("begin", {"endpoint": "https://push.example.com/x"}),
+                           ("off/begin", {"id": "0123abcd"}),
+                           ("off/finish", {"token": "A" * 22, "assertion": assertion()})):
+            self.assertEqual(self.post("/api/push/" + path, body, "100.64.0.9").status, 403, path)
+            self.assertEqual(self.post("/api/push/" + path, body, "100.64.0.7").status, 200, path)
+        for path in ("poll", "off"):                            # the sender's operations
+            self.assertEqual(self.post("/api/push/" + path, {"id": "0123abcd"}, "100.64.0.7").status, 404, path)
 
     def test_operator_device_lists_fail_closed(self):
         listen = web.ipaddress.IPv4Address("100.64.0.1")
@@ -171,14 +175,16 @@ class PageScript(unittest.TestCase):
         raw = canon.b64u_encode(canon.canonical(rec))
         js = ("const p=require(%s);const h=(b)=>Buffer.from(b).toString('hex');(async()=>{"
               "const a=await p.recordChallenge(%r),d=await p.denyChallenge(%r),b=await p.batchChallenge([a,a]),"
-              "e=await p.enrollChallenge('A'.repeat(22)),u=await p.pushChallenge('https://push/x','T');"
-              "console.log([h(a),h(d),h(b),h(e),h(u)].join(' '))})()"
+              "e=await p.enrollChallenge('A'.repeat(22)),u=await p.pushChallenge('https://push/x','T'),"
+              "o=await p.pushOffChallenge('0123abcd','T');"
+              "console.log([h(a),h(d),h(b),h(e),h(u),h(o)].join(' '))})()"
               % (json.dumps(str(Path(web.__file__).parent / "static" / "approve.js")), raw, raw))
         out = subprocess.run(["node", "-e", js], capture_output=True, text=True, timeout=30, check=True).stdout.split()
         ch = av.challenge_of(rec)
         self.assertEqual(out, [ch.hex(), hashlib.sha256(ag.DENY_PREFIX + canon.canonical(rec)).hexdigest(),
                                av.batch_challenge([ch, ch]).hex(), av.enroll_challenge("A" * 22).hex(),
-                               ag.push_challenge("https://push/x", "T").hex()])
+                               ag.push_challenge("https://push/x", "T").hex(),
+                               ag.push_off_challenge("0123abcd", "T").hex()])
 
 
 class PageUnits(unittest.TestCase):

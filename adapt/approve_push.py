@@ -6,9 +6,10 @@ Runs as its own system user (`<prefix>-approve-push`). The approval service answ
 It cannot begin, sign, finish or cancel anything.
 
 A push has no body: nothing about a request reaches the push service. The phone's service worker asks the approval page
-what waits. A burst gives one push, and a phone gets at most one every SLOT_S. A push that fails is tried again after
-RETRY_S while the request still waits, and never holds up the other phones. What each phone was told is kept in
-$RUNTIME_DIRECTORY, so a restart does not ring again.
+what waits. A burst gives one push, and a phone gets at most one every SLOT_S. A push that the service refused, or that
+never left because the connection failed, is tried again after RETRY_S while the request still waits, and never holds up
+the other phones. One that was sent but got no answer counts as told: it may have rung. What each phone was told is kept
+in $RUNTIME_DIRECTORY, so a restart does not ring again.
 
 Its one secret is the VAPID key (RFC 8292), $CREDENTIALS_DIRECTORY/vapid-key; neither it nor a token is ever logged.
 
@@ -45,6 +46,7 @@ COALESCE_S = 3
 SLOT_S = 20
 RETRY_S = 60
 SEND_TIMEOUT_S = 15
+UNANSWERED = 0                 # Sender.push: sent, but no answer came back
 
 
 class Sender:
@@ -72,16 +74,18 @@ class Sender:
         return f"vapid t={self.token}, k={self.public}"
 
     def push(self, endpoint: str) -> int | None:
-        """The push service's status, or None without an answer."""
+        """The push service's status, UNANSWERED, or None when the connection failed before anything was sent."""
         url = urlsplit(endpoint)
-        conn = self.connect(url.netloc, timeout=SEND_TIMEOUT_S)
+        conn, status = self.connect(url.netloc, timeout=SEND_TIMEOUT_S), None
         try:
+            conn.connect()
+            status = UNANSWERED
             conn.request("POST", url.path, headers={
                 "Authorization": self.authorization(f"https://{url.netloc}"), "TTL": str(TTL_S), "Urgency": "high",
                 "Topic": "approval", "Content-Length": "0"})     # Topic: a newer push replaces an undelivered one
             return conn.getresponse().status
         except (OSError, http.client.HTTPException):
-            return None
+            return status
         finally:
             conn.close()
 
@@ -98,12 +102,12 @@ class Sender:
             if not new or now < self.rest.get(sid, 0) or now - min(self.seen[rid] for rid in new) < COALESCE_S:
                 continue
             status = self.push(sub["endpoint"])
-            if status in (200, 201, 202):
+            if status in (200, 201, 202, UNANSWERED):
                 told[sid], self.rest[sid] = waiting, now + SLOT_S
-                self.log.event("pushed", subscription=sid, waiting=len(waiting))
+                self.log.event("pushed", subscription=sid, waiting=len(waiting), status=status or "no answer")
                 continue
             self.rest[sid] = now + RETRY_S
-            self.log.event("push_failed", subscription=sid, status=status or "no answer")
+            self.log.event("push_failed", subscription=sid, status=status or "no connection")
             if status in (404, 410):
                 gone.append(sid)
         if told != self.told:

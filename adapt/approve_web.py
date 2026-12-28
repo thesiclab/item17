@@ -109,10 +109,11 @@ POST_OPS = {("api", "begin"): "begin", ("api", "finish"): "finish", ("api", "fin
             ("api", "key", "remove", "begin"): "key/remove/begin",
             ("api", "connector", "poll"): "connector/poll", ("api", "connector", "answer"): "connector/answer",
             ("api", "push", "state"): "push/state", ("api", "push", "begin"): "push/begin",
-            ("api", "push", "finish"): "push/finish", ("api", "push", "off"): "push/off",
+            ("api", "push", "finish"): "push/finish", ("api", "push", "off", "begin"): "push/off/begin",
+            ("api", "push", "off", "finish"): "push/off/finish",
             ("api", "enroll", "finish"): "enroll_finish"}
 EMPTY_OPS = ("reviews", "pending", "state", "window/begin", "lock_up", "push/state")
-OPERATOR_DEVICE_OPS = ("cancel", "cancel/all", "push/off")
+OPERATOR_DEVICE_OPS = ("cancel", "cancel/all", "push/state", "push/begin", "push/off/begin", "push/off/finish")
 FINISH_OPS = ("finish", "finish_batch", "deny", "state", "lock_up")
 CONNECTOR_OPS = ("connector/poll", "connector/answer")        # operator devices only too
 CONNECTOR_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")  # must equal adapt.approve_connector.NAME_RE (tests check)
@@ -360,11 +361,11 @@ def check_body(op: str, body) -> None:
     elif op == "push/begin":
         if keys != {"endpoint"} or not isinstance(body["endpoint"], str) or len(body["endpoint"]) > 2048:
             raise Refuse(400, "bad_shape")
-    elif op == "push/finish":
+    elif op in ("push/finish", "push/off/finish"):
         if keys != {"token", "assertion"} or not isinstance(body["token"], str) or not TOKEN_RE.fullmatch(body["token"]):
             raise Refuse(400, "bad_shape")
         check_assertion(body["assertion"])
-    elif op == "push/off":
+    elif op == "push/off/begin":
         if keys != {"id"} or not isinstance(body["id"], str) or not re.fullmatch(r"[0-9a-f]{8}", body["id"]):
             raise Refuse(400, "bad_shape")
     elif op == "enroll_finish":

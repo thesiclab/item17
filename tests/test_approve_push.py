@@ -24,14 +24,19 @@ def endpoint(name):
 
 
 class PushService:
-    """Records each push; `answers` maps an endpoint to a status or an exception (default 201)."""
+    """Records each push; `answers` maps an endpoint to a status or, when the answer is lost, an exception (default
+    201). While `down`, no connection comes up."""
 
     def __init__(self):
-        self.sent, self.answers = [], {}
+        self.sent, self.answers, self.down = [], {}, False
 
     def __call__(self, host, timeout):
         self.host = host
         return self
+
+    def connect(self):
+        if self.down:
+            raise ConnectionRefusedError
 
     def request(self, method, path, body=None, headers=None):
         self.url = f"https://{self.host}{path}"
@@ -77,6 +82,13 @@ class PhoneAlerts(gate_tests.Base):
         challenge = ag.push_challenge(signs or endpoint(name), token)
         return self.op("push/finish", {"token": token, "assertion": (key or self.w.key).assert_record(
             {}, challenge=challenge)}, WEB)
+
+    def opt_out(self, sid, challenge=None):
+        """Signs the opt-out's own challenge, or what challenge(token) gives instead."""
+        token = self.ok(self.op("push/off/begin", {"id": sid}, WEB))["token"]
+        signed = challenge(token) if challenge else ag.push_off_challenge(sid, token)
+        return self.op("push/off/finish", {"token": token, "assertion": self.w.key.assert_record(
+            {}, challenge=signed)}, WEB)
 
     def park(self, h="ab" * 32):
         return self.door(gate_tests.decide_msg("reports-create", h=h))["request"]
@@ -126,7 +138,7 @@ class PhoneAlerts(gate_tests.Base):
         for name in "abcd":
             self.ok(self.opt_in(name))
         gone = self.phones()[0]
-        self.service.answers = {endpoint("a"): 410, endpoint("b"): 500, endpoint("c"): OSError("unreachable")}
+        self.service.answers = {endpoint("a"): 410, endpoint("b"): 500, endpoint("c"): 503}
         self.park()
         self.turns(5)
         self.assertEqual(self.service.urls(), [endpoint(n) for n in "abcd"])
@@ -135,6 +147,20 @@ class PhoneAlerts(gate_tests.Base):
         self.service.answers = {}
         self.turns(push.RETRY_S + 5)                            # the two that failed get theirs, the last not twice
         self.assertEqual(self.service.urls()[4:], [endpoint("b"), endpoint("c")])
+
+    def test_a_push_without_an_answer_is_not_sent_again_but_one_that_never_left_is(self):
+        self.ok(self.opt_in("a"))
+        self.service.answers = {endpoint("a"): TimeoutError()}
+        self.park()
+        self.turns(10 * push.RETRY_S)
+        self.assertEqual(len(self.service.sent), 1)
+        self.service.down = True
+        self.park(h="cd" * 32)
+        self.turns(10)
+        self.assertEqual(len(self.service.sent), 1)
+        self.service.down = False
+        self.turns(push.RETRY_S)
+        self.assertEqual(len(self.service.sent), 2)
 
     def test_a_failed_removal_does_not_ring_another_phone_twice(self):
         self.ok(self.opt_in("a"))
@@ -169,8 +195,29 @@ class PhoneAlerts(gate_tests.Base):
         self.assertEqual(self.phones(), [])
         sid = self.ok(self.opt_in("a"))["id"]
         self.assertEqual(self.phones(), [sid])
-        self.ok(self.op("push/off", {"id": sid}, WEB))
+        self.ok(self.opt_out(sid))
         self.assertEqual(self.phones(), [])
+
+    def test_only_a_signature_over_this_opt_out_drops_a_phone(self):
+        a, b = self.ok(self.opt_in("a"))["id"], self.ok(self.opt_in("b"))["id"]
+        self.refused("not_eligible", self.op("push/off", {"id": a}, WEB))             # the sender's own operation
+        rid = self.park()
+        rec = canon.parse(canon.b64u_decode(self.ok(self.op("begin", {"request": rid}, WEB))["record_b64u"]))
+        for other in (lambda t: ag.push_off_challenge(b, t), lambda t: ag.push_challenge(endpoint("a"), t),
+                      lambda t: ag.push_challenge(a, t), lambda t: av.challenge_of(rec)):
+            self.refused("record_replaced", self.opt_out(a, other))
+        # and the reverse: an opt-out's signature or token neither opts a phone in nor approves
+        token = self.ok(self.op("push/begin", {"endpoint": endpoint("c")}, WEB))["token"]
+        off = self.w.key.assert_record({}, challenge=ag.push_off_challenge(endpoint("c"), token))
+        self.refused("record_replaced", self.op("push/finish", {"token": token, "assertion": off}, WEB))
+        self.refused("record_replaced", self.op("finish", {"request": rid, "assertion": off}, WEB))
+        token = self.ok(self.op("push/off/begin", {"id": a}, WEB))["token"]
+        off = {"token": token, "assertion": self.w.key.assert_record({}, challenge=ag.push_off_challenge(a, token))}
+        self.refused("not_eligible", self.op("push/finish", off, WEB))
+        self.assertEqual(self.phones(), [a, b])
+        self.ok(self.opt_out(a))
+        self.refused("not_eligible", self.op("push/off/finish", off, WEB))            # a token works once
+        self.assertEqual(self.phones(), [b])
 
     def test_the_sender_can_only_list_and_drop(self):
         rid = self.park()

@@ -9,6 +9,7 @@ var BATCH_PREFIX = "item17-approve-batch/v1\n";
 var DENY_PREFIX = "item17-deny/v1\n";
 var ENROLL_PREFIX = "item17-approve-enroll/v1\n";
 var PUSH_PREFIX = "item17-approve-push/v1\n";
+var PUSH_OFF_PREFIX = "item17-approve-push-off/v1\n";
 var REQUEST_RE = /^q[0-9]{14}-[0-9a-f]{8}$/;
 var TOKEN_RE = /^[A-Za-z0-9_-]{22}$/;
 var LABEL_RE = /^[a-z0-9-]{1,32}$/;
@@ -62,6 +63,9 @@ function enrollChallenge(token) { return sha256(utf8(ENROLL_PREFIX + token)); }
 // Keys in this order and ASCII values only: the same bytes as the service's canonical JSON.
 function pushChallenge(endpoint, token) {
   return sha256(utf8(PUSH_PREFIX + JSON.stringify({endpoint: endpoint, token: token})));
+}
+function pushOffChallenge(id, token) {
+  return sha256(utf8(PUSH_OFF_PREFIX + JSON.stringify({id: id, token: token})));
 }
 
 function parseRecord(recordB64u) { return JSON.parse(new TextDecoder().decode(b64uDecode(recordB64u))); }
@@ -447,63 +451,98 @@ Page.prototype.addKey = function (button, label) {
   });
 };
 
-// ---- phone alerts: the opt-in is signed with this phone's own passkey
+// ---- phone alerts: turning them on or off is signed with a passkey
 
 Page.prototype.homePhone = function (sec) {
   var self = this;
   return Promise.all([this.api("/api/push/key"), this.api("/api/push/state", {})]).then(function (both) {
     if (!both[0].vapid_public) return;           // not set up on this host
     sec.appendChild(self.el("h2", "Phone alerts"));
-    (both[1].subscriptions || []).forEach(function (s) {
+    if (both[1].ok !== true) {
+      return sec.appendChild(self.el("p", both[1].error === "operator_device_only" ?
+        "Phone alerts can be changed only from a listed operator device." :
+        "Not available: " + self.refusal(both[1]), "bad"));
+    }
+    both[1].subscriptions.forEach(function (s) {
       var d = self.el("div", null, "card");
       d.appendChild(self.el("span", s.label + " (" + s.id + ") "));
-      d.appendChild(self.button("Turn off", function (b) {
-        b.disabled = true;
-        self.api("/api/push/off", {id: s.id}).then(function (a) {
-          if (a.ok === true) return self.status("Alerts are off for " + s.label + ".", "ok");
-          b.disabled = false;
-          self.status("Not turned off: " + self.refusal(a) + ".", "bad");
-        });
-      }));
+      d.appendChild(self.button("Turn off", function (b) { self.pushOff(b, s); }));
       sec.appendChild(d);
     });
     if (!self.env.PushManager || !self.env.Notification || !self.env.navigator.serviceWorker) {
       return sec.appendChild(self.el("p", "This browser cannot get alerts. Use Chrome on the phone."));
     }
-    sec.appendChild(self.button("Turn on alerts on this phone", function (b) { self.pushOn(b, both[0].vapid_public); }));
+    sec.appendChild(self.button("Turn on alerts on this phone", function (b) {
+      self.pushOn(b, both[0].vapid_public, both[1].subscriptions);
+    }));
   });
 };
 
-Page.prototype.pushOn = function (button, vapid) {
-  var self = this, manager, endpoint, token;
+// One signed change: begin gives a one-time token, a passkey signs challenge(token), finish makes the change.
+Page.prototype.pushSigned = function (path, body, challenge) {
+  var self = this, token;
+  return this.api(path + "/begin", body).then(function (a) {
+    if (!a.token) throw new Error(self.refusal(a));
+    token = a.token;
+    return Promise.all([challenge(token), self.api("/api/approvers")]);
+  }).then(function (both) {
+    return self.getAssertion(both[0], allowList(both[1].approvers));
+  }).then(function (cred) {
+    return self.api(path + "/finish", {token: token, assertion: assertionBody(cred)});
+  }).then(function (a) {
+    if (a.ok !== true) throw new Error(self.refusal(a));
+  });
+};
+
+Page.prototype.pushOff = function (button, s) {
+  var self = this;
+  button.disabled = true;
+  return this.pushSigned("/api/push/off", {id: s.id}, function (token) {
+    return pushOffChallenge(s.id, token);
+  }).then(function () {
+    self.status("Alerts are off for " + s.label + ".", "ok");
+  }).catch(function (e) {
+    button.disabled = false;
+    self.status("Not turned off: " + (e && (e.message || e.name)) + ".", "bad");
+  });
+};
+
+// The phone keeps its address until the browser refuses this host's key because of it (one made with an earlier key).
+// Then the old address is given up first, and the page says so while the host still lists it.
+Page.prototype.pushOn = function (button, vapid, listed) {
+  var self = this, manager, stopped = "";
+  function subscribe() {
+    return manager.subscribe({userVisibleOnly: true, applicationServerKey: b64uDecode(vapid)});
+  }
   button.disabled = true;
   return this.env.Notification.requestPermission().then(function (p) {
     if (p !== "granted") throw new Error("notifications are not allowed");
     return self.env.navigator.serviceWorker.ready;
   }).then(function (reg) {
     manager = reg.pushManager;
-    return manager.getSubscription();
-  }).then(function (old) {
-    return old && old.unsubscribe();             // one made with an earlier key would block a new one
-  }).then(function () {
-    return manager.subscribe({userVisibleOnly: true, applicationServerKey: b64uDecode(vapid)});
+    return subscribe();
+  }).catch(function (e) {
+    if (!manager || !e || e.name !== "InvalidStateError") throw e;
+    return manager.getSubscription().then(function (old) {
+      if (!old) throw e;
+      return Promise.all([sha256(utf8(old.endpoint)), old.unsubscribe()]);
+    }).then(function (both) {
+      var id = hex(both[0]).slice(0, 8);           // the id the host lists that address under
+      if (listed.some(function (s) { return s.id === id; })) {
+        stopped = " This phone's earlier entry " + id + " no longer gets alerts: turn it off in the list.";
+        self.status(stopped.trim(), "bad");
+      }
+      return subscribe();
+    });
   }).then(function (sub) {
-    endpoint = sub.endpoint;
-    return self.api("/api/push/begin", {endpoint: endpoint});
-  }).then(function (a) {
-    if (!a.token) throw new Error(self.refusal(a));
-    token = a.token;
-    return Promise.all([pushChallenge(endpoint, token), self.api("/api/approvers")]);
-  }).then(function (both) {
-    return self.getAssertion(both[0], allowList(both[1].approvers));
-  }).then(function (cred) {
-    return self.api("/api/push/finish", {token: token, assertion: assertionBody(cred)});
-  }).then(function (a) {
-    if (a.ok !== true) throw new Error(self.refusal(a));
-    self.status("Alerts are on for this phone.", "ok");
+    return self.pushSigned("/api/push", {endpoint: sub.endpoint}, function (token) {
+      return pushChallenge(sub.endpoint, token);
+    });
+  }).then(function () {
+    self.status("Alerts are on for this phone." + stopped, "ok");
   }).catch(function (e) {
     button.disabled = false;
-    self.status("Alerts not turned on: " + (e && (e.message || e.name)) + ".", "bad");
+    self.status("Alerts not turned on: " + (e && (e.message || e.name)) + "." + stopped, "bad");
   });
 };
 
@@ -563,7 +602,7 @@ if (typeof module !== "undefined" && module.exports) {
                     b64uEncode: b64uEncode, b64uDecode: b64uDecode, describe: describe,
                     batchIds: batchIds, allowList: allowList, recordChallenge: recordChallenge,
                     denyChallenge: denyChallenge, batchChallenge: batchChallenge, enrollChallenge: enrollChallenge,
-                    pushChallenge: pushChallenge, noAnswerText: noAnswerText};
+                    pushChallenge: pushChallenge, pushOffChallenge: pushOffChallenge, noAnswerText: noAnswerText};
 } else if (typeof window !== "undefined") {
   window.addEventListener("DOMContentLoaded", function () { boot(window); });
 }
