@@ -176,6 +176,24 @@ Page.prototype.start = function () {
 
 // ---- one request
 
+// The exact document a root service asks about, as characters, never as HTML. False (and no document) when its hash
+// is not the one in the record that gets signed.
+Page.prototype.showText = function (sec, text, rec) {
+  var self = this;
+  return sha256(utf8(text)).then(function (h) {
+    if (typeof text !== "string" || hex(h) !== rec.subject.args_sha256) {
+      sec.appendChild(self.el("p", "The document from the service is not the one this request would sign. " +
+                                   "It cannot be approved here.", "bad"));
+      return false;
+    }
+    var d = self.el("details"), n = text.replace(/\n$/, "").split("\n").length;
+    d.appendChild(self.el("summary", "Read exactly what you approve (" + n + (n === 1 ? " line)" : " lines)")));
+    d.appendChild(self.el("pre", text, "mono exact"));
+    sec.appendChild(d);
+    return true;
+  });
+};
+
 Page.prototype.request = function (rid, denyOnly) {
   var self = this, m = this.clear();
   return this.api("/api/begin", {request: rid}).then(function (a) {
@@ -190,14 +208,16 @@ Page.prototype.request = function (rid, denyOnly) {
     if (a.gate && a.gate.row) sec.appendChild(self.el("p", "Row: " + a.gate.row.action + ". " + a.gate.row.what));
     m.appendChild(sec);
     var allow = allowList(a.approvers);
-    if (!denyOnly) {
-      var approve = self.button(BUTTON_TEXT, function (b) { self.sign(b, rid, a.record_b64u, allow, false); },
-                                "primary");
-      sec.appendChild(approve);
-    }
-    sec.appendChild(self.button(denyOnly ? "Deny with your fingerprint" : "Deny",
-                                function (b) { self.sign(b, rid, a.record_b64u, allow, true); }, "danger"));
-    sec.appendChild(self.button("Cancel (no key)", function (b) { self.cancel(b, [rid]); }));
+    return Promise.resolve(a.text === undefined || self.showText(sec, a.text, rec)).then(function (textOk) {
+      if (!denyOnly && textOk) {
+        var approve = self.button(BUTTON_TEXT, function (b) { self.sign(b, rid, a.record_b64u, allow, false); },
+                                  "primary");
+        sec.appendChild(approve);
+      }
+      sec.appendChild(self.button(denyOnly ? "Deny with your fingerprint" : "Deny",
+                                  function (b) { self.sign(b, rid, a.record_b64u, allow, true); }, "danger"));
+      sec.appendChild(self.button("Cancel (no key)", function (b) { self.cancel(b, [rid]); }));
+    });
   }).catch(function (e) { self.status("The page failed: " + e.message, "bad"); });
 };
 

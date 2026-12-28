@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A root service can send the exact document it wants approved with `root/ask`. The approval page shows it as plain text and offers no Approve button when its hash is not the one to be signed. See `docs/approve.md` ([#298](https://github.com/thesiclab/item17/issues/298)).
 - The desk YubiKey can stay plugged into the operator's own computer. The YubiKey connector there signs through the approval page, and the touch service checks the signature against the enrolled key before it co-signs. See `docs/approve.md` ([#164](https://github.com/thesiclab/item17/issues/164)).
 - Phone alerts: each phone that opted in gets one empty push when something new waits, and a tap opens the waiting requests. Turn it on with `item17-native approve-push setup`. See `docs/approve.md` ([#150](https://github.com/thesiclab/item17/issues/150)).
 - A root service can ask the approval service for one Touch and spend it once, with `root/ask` and `root/use`. An open window never covers it, and it is never part of a batch. See `docs/approve.md` ([#298](https://github.com/thesiclab/item17/issues/298)).

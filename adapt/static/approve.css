@@ -14,6 +14,10 @@ h2 { font-size: 17px; margin: 0 0 8px; }
 .card:first-of-type { border-top: 0; }
 .who { font-size: 13px; opacity: .75; }
 .mono { font-family: ui-monospace, monospace; font-size: 13px; overflow-wrap: anywhere; white-space: pre-wrap; }
+summary { cursor: pointer; padding: 10px 0; font-weight: 600; }
+/* every character in its stored order, whatever its script */
+.exact { margin: 0 0 8px; padding: 8px 0; border: solid var(--line); border-width: 1px 0; direction: ltr;
+         unicode-bidi: bidi-override; }
 button { font: inherit; padding: 10px 14px; margin: 4px 6px 4px 0; border-radius: 8px; border: 1px solid var(--line);
          background: var(--card); color: var(--fg); }
 button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }

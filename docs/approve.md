@@ -14,10 +14,16 @@ A root service can ask for a Touch of its own on the approval socket. Only uid 0
 
 | Operation | Body | Result |
 | --- | --- | --- |
-| `root/ask` | `action`, `args_sha256`, `summary` (1 to 12 lines; the first is the title) | Parks one Touch and returns its `request` ID. |
+| `root/ask` | `action`, `args_sha256`, `summary` (1 to 12 lines; the first is the title), optional `text` | Parks one Touch and returns its `request` ID. |
 | `root/use` | `request`, `args_sha256` | Spends the approved request once. Any other digest is refused. |
 
 `status` tells whether the request was approved. An open window never covers it, and it always needs a touch of its own.
+
+`text` is the exact document to approve, for example a script with its undo and its review. `args_sha256` must then be the SHA-256 of its UTF-8 bytes. The text may hold 256 KiB of printable characters, tabs and newlines; hidden and direction-changing characters are refused.
+
+The approval page shows the text as plain characters under **Read exactly what you approve**. It hashes the text again and offers no Approve button when the hash is not the one to be signed. A signature is valid for five minutes after the page opens, so reload the page if you read for longer. The YubiKey can be touched without opening the page, so read the text there first.
+
+The service keeps the text only while the request waits.
 
 ## Desk touch
 

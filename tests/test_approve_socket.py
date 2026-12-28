@@ -88,6 +88,17 @@ class Socket(Base):
         with self.role("door"):
             self.refused("too_big", self.line(b"x" * (ag.LINE_MAX + 10) + b"\n"))
 
+    def test_a_root_service_sends_a_full_size_text(self):
+        text = "\n" * ag.DOC_MAX
+        body = {"action": "run-script", "args_sha256": canon.sha256_hex(text.encode()), "summary": ["Run"],
+                "text": text}
+        with self.role("signer"):                                           # not root: the old limit
+            self.refused("too_big", self.ask("root/ask", {"text": "x" * ag.REQUEST_LINE_MAX}))
+        with mock.patch.object(ag, "_peer_uid", return_value=0), \
+                mock.patch.object(ag.Gate, "role", lambda gate, uid: "signer"):
+            rid = self.ask("root/ask", body)["request"]
+            self.assertEqual(self.ask("begin", {"request": rid})["text"], text)
+
     def test_touch_and_one_shot_retry_over_the_socket(self):
         row, caller, digest = ("reports-create", "touch"), "session:operator", "ab" * 32
         with mock.patch.object(paths, "APPROVE_SOCKET", self.path, create=True), \

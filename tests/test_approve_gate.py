@@ -396,6 +396,70 @@ class RootService(Base):
         self.refused("bad_shape", self.ask(summary=["Run \u202e a script"]))
         self.assertEqual(self.g.requests, {})
 
+    def ask_text(self, text, uid=0, **over):
+        return self.ask(uid, **{"text": text, "args_sha256": canon.sha256_hex(text.encode()), **over})
+
+    def test_the_text_shown_is_the_text_signed(self):
+        text = "#!/bin/sh\n\techo '<b>é</b>'\n"
+        rid = self.ok(self.ask_text(text))["request"]
+        self.g = self.gate()                                          # it survives a restart while it waits
+        a = self.ok(self.op("begin", {"request": rid}, 0))
+        rec = canon.parse(canon.b64u_decode(a["record_b64u"]))
+        self.assertEqual(a["text"], text)
+        self.assertEqual(rec["subject"]["args_sha256"], canon.sha256_hex(a["text"].encode()))
+        self.ok(self.op("finish", {"request": rid, "assertion": self.w.key.assert_record(rec)}, 0))
+        self.ok(self.use(rid, canon.sha256_hex(text.encode())))
+        plain = self.ok(self.ask())["request"]
+        self.assertNotIn("text", self.ok(self.op("begin", {"request": plain}, 0)))
+
+    def test_a_text_that_cannot_be_shown_exactly_is_refused(self):
+        self.refused("bad_shape", self.ask_text("echo hi\n", args_sha256=self.DIGEST))
+        for text in ("", "echo \u202e hi", "echo\u200b hi", "echo hi\r\n", "\x1b[2K"):
+            with self.subTest(text=text):
+                self.refused("bad_shape", self.ask_text(text))
+        self.refused("bad_shape", self.ask(text=None))
+        self.refused("too_big", self.ask_text("é" * (ag.DOC_MAX // 2) + "x"))
+        self.assertEqual(self.g.requests, {})
+        self.ok(self.ask_text("é" * (ag.DOC_MAX // 2)))
+
+    def test_only_uid_0_may_send_a_long_line(self):
+        self.g.signer_uids |= {20005}
+        text = "x" * ag.REQUEST_LINE_MAX
+        for uid in (OPERATOR, 20005):
+            self.refused("too_big", self.ask_text(text, uid))
+            self.refused("not_eligible", self.ask_text("short", uid))
+        self.assertEqual(self.g.requests, {})
+        self.ok(self.ask_text(text))
+
+    def test_the_text_leaves_the_state_file_when_the_request_ends(self):
+        def stored(rid):
+            with open(self.state_path, "rb") as f:
+                return "text" in canon.parse(f.read())["requests"][rid]
+
+        def expire(_rid):
+            self.w.now += 7200
+            self.g.tick()
+
+        def deny(rid):
+            rec = canon.parse(canon.b64u_decode(self.op("begin", {"request": rid}, 0)["record_b64u"]))
+            chal = hashlib.sha256(ag.DENY_PREFIX + canon.canonical(rec)).digest()
+            self.g.web_uid = WEB
+            self.ok(self.op("deny", {"request": rid, "assertion": self.w.key.assert_record(rec, challenge=chal)}, WEB))
+
+        for name, end in (("approve", lambda rid: self.ok(self.approve(rid))), ("deny", deny), ("expiry", expire),
+                          ("cancel", lambda rid: self.ok(self.op("cancel", {"request": rid})))):
+            with self.subTest(name):
+                rid = self.ok(self.ask_text(f"echo {name}\n"))["request"]
+                self.assertTrue(stored(rid))
+                end(rid)
+                self.assertFalse(stored(rid))
+                self.assertEqual(self.gate().requests, self.g.requests)
+
+    def test_brackets_in_waiting_texts_never_stop_a_restart(self):
+        for c in "[{":
+            self.ok(self.ask_text(c * 60000))
+        self.assertEqual(self.gate().requests, self.g.requests)
+
 
 class Finish(Base):
     def test_a_finish_for_another_record_is_refused_before_the_executor(self):

@@ -69,6 +69,8 @@ KEEP_S = 7 * 86400                 # an ended request is forgotten a week after 
 STATE_MAX = 4 * 1024 * 1024
 LINE_MAX = 16 * 1024
 REQUEST_LINE_MAX = 64 * 1024       # an operator or signer line (a finish carries an assertion)
+DOC_MAX = 256 * 1024               # the text of a root/ask, in UTF-8 bytes
+ROOT_LINE_MAX = 1024 * 1024        # a line from uid 0: that text, JSON-escaped
 SAS_FULL_AT = (1, 5, 20)
 
 OPERATOR_OPS = ("reviews", "pending", "state", "status", "approvers", "tiers", "window/begin", "doors/list",
@@ -148,7 +150,8 @@ def check_state(d) -> dict:
             type(cards["full"]) is not int or cards["full"] != sum(n <= cards["asked"] for n in SAS_FULL_AT):
         raise ValueError("state.sas_cards: counts")
     for rid, r in d["requests"].items():
-        if not REQUEST_RE.fullmatch(rid) or not isinstance(r, dict) or set(r) != ENTRY_KEYS:
+        if not REQUEST_RE.fullmatch(rid) or not isinstance(r, dict) or set(r) - {"text"} != ENTRY_KEYS or \
+                not isinstance(r.get("text", ""), str):       # text (base64url): only a waiting root/ask's document
             raise ValueError("state.requests: entry keys")
         if r["kind"] not in av.GATE_KINDS or r["state"] not in STATES:
             raise ValueError("state.requests: kind or state")
@@ -219,7 +222,11 @@ class Gate:
 
     def save(self) -> None:
         """Never a file _load refuses: past STATE_MAX the oldest ended requests are forgotten first (they only
-        answer a door's status); when waiting ones alone do not fit, refuse (rate) and keep the old file."""
+        answer a door's status); when waiting ones alone do not fit, refuse (rate) and keep the old file.
+        A request's text is kept only while it waits."""
+        for r in self.requests.values():
+            if r["state"] not in LIVE:
+                r.pop("text", None)
         data = canon.canonical(self.data)
         if len(data) > STATE_MAX:
             over = len(data) - STATE_MAX
@@ -621,9 +628,10 @@ class Gate:
             rec = self.make_record(rid, r, now)
             r["record"], r["state"] = rec, "begun"
             self.save()
+            text = {"text": canon.b64u_decode(r["text"]).decode()} if "text" in r else {}
         info = {"title": r["title"], "tier": r["tier"], "door": r["door"]}
         self.ev("gate_begin", request=rid)
-        return {"v": 1, "ok": True, "record_b64u": canon.b64u_encode(canon.canonical(rec)), "gate": info}
+        return {"v": 1, "ok": True, "record_b64u": canon.b64u_encode(canon.canonical(rec)), "gate": info, **text}
 
     def precheck(self, challenge: bytes, asr) -> av.Credential:
         """The verifier's steps that need no executor state, once, to answer fast: the assertion's shape, that it
@@ -989,10 +997,27 @@ class Gate:
 
     # -------------------------------------------------------------- a root service's own Touch (uid 0 only)
 
+    @staticmethod
+    def _check_text(text, digest) -> str:
+        """The exact document behind a root/ask: what the page shows must be what the digest covers. Returned as
+        base64url: canon.parse limits the brackets in a file, and a document full of them must not stop a restart."""
+        if not isinstance(text, str) or not text:
+            raise Bad("bad_shape", "text")
+        raw = text.encode()
+        if len(raw) > DOC_MAX:
+            raise Bad("too_big", "text")
+        if not text.replace("\n", "").replace("\t", "").isprintable():
+            raise Bad("bad_shape", "text has hidden characters")
+        if canon.sha256_hex(raw) != digest:
+            raise Bad("bad_shape", "args_sha256 is not the SHA-256 of text")
+        return canon.b64u_encode(raw)
+
     def root_ask(self, body: dict) -> dict:
-        """Park one Touch for exactly this digest. The summary lines are signed; the first is the title."""
-        self._keys(body, {"action", "args_sha256", "summary"})
+        """Park one Touch for exactly this digest. The summary lines are signed; the first is the title. An optional
+        text is the document the digest covers; the page shows it."""
+        self._keys(body, {"action", "args_sha256", "summary"} | (body.keys() & {"text"}))
         action, digest = body["action"], body["args_sha256"]
+        text = {"text": self._check_text(body["text"], digest)} if "text" in body else {}
         subject = {"action": action, "actions": [action], "args_sha256": digest, "door": av.ROOT_DOOR,
                    "summary": body["summary"]}
         av.check_subject("touch", subject, None)
@@ -1000,8 +1025,8 @@ class Gate:
             if self._signed_denial(0, av.ROOT_DOOR, digest, [action]):
                 raise Bad("not_eligible", "the operator denied this call")
             rid, r = self._new("touch", subject, body["summary"][0], door=av.ROOT_DOOR, tier="touch",
-                               args_sha256=digest, actions=[action], caller="root service", peer=0)
-            if r["subject"] != subject:
+                               args_sha256=digest, actions=[action], caller="root service", peer=0, **text)
+            if r["subject"] != subject or r.get("text") != text.get("text"):
                 raise Bad("busy", "another request already has this id")
         return {"v": 1, "ok": True, "request": rid, "link": self.link(rid)}
 
@@ -1046,7 +1071,8 @@ class Gate:
         try:
             if role is None:
                 raise Bad("not_eligible", "this user may not use the approval socket")
-            if len(line) > (LINE_MAX if role == "door" else REQUEST_LINE_MAX) or not line.endswith(b"\n"):
+            limit = LINE_MAX if role == "door" else ROOT_LINE_MAX if uid == 0 else REQUEST_LINE_MAX
+            if len(line) > limit or not line.endswith(b"\n"):
                 raise Bad("too_big", "line")
             msg = canon.parse(line[:-1])
             if not isinstance(msg, dict) or type(msg.get("v")) is not int or msg["v"] != 1:
@@ -1201,7 +1227,8 @@ class Server(ThreadingMixIn, UnixStreamServer):
         class H(StreamRequestHandler):
             def handle(self):
                 uid = _peer_uid(self.connection)
-                line = _read_line(self.connection, REQUEST_LINE_MAX, time.monotonic() + REQUEST_TIME_S)
+                line = _read_line(self.connection, ROOT_LINE_MAX if uid == 0 else REQUEST_LINE_MAX,
+                                  time.monotonic() + REQUEST_TIME_S)
                 ans = gate.handle_line(line, uid)
                 try:
                     self.connection.settimeout(REQUEST_TIME_S)

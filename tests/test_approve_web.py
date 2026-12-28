@@ -121,6 +121,12 @@ operator_devices = {{ phone = "100.64.0.7" }}
         self.sock.answer = {"v": 1, "ok": True, "record_b64u": "e30", "approvers": {}}
         self.assertEqual(self.post("/api/begin", {"request": "q20300102120000-0123abcd"}).status, 502)
 
+    def test_begin_passes_on_the_largest_text(self):
+        text = '"' * ag.DOC_MAX                                     # every character is two bytes as JSON
+        self.sock.answer = {"v": 1, "ok": True, "record_b64u": "A" * 16384, "text": text}
+        a = self.post("/api/begin", {"request": "q20300102120000-0123abcd"})
+        self.assertEqual((a.status, json.loads(a.body)["text"]), (200, text))
+
     def test_cancel_only_from_a_listed_operator_device(self):
         body = {"request": "q20300102120000-0123abcd"}
         for peer in (None, "100.64.0.1", "100.64.0.9", "::ffff:100.64.0.9"):
