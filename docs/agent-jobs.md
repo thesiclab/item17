@@ -11,6 +11,8 @@ rows = ["reports-read"]
 
 The key after `routes.` is the door name. An empty `[routes.reports]` table grants every row that admits the class; `rows` narrows the grant to the listed permitted IDs. Other keys in the table are opaque parameters for that door. Item 17 carries them in the signed pass without interpreting them. Choose a read-only row for TEST; TEST must not gain permissions that the normal run lacks.
 
+An optional `[monitor]` table tells your own watcher how to check the class. Item 17 validates it but does not watch the job. Use exactly one of `success_within = "26h"` (scheduled classes: the longest time without a good run), `heartbeat_within = "15min"` or `url = "http://127.0.0.1:8090/"` (always-on `[service]` classes), or `none = "<reason>"`. `helpers = { verify = "8d" }` adds the same limit as `success_within` for a scheduled helper.
+
 Only a Unix-socket adapter receives these parameters, as a base64url-encoded JSON object in `X-<prefix>-Door-Context`. Item 17 removes any caller-supplied value for this header and omits it when the parameters are empty. HTTPS upstreams never receive it.
 
 After reviewing the full manifest, install the class with `sudo /usr/local/lib/trailcam-fw/tools/item17-native klass add job.toml --operator "$(id -un)"`. To remove it, use `klass remove <class>` with the same operator option.
