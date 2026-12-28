@@ -16,6 +16,7 @@ from adapt import approve_gate_exec as gx
 from common import approve_canon as canon
 from common import approve_enroll as enroll
 from common import approve_verify as av
+from common import doors
 from tests.helpers import quiet_log
 from tests.test_approve_gate_exec import PHRASE, FakeEnroll, World
 from tests.test_approve_verify import NOW, b64u, envelope, master_envelope
@@ -330,6 +331,72 @@ class Decisions(Base):
         self.refused("rate", self.door(decide_msg("reports-create", h="ff" * 32)))
 
 
+class RootService(Base):
+    DIGEST = "ab" * 32
+
+    def ask(self, uid=0, **over):
+        return self.op("root/ask", {"action": "run-script", "args_sha256": self.DIGEST,
+                                    "summary": ["Run a script as root", "rotate logs"], **over}, uid)
+
+    def use(self, rid, digest=DIGEST, uid=0):
+        return self.op("root/use", {"request": rid, "args_sha256": digest}, uid)
+
+    def test_one_touch_is_spent_once_for_its_digest_only(self):
+        rid = self.ok(self.ask())["request"]
+        self.refused("not_eligible", self.use(rid))
+        self.ok(self.approve(rid))
+        self.assertEqual(self.op("status", {"request": rid}, 0)["state"], "ok")
+        self.refused("grant_mismatch", self.use(rid, "cd" * 32))
+        self.ok(self.use(rid))
+        self.refused("grant_used", self.use(rid))
+        self.g = self.gate()
+        self.refused("grant_used", self.use(rid))
+
+    def test_expiry_and_lock_up_end_it(self):
+        rid = self.ok(self.ask())["request"]
+        self.ok(self.approve(rid))
+        self.w.now += 7200
+        self.refused("grant_expired", self.use(rid))
+        rid = self.ok(self.ask())["request"]
+        self.ok(self.approve(rid))
+        self.w.now += 1
+        self.ok(self.op("lock_up"))
+        self.refused("grant_expired", self.use(rid))
+
+    def test_only_uid_0_may_ask_or_use(self):
+        rid = self.ok(self.ask())["request"]
+        self.ok(self.approve(rid))
+        self.g.signer_uids |= {20005}
+        self.g.web_uid = 20006
+        for uid in (OPERATOR, DOOR, 20005, 20006, 20007, None):
+            with self.subTest(uid=uid):
+                self.assertIs(self.ask(uid)["ok"], False)
+                self.assertIs(self.use(rid, uid=uid)["ok"], False)
+        self.assertEqual(set(self.g.requests), {rid})
+        self.ok(self.use(rid))
+
+    def test_a_door_request_is_not_a_root_services(self):
+        self.assertIsNone(doors.NAME_RE.fullmatch(av.ROOT_DOOR))
+        rid = self.door(decide_msg("reports-create"))["request"]
+        self.ok(self.approve(rid))
+        self.refused("grant_mismatch", self.use(rid))
+
+    def test_an_open_window_does_not_cover_it_and_it_joins_no_batch(self):
+        self.ok(self.approve(self.op("window/begin")["request"]))
+        rid = self.ok(self.ask(action="reports-create"))["request"]      # even under the name of a batchable row
+        self.refused("not_eligible", self.use(rid))
+        self.assertEqual(self.op("pending")["batch"], [])
+        rec = canon.parse(canon.b64u_decode(self.ok(self.op("begin", {"request": rid}, 0))["record_b64u"]))
+        chal = av.challenge_of(rec)
+        a = self.w.key.assert_record(None, challenge=av.batch_challenge([chal]))
+        self.refused("not_eligible", self.op("finish_batch", {"requests": [rid], "batch": [b64u(chal)],
+                                                              "assertion": a}, 0))
+
+    def test_hidden_characters_in_the_summary_are_refused(self):
+        self.refused("bad_shape", self.ask(summary=["Run \u202e a script"]))
+        self.assertEqual(self.g.requests, {})
+
+
 class Finish(Base):
     def test_a_finish_for_another_record_is_refused_before_the_executor(self):
         rid = self.door(decide_msg("reports-create"))["request"]
@@ -521,6 +588,20 @@ class Deny(Base):
         self.assertEqual(self.door(dict(msg, args_sha256="cd" * 32))["verdict"], "needs_touch")
         self.w.now = NOW + 7200
         self.assertEqual(self.door(msg)["verdict"], "needs_touch")
+
+    def test_signed_denial_stops_an_approved_root_request_for_the_same_digest(self):
+        ask = {"action": "run-script", "args_sha256": "ab" * 32, "summary": ["Run a script as root"]}
+        approved = self.ok(self.op("root/ask", ask, 0))["request"]
+        self.w.now += 1
+        denied = self.ok(self.op("root/ask", ask, 0))["request"]
+        self.assertNotEqual(approved, denied)
+        self.ok(self.approve(approved))
+        self.ok(self.deny(denied, self.begun(denied)))
+        self.assertEqual(self.state(approved), "done")
+        with mock.patch.object(self.g, "call", wraps=self.g.call) as call:
+            a = self.op("root/use", {"request": approved, "args_sha256": "ab" * 32}, 0)
+        self.refused("not_eligible", a)
+        call.assert_not_called()
 
     def test_an_approval_assertion_is_not_a_deny_and_a_deny_needs_a_begun_record(self):
         rid = self.door(decide_msg("reports-change"))["request"]
