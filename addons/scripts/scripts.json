@@ -1,0 +1,15 @@
+{
+  "v": 2,
+  "door": "scripts",
+  "service": "Reviewed scripts run as root",
+  "account": "@PREFIX@-scripts",
+  "upstream": "unix:/run/@PREFIX@-scripts/runner.sock",
+  "auth": {"type": "none"},
+  "users": ["session"],
+  "rows": [
+    {"id": "scripts-submit", "methods": ["POST"], "path": {"exact": "/submit"}, "tier": "free", "users": ["session"]},
+    {"id": "scripts-runs", "methods": ["GET"], "path": {"exact": "/runs"}, "tier": "free", "users": ["session"]},
+    {"id": "scripts-undo", "methods": ["POST"], "path": {"exact": "/undo"}, "tier": "free", "users": ["session"]}
+  ],
+  "test": {"method": "GET", "path": "/runs", "expect": 200}
+}

@@ -46,6 +46,11 @@ jobs:
         run: python -m unittest discover -s tests -t .
       - name: Approval page script
         run: node tests/js/test_approve_page.mjs
+      - name: Scripts add-on
+        working-directory: addons/scripts
+        env:
+          PYTHONPATH: "../.."
+        run: python -m unittest discover -s tests -t .
 
   live:
     name: Live agentgateway tests
