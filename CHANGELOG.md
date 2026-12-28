@@ -7,6 +7,7 @@
 - The browser setup page shows the beta notice above the first question ([#265](https://github.com/thesiclab/item17/issues/265)).
 - The Fleet section of the pricing page offers the Fleet brochure as a PDF download. Fleet is coming soon and not for sale ([#270](https://github.com/thesiclab/item17/issues/270)).
 - The wallet looks up an x402 seller's name once per request and connects to an address from that lookup ([#272](https://github.com/thesiclab/item17/issues/272)).
+- A door file can set `max_body_bytes` to take uploads up to 50 MiB. Every other door keeps its limit. See `docs/doors.md` ([#282](https://github.com/thesiclab/item17/issues/282)).
 
 ## 0.4.0 (2026-12-22)
 

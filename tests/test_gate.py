@@ -4,11 +4,12 @@ import os
 import socket
 import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 
 from adapt import door_wire
 from common import doors, paths, tokens
-from gate.server import APPROVAL_HEADER, Gate, context_header
+from gate.server import APPROVAL_HEADER, LARGE_BODIES, Gate, context_header
 from manifest.schema import ManifestIndex
 from mint.server import Mint
 from tests.fakes import FakeUpstream, parse_response
@@ -151,6 +152,72 @@ class TestGate(unittest.TestCase):
             self.assertNotIn(APPROVAL_HEADER.lower(), self.up.seen[0]["headers"])
             self.assertEqual(self.request(tok, path, "POST", body=b'{}', headers=headers)[0], 403)
             self.assertEqual(len(self.up.seen), 1)
+
+    def raise_limit(self, limit=doors.MAX_BODY_CEILING):
+        self.catalog["reports"] = doors.parse(dict(self.door.doc, max_body_bytes=limit))
+
+    def test_large_body_passes_only_where_the_door_file_allows_it(self):
+        body = b"x" * (doors.MAX_BODY + 1)
+        self.assertEqual(self.request(path="/reports/publish", method="POST", body=body)[0], 413)
+        self.assertEqual(self.up.seen, [])
+        self.raise_limit(len(body))
+        self.assertEqual(self.request(path="/reports/publish", method="POST", body=body)[0], 200)
+        self.assertTrue(self.up.seen.pop()["body"] == body)
+        self.assertEqual(self.request(path="/reports/publish", method="POST", body=body + b"x")[0], 413)
+        self.assertEqual(self.up.seen, [])
+
+    def test_large_upload_is_refused_without_a_pass_before_its_body_is_sent(self):
+        self.raise_limit()
+        head = f"POST /reports/publish HTTP/1.1\r\nHost: gate\r\nContent-Length: {doors.MAX_BODY + 1}\r\n\r\n"
+        self.assertEqual(gate_request(self.gate, "POST", "/reports/publish", raw=head.encode())[0], 401)
+
+    def test_large_uploads_at_once_are_capped_and_the_slot_returns(self):
+        self.raise_limit()
+        body = b"x" * (doors.MAX_BODY + 1)
+        arrived, finish = threading.Semaphore(0), threading.Event()
+        self.addCleanup(finish.set)
+
+        def hold(handler, _):
+            arrived.release()
+            finish.wait(3)
+            handler.send_response(200)
+            handler.send_header("Content-Length", "0")
+            handler.end_headers()
+
+        def upload():
+            return self.request(path="/reports/publish", method="POST", body=body)[0]
+
+        self.up.routes["/reports/publish"] = hold
+        with ThreadPoolExecutor(LARGE_BODIES) as pool:
+            held = [pool.submit(upload) for _ in range(LARGE_BODIES)]
+            for _ in held:
+                self.assertTrue(arrived.acquire(timeout=3))
+            self.assertEqual(upload(), 429)
+            self.assertEqual(self.request()[0], 200)
+            finish.set()
+            self.assertEqual([f.result() for f in held], [200] * LARGE_BODIES)
+        self.assertEqual(upload(), 200)
+
+    def test_approval_covers_the_whole_large_body(self):
+        self.raise_limit()
+        tok = self.mint.handle_request(self.uid, {"op": "issue"})["token"]
+        body = b"x" * (doors.MAX_BODY + 1)
+        approved = []
+
+        def decisions(row, caller, digest, *, approval, summary):
+            if approval is None:
+                approved.append(digest)
+                return {"verdict": "needs_touch", "request": "test-approval", "link": "https://example.invalid/approve"}
+            if digest in approved:
+                return {"verdict": "allow"}
+            raise door_wire.ProtocolError("denied")
+
+        with patch.object(door_wire, "decide", side_effect=decisions):
+            replay = {APPROVAL_HEADER: "test-approval"}
+            self.assertEqual(self.request(tok, "/reports/report", "POST", body=body)[0], 423)
+            self.assertEqual(self.request(tok, "/reports/report", "POST", body=body[:-1] + b"y", headers=replay)[0], 403)
+            self.assertEqual(self.up.seen, [])
+            self.assertEqual(self.request(tok, "/reports/report", "POST", body=body, headers=replay)[0], 200)
 
     def test_blocks_unexpected_gateway_listener_before_sending_pass(self):
         self.gate.agw_uid = self.uid + 1

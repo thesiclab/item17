@@ -74,6 +74,13 @@ class DoorV2(unittest.TestCase):
             with self.subTest(delta=delta), self.assertRaises(doors.DoorError):
                 doors.parse(dict(definition(), **delta))
 
+    def test_only_a_bounded_whole_number_raises_the_body_limit(self):
+        self.assertEqual(doors.parse(definition()).max_body, 16 * 1024 * 1024)
+        self.assertEqual(doors.parse(dict(definition(), max_body_bytes=50 * 1024 * 1024)).max_body, 50 * 1024 * 1024)
+        for value in (50 * 1024 * 1024 + 1, 16 * 1024 * 1024, 0, -1, True, None, 2e7, "20000000"):
+            with self.subTest(value=value), self.assertRaisesRegex(doors.DoorError, "max_body_bytes"):
+                doors.parse(dict(definition(), max_body_bytes=value))
+
     def test_malformed_or_ambiguous_rows(self):
         for delta in (
             {"id": "other-read"}, {"id": "reports-write"}, {"tier": []}, {"tier": "unknown"},

@@ -10,6 +10,7 @@ import json
 import re
 import socket
 from dataclasses import dataclass, field
+from typing import Callable
 
 MAX_HEAD = 32 * 1024
 MAX_HEADERS = 100
@@ -38,7 +39,7 @@ class Request:
     target: str  # raw request-target as sent
     version: str
     headers: list[tuple[str, str]] = field(default_factory=list)  # lower-cased names, order kept
-    body: bytes = b""
+    body: bytes | bytearray = b""
 
     def header(self, name: str) -> str | None:
         name = name.lower()
@@ -95,11 +96,14 @@ class Reader:
             raise HttpError(431, "request head too large")
         return head
 
-    def read_exact(self, n: int) -> bytes:
-        while len(self.buf) < n:
-            if not self.fill():
+    def read_exact(self, n: int) -> bytearray:
+        # Grows one buffer in place: a large body is held once and never copied per read.
+        out, self.buf = bytearray(self.buf[:n]), self.buf[n:]
+        while len(out) < n:
+            b = self.sock.recv(min(65536, n - len(out)))
+            if not b:
                 raise HttpError(400, "connection closed mid-body")
-        out, self.buf = self.buf[:n], self.buf[n:]
+            out += b
         return out
 
     def read_line(self, limit: int = 1024) -> bytes:
@@ -150,7 +154,9 @@ def parse_head(head: bytes) -> tuple[str, str, str, list[tuple[str, str]]]:
     return method, target, version, headers
 
 
-def read_request(sock: socket.socket, max_body: int) -> Request:
+def read_request(sock: socket.socket, max_body: int, larger: Callable[[Request, int], bool] | None = None) -> Request:
+    """`larger` gets the request head and its Content-Length when that is over max_body, before the body is read, and
+    says whether to accept it (or raises HttpError)."""
     r = Reader(sock)
     method, target, version, headers = parse_head(r.read_head())
     req = Request(method, target, version, headers)
@@ -187,7 +193,7 @@ def read_request(sock: socket.socket, max_body: int) -> Request:
         if not re.fullmatch(r"^[0-9]{1,12}$", cl[0]):
             raise HttpError(400, "bad Content-Length")
         n = int(cl[0])
-        if n > max_body:
+        if n > max_body and not (larger and larger(req, n)):
             raise HttpError(413, "body too large")
         req.body = r.read_exact(n)
     return req

@@ -23,7 +23,8 @@ from common.log import Log  # noqa: E402
 from common.peer import accepting_uid, peer_uid as kernel_peer_uid  # noqa: E402
 from manifest.schema import ManifestError, ManifestIndex, load_dir  # noqa: E402
 
-MAX_BODY = 16 * 1024 * 1024
+MAX_BODY = doors.MAX_BODY
+LARGE_BODIES = 2  # requests over MAX_BODY held in memory at once, for all callers together
 MAIL_DOOR = "agent-mail"
 MAIL_CONNS, MAIL_RPM = 64, 6000
 MAX_STREAM = 64 * 1024 * 1024
@@ -137,6 +138,7 @@ class Gate:
         # Agent mail holds one long poll per agent and sends files in chunks; its own bucket keeps that traffic
         # from ever using up the caller's other door calls.
         self.mail_caps = Caps(default_conns=MAIL_CONNS, default_rpm=MAIL_RPM)
+        self.large = threading.BoundedSemaphore(LARGE_BODIES)
         self.log = log or Log(f"{paths.PREFIX}-gate")
         self.clock = clock
         self.timeout = upstream_timeout
@@ -271,8 +273,21 @@ class Gate:
             send_json(conn, 429, {"error": why, "hop": "gate"})
             _finish(conn)
             return
+        slot = False
+
+        def larger(head: Request, size: int) -> bool:
+            # Only an authorized call to a door that raises its limit may send a large body. authorize runs again after
+            # the upload, so a grant removed meanwhile still denies it.
+            nonlocal slot
+            if size > self.authorize(head, uid)[1].max_body:
+                return False
+            slot = self.large.acquire(blocking=False)
+            if not slot:
+                raise HttpError(429, "too many large uploads at once; try again later")
+            return True
+
         try:
-            req = read_request(conn, MAX_BODY)
+            req = read_request(conn, MAX_BODY, larger)
             claims, door, row, revision, token = self.authorize(req, uid)
             hop = connection_headers(req.headers)
             credential_header = (door.auth.header or "").lower()
@@ -319,6 +334,8 @@ class Gate:
         except (OSError, tokens.TokenError):
             send_json(conn, 503, {"error": "gate state unavailable", "hop": "gate"})
         finally:
+            if slot:
+                self.large.release()
             caps.release(uid)
 
 
@@ -333,12 +350,12 @@ def _is_mail(conn: socket.socket) -> bool:
 
 
 def _finish(conn: socket.socket) -> None:
-    """Drain a bounded amount of unread input so a refusal arrives instead of a reset."""
+    """Discard a bounded amount of unread input so a refusal arrives instead of a reset."""
     try:
         conn.shutdown(socket.SHUT_WR)
         conn.settimeout(1.0)
-        remaining = 1 << 20
-        while remaining > 0 and (chunk := conn.recv(65536)):
+        remaining, end = doors.MAX_BODY_CEILING, time.monotonic() + 10
+        while remaining > 0 and time.monotonic() < end and (chunk := conn.recv(65536)):
             remaining -= len(chunk)
     except OSError:
         pass
