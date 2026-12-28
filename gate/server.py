@@ -25,6 +25,7 @@ from manifest.schema import ManifestError, ManifestIndex, load_dir  # noqa: E402
 
 MAX_BODY = doors.MAX_BODY
 LARGE_BODIES = 2  # requests over MAX_BODY held in memory at once, for all callers together
+LARGE_SECONDS = 60  # for reading one whole body over MAX_BODY; 50 MiB needs under 1 MB/s, a local socket is far faster
 MAIL_DOOR = "agent-mail"
 MAIL_CONNS, MAIL_RPM = 64, 6000
 MAX_STREAM = 64 * 1024 * 1024
@@ -273,18 +274,18 @@ class Gate:
             send_json(conn, 429, {"error": why, "hop": "gate"})
             _finish(conn)
             return
-        slot = False
+        slot = refused = False
 
-        def larger(head: Request, size: int) -> bool:
+        def larger(head: Request, size: int) -> float:
             # Only an authorized call to a door that raises its limit may send a large body. authorize runs again after
             # the upload, so a grant removed meanwhile still denies it.
             nonlocal slot
             if size > self.authorize(head, uid)[1].max_body:
-                return False
+                return 0
             slot = self.large.acquire(blocking=False)
             if not slot:
                 raise HttpError(429, "too many large uploads at once; try again later")
-            return True
+            return LARGE_SECONDS
 
         try:
             req = read_request(conn, MAX_BODY, larger)
@@ -325,17 +326,22 @@ class Gate:
         except HttpError as e:
             self.log.event("refuse", uid=uid, status=e.status, reason=e.msg)
             send_json(conn, e.status, {"error": e.msg, "hop": "gate"})
-            _finish(conn)
+            refused = True
         except (ValueError, ManifestError) as e:
             self.log.event("invalid-policy", err=type(e).__name__)
             send_json(conn, 503, {"error": "invalid installed policy", "hop": "gate"})
+            refused = True
         except socket.timeout:
             send_json(conn, 408, {"error": "request timed out", "hop": "gate"})
         except (OSError, tokens.TokenError):
             send_json(conn, 503, {"error": "gate state unavailable", "hop": "gate"})
+            refused = True
         finally:
+            req = None  # free a large body before its place goes to the next upload
             if slot:
                 self.large.release()
+            if refused:
+                _finish(conn)
             caps.release(uid)
 
 

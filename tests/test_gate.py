@@ -3,12 +3,14 @@ import json
 import os
 import socket
 import threading
+import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from adapt import door_wire
 from common import doors, paths, tokens
+from gate import server
 from gate.server import APPROVAL_HEADER, LARGE_BODIES, Gate, context_header
 from manifest.schema import ManifestIndex
 from mint.server import Mint
@@ -197,6 +199,73 @@ class TestGate(unittest.TestCase):
             finish.set()
             self.assertEqual([f.result() for f in held], [200] * LARGE_BODIES)
         self.assertEqual(upload(), 200)
+
+    def trickle(self, size, seconds):
+        """Send a body of `size` one byte at a time for `seconds`, then return the response."""
+        client, peer = socket.socketpair()
+
+        def handle():
+            with peer:
+                self.gate.handle(peer)
+
+        worker = threading.Thread(target=handle, daemon=True)
+        worker.start()
+        self.addCleanup(worker.join, 2)
+        with client, client.makefile("rb") as stream:
+            client.settimeout(3)
+            client.sendall((f"POST /reports/publish HTTP/1.1\r\nHost: gate\r\nContent-Length: {size}\r\n"
+                            f"{paths.TOKEN_HEADER_NAME}: {self.token}\r\n\r\n").encode())
+            end = time.monotonic() + seconds
+            for _ in range(size):
+                if time.monotonic() >= end:
+                    break
+                client.sendall(b"x")
+                time.sleep(0.05)
+            return parse_response(stream.read())
+
+    def test_large_upload_has_an_overall_time_limit_and_its_place_returns(self):
+        self.raise_limit()
+        size = doors.MAX_BODY + 1
+        with patch.object(server, "LARGE_SECONDS", 0.3), ThreadPoolExecutor(LARGE_BODIES) as pool:
+            slow = [pool.submit(self.trickle, size, 0.6) for _ in range(LARGE_BODIES)]
+            self.assertEqual([f.result()[0] for f in slow], [408] * LARGE_BODIES)
+        self.assertEqual(self.up.seen, [])
+        self.assertEqual(self.request(path="/reports/publish", method="POST", body=b"x" * size)[0], 200)
+
+    def test_place_of_a_late_upload_is_free_while_its_sender_continues(self):
+        self.raise_limit()
+        size = doors.MAX_BODY + 1
+        with ThreadPoolExecutor(LARGE_BODIES) as pool:
+            with patch.object(server, "LARGE_SECONDS", 0.3):
+                slow = [pool.submit(self.trickle, size, 2) for _ in range(LARGE_BODIES)]
+                time.sleep(0.8)
+            self.assertEqual(self.request(path="/reports/publish", method="POST", body=b"x" * size)[0], 200)
+            self.assertFalse(any(f.done() for f in slow))
+            self.assertEqual([f.result()[0] for f in slow], [408] * LARGE_BODIES)
+
+    def test_ordinary_body_has_no_overall_time_limit(self):
+        with patch.object(server, "LARGE_SECONDS", 0.1):
+            self.assertEqual(self.trickle(8, 3)[0], 200)
+
+    def test_large_upload_gets_the_answer_when_the_door_files_are_broken(self):
+        body = b"x" * (doors.MAX_BODY + 1)
+        for error in (doors.DoorError("invalid"), PermissionError("not root-owned")):
+            with self.subTest(error=type(error)), patch.object(self.gate, "catalog", side_effect=error):
+                self.assertEqual(self.request(path="/reports/publish", method="POST", body=body)[0], 503)
+
+    def test_door_or_grant_removed_during_a_large_upload_denies_it(self):
+        self.raise_limit()
+        body = b"x" * (doors.MAX_BODY + 1)
+        narrowed = reporter(rows=["reports-read"])
+        narrowed.uid = self.uid
+        for name, before, after, status in (
+            ("catalog", self.catalog, {}, 404),
+            ("index", self.index(), ManifestIndex({narrowed.job_class: narrowed}), 403),
+        ):
+            # The gate reads both again after the body arrived.
+            with self.subTest(changed=name), patch.object(self.gate, name, Mock(side_effect=[before, after])):
+                self.assertEqual(self.request(path="/reports/publish", method="POST", body=body)[0], status)
+        self.assertEqual(self.up.seen, [])
 
     def test_approval_covers_the_whole_large_body(self):
         self.raise_limit()

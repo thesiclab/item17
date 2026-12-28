@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import re
 import socket
+import time
 from dataclasses import dataclass, field
 from typing import Callable
 
@@ -96,14 +97,30 @@ class Reader:
             raise HttpError(431, "request head too large")
         return head
 
-    def read_exact(self, n: int) -> bytearray:
+    def read_exact(self, n: int, seconds: float | None = None) -> bytearray:
+        """`seconds` limits the whole read; without it only the socket's timeout limits each wait."""
         # Grows one buffer in place: a large body is held once and never copied per read.
         out, self.buf = bytearray(self.buf[:n]), self.buf[n:]
-        while len(out) < n:
-            b = self.sock.recv(min(65536, n - len(out)))
-            if not b:
-                raise HttpError(400, "connection closed mid-body")
-            out += b
+        wait = self.sock.gettimeout()
+        end = None if seconds is None else time.monotonic() + seconds
+        try:
+            while len(out) < n:
+                if end is not None:
+                    left = end - time.monotonic()
+                    if left <= 0:
+                        raise HttpError(408, "upload took too long")
+                    self.sock.settimeout(left if wait is None else min(wait, left))
+                b = self.sock.recv(min(65536, n - len(out)))
+                if not b:
+                    raise HttpError(400, "connection closed mid-body")
+                out += b
+        except TimeoutError:
+            if end is None:
+                raise
+            raise HttpError(408, "upload took too long") from None
+        finally:
+            if end is not None:
+                self.sock.settimeout(wait)
         return out
 
     def read_line(self, limit: int = 1024) -> bytes:
@@ -154,9 +171,9 @@ def parse_head(head: bytes) -> tuple[str, str, str, list[tuple[str, str]]]:
     return method, target, version, headers
 
 
-def read_request(sock: socket.socket, max_body: int, larger: Callable[[Request, int], bool] | None = None) -> Request:
+def read_request(sock: socket.socket, max_body: int, larger: Callable[[Request, int], float] | None = None) -> Request:
     """`larger` gets the request head and its Content-Length when that is over max_body, before the body is read, and
-    says whether to accept it (or raises HttpError)."""
+    returns how many seconds the whole body may take, 0 to refuse it (or raises HttpError)."""
     r = Reader(sock)
     method, target, version, headers = parse_head(r.read_head())
     req = Request(method, target, version, headers)
@@ -193,9 +210,10 @@ def read_request(sock: socket.socket, max_body: int, larger: Callable[[Request, 
         if not re.fullmatch(r"^[0-9]{1,12}$", cl[0]):
             raise HttpError(400, "bad Content-Length")
         n = int(cl[0])
-        if n > max_body and not (larger and larger(req, n)):
+        seconds = None
+        if n > max_body and not (seconds := larger(req, n) if larger else 0):
             raise HttpError(413, "body too large")
-        req.body = r.read_exact(n)
+        req.body = r.read_exact(n, seconds)
     return req
 
 
