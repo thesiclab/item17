@@ -8,6 +8,7 @@
 - The Fleet section of the pricing page offers the Fleet brochure as a PDF download. Fleet is coming soon and not for sale ([#270](https://github.com/thesiclab/item17/issues/270)).
 - The wallet looks up an x402 seller's name once per request and connects to an address from that lookup ([#272](https://github.com/thesiclab/item17/issues/272)).
 - The wallet refuses an x402 seller when one of its addresses is assigned to the machine itself ([#277](https://github.com/thesiclab/item17/issues/277)).
+- Job files accept a `[monitor]` table that tells your own watcher how long a job may go without a good run. Item 17 checks the table and does not watch the job itself ([#279](https://github.com/thesiclab/item17/issues/279)).
 
 ## 0.4.0 (2026-12-22)
 

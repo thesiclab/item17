@@ -186,6 +186,7 @@ class Manifest:
     source_text: str = field(default="", repr=False)
     code_roots: list[str] = field(default_factory=list)   # release-relative files and directories
     private_code: str = ""   # the class's configured private part, if a code root uses it
+    monitor: dict | None = None   # [monitor]: how a watcher outside Item 17 checks the class (_monitor)
 
     # ---- derived names
     @property
@@ -367,7 +368,7 @@ def _span_seconds(span: str) -> float:
 
 TOP_KEYS = {"schema", "class", "uid", "description", "command", "helpers", "enabled", "schedule", "token",
             "sandbox", "io", "routes", "adapters", "quota", "credentials", "environment", "stop_post", "service",
-            "after_run", "agent"}
+            "after_run", "agent", "monitor"}
 SANDBOX_KEYS = {"private_network", "ip_address_allow", "bind_read_only", "bind_read_write", "runtime_max_sec",
                 "read_everything", "idle_priority", "forward", "hardening_opt_out", "code_roots", "private_code"}
 # The default hardening a manifest may drop, each only with a reason ([sandbox.hardening_opt_out]); the generator's
@@ -481,6 +482,54 @@ def _service(d, w: str) -> dict | None:
         raise ManifestError(f"{where}.recycle_grace_sec: 5..900")
     out["ingress"] = _ingress(d.get("ingress", {}), f"{where}.ingress")
     return out
+
+
+MONITOR_KINDS = ("success_within", "heartbeat_within", "url", "none")
+MONITOR_URL_RE = re.compile(r"^https?://[a-z0-9.-]+(:[0-9]{2,5})?/[A-Za-z0-9._~/-]*$")
+
+
+def _monitor_span(d: dict, key: str, where: str, low: int, high: int) -> int:
+    v = _req(d, key, str, where)
+    sec = int(_span_seconds(v)) if SPAN_RE.fullmatch(v) else 0
+    if not low <= sec <= high:
+        raise ManifestError(f"{where}.{key}: a span like 26h or 15min, {low // 60} min to {high // 86400} d")
+    return sec
+
+
+def _monitor(d, w: str, *, timer: bool, service: dict | None, helper_schedules: dict) -> dict | None:
+    """[monitor] tells a watcher how the class is checked; Item 17 validates it and does not watch anything itself.
+    Exactly one of MONITOR_KINDS, spans in seconds; helpers.<name> = the longest time a scheduled helper may go
+    without a success."""
+    if d is None:
+        return None
+    where = f"{w}.monitor"
+    _check_keys(d, {*MONITOR_KINDS, "helpers"}, where)
+    kinds = [k for k in MONITOR_KINDS if k in d]
+    if len(kinds) != 1:
+        raise ManifestError(f"{where}: exactly one of {', '.join(MONITOR_KINDS)}")
+    kind = kinds[0]
+    if kind == "success_within":
+        if not timer:
+            raise ManifestError(f"{where}.success_within: only for a class with a timer (on_calendar or on_boot_sec)")
+        value = _monitor_span(d, kind, where, 900, 100 * 86400)
+    elif kind == "none":
+        value = _req(d, kind, str, where).strip()
+        if not value:
+            raise ManifestError(f"{where}.none: write the reason nothing watches this class")
+    elif service is None:
+        raise ManifestError(f"{where}.{kind}: only for an always-on class ([service])")
+    elif kind == "heartbeat_within":
+        value = _monitor_span(d, kind, where, max(300, 2 * service["heartbeat_sec"]), 86400)
+    else:
+        value = _req(d, kind, str, where)
+        if not MONITOR_URL_RE.fullmatch(value):
+            raise ManifestError(f"{where}.url: http(s)://host[:port]/path without a query")
+    helpers = _opt(d, "helpers", dict, {}, where)
+    for h in helpers:
+        if h not in helper_schedules:
+            raise ManifestError(f"{where}.helpers.{h}: not a helper with a timer")
+    return {"kind": kind, "value": value,
+            "helpers": {h: _monitor_span(helpers, h, f"{where}.helpers", 900, 100 * 86400) for h in sorted(helpers)}}
 
 
 def _no_control_chars(v: Any, path: str) -> None:
@@ -901,6 +950,8 @@ def parse(data: dict, source: str = "") -> Manifest:
             raise ManifestError(f"{w}.after_run: not for a [service] class")
         if mlt < 3600:
             raise ManifestError(f"{w}.token.max_lifetime_seconds: a [service] class recycles at this age; at least 3600")
+    monitor = _monitor(data.get("monitor"), w, timer=bool(on_cal or tf["on_boot_sec"]), service=service,
+                       helper_schedules=helper_schedules)
     env = data.get("environment", {})
     if not isinstance(env, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in env.items()):
         raise ManifestError(f"{w}.environment: table of strings")
@@ -965,7 +1016,7 @@ def parse(data: dict, source: str = "") -> Manifest:
         path_changed=path_changed, test_without=test_without, test_rows=test_rows,
         queue_trigger=queue_trigger, queue_start=queue_start, after_run=after_run,
         hardening_opt_out=hardening_opt_out, agent=agent, code_roots=code_roots, private_code=private_code,
-        rotating_credential=rotating,
+        rotating_credential=rotating, monitor=monitor,
     )
     _check_release_paths(m, w, False)
     _check_entry_points(m, w)
