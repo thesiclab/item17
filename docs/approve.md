@@ -65,6 +65,31 @@ python3 -I /usr/local/lib/PREFIX-fw/adapt/approve_connector.py --remove NAME
 
 The second command removes a connector; it counts for nothing from its next call. The list is `/etc/PREFIX/approve/connectors.json` (at most 4), and each change keeps the previous file beside it. Uninstalling Item 17 removes both. The program and key on your own computer are yours to delete.
 
+## Phone alerts
+
+A phone that opted in gets an alert when something new waits. Tap it to open the waiting requests, then approve with the phone's passkey. The tap opens them as one batch. When one of them needs its own approval, it opens the home page, which lists them all.
+
+- The push itself is empty. The push service learns that something waits, not what. The phone asks the approval page for the titles it shows.
+- The sender is its own service with its own account. It can list the IDs of waiting requests and drop a phone that is gone. It cannot approve, cancel or read a request.
+- Several requests at once give one alert. A phone gets at most one every 20 seconds.
+- If the push service refuses one phone or cannot be reached, the others still get theirs, and that phone is tried again a minute later. A push that was sent but got no answer is not sent again, because it may have rung. A phone the push service reports as gone is removed.
+- It works with Chrome's push service (`fcm.googleapis.com`). The sender connects to it directly over HTTPS, not through a door: a door does not pass on the sender's own authorization or the headers a push needs.
+
+First set up the [approval page](trailcam-native.md#phone-approvals), enroll the phone's passkey and add the phone's private address to `[approve] operator_devices`. Then, on the host, where `PREFIX` is `trailcam` unless you chose another profile:
+
+```sh
+cd /usr/local/lib/PREFIX-fw
+sudo ./tools/item17-native approve-push setup --operator "$(id -un)" --prefix PREFIX
+```
+
+It shows its plan, asks, saves an undo and ends with a TEST. It makes a new push key, sealed for the sender. On the phone, open the approval page in Chrome, choose **Turn on alerts on this phone** and confirm with your fingerprint.
+
+The page shows the list of phones, and turns alerts on or off, only from an address in `[approve] operator_devices`. **Turn off** also asks for an enrolled passkey. Its signature covers that one phone and a one-time token, and counts for nothing else.
+
+If you turn alerts on again and cancel the passkey question, the phone keeps its earlier alerts. The exception is a phone that opted in with an earlier push key: the browser has to give up the old address first. If the host still lists it, the page names the entry to turn off.
+
+The undo removes the service, its account, the push key and the list of phones. After a new setup every phone has to opt in again. Uninstalling Item 17 removes the same things; stop and disable the service first, like the other approval services.
+
 ## Sas mode
 
 [Sas mode](sas-mode.md) is separate. An active Sas lease does not satisfy a door's Window or Touch requirement.

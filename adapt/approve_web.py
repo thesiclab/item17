@@ -16,8 +16,9 @@ Rules: Host must equal rp_id exactly (else 421, no body); request bodies JSON, C
 answer; one log line per request {"ev":"http","t","route","status","ms"} and never the path, body or client address.
 Anything it does not understand is refused. Standard library only.
 
-Operator cancel (/api/cancel, /api/cancel/all) and the YubiKey connector (/api/connector/poll, /api/connector/answer,
-adapt/approve_connector.py) are answered only for an operator device: a client address
+Operator cancel (/api/cancel, /api/cancel/all), turning a phone's alerts off (/api/push/off) and the YubiKey
+connector (/api/connector/poll, /api/connector/answer, adapt/approve_connector.py) are answered only for an operator
+device: a client address
 listed in `[approve] operator_devices` (name -> IPv4, a private address: RFC 1918 or 100.64.0.0/10), never the page's
 own `[approve] listen` address. Every process on this machine reaches the listener from that own address, whatever its
 user, so neither a job here nor an unlisted device can cancel the operator's requests through the page; the
@@ -107,9 +108,12 @@ POST_OPS = {("api", "begin"): "begin", ("api", "finish"): "finish", ("api", "fin
             ("api", "key", "add", "start"): "key/add/start", ("api", "key", "add", "attest"): "key/add/attest",
             ("api", "key", "remove", "begin"): "key/remove/begin",
             ("api", "connector", "poll"): "connector/poll", ("api", "connector", "answer"): "connector/answer",
+            ("api", "push", "state"): "push/state", ("api", "push", "begin"): "push/begin",
+            ("api", "push", "finish"): "push/finish", ("api", "push", "off", "begin"): "push/off/begin",
+            ("api", "push", "off", "finish"): "push/off/finish",
             ("api", "enroll", "finish"): "enroll_finish"}
-EMPTY_OPS = ("reviews", "pending", "state", "window/begin", "lock_up")
-OPERATOR_DEVICE_OPS = ("cancel", "cancel/all")
+EMPTY_OPS = ("reviews", "pending", "state", "window/begin", "lock_up", "push/state")
+OPERATOR_DEVICE_OPS = ("cancel", "cancel/all", "push/state", "push/begin", "push/off/begin", "push/off/finish")
 FINISH_OPS = ("finish", "finish_batch", "deny", "state", "lock_up")
 CONNECTOR_OPS = ("connector/poll", "connector/answer")        # operator devices only too
 CONNECTOR_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")  # must equal adapt.approve_connector.NAME_RE (tests check)
@@ -354,6 +358,16 @@ def check_body(op: str, body) -> None:
     elif op == "key/remove/begin":
         if keys != {"credential_id"} or not _b64u(body["credential_id"], 16, 1023):
             raise Refuse(400, "bad_shape")
+    elif op == "push/begin":
+        if keys != {"endpoint"} or not isinstance(body["endpoint"], str) or len(body["endpoint"]) > 2048:
+            raise Refuse(400, "bad_shape")
+    elif op in ("push/finish", "push/off/finish"):
+        if keys != {"token", "assertion"} or not isinstance(body["token"], str) or not TOKEN_RE.fullmatch(body["token"]):
+            raise Refuse(400, "bad_shape")
+        check_assertion(body["assertion"])
+    elif op == "push/off/begin":
+        if keys != {"id"} or not isinstance(body["id"], str) or not re.fullmatch(r"[0-9a-f]{8}", body["id"]):
+            raise Refuse(400, "bad_shape")
     elif op == "enroll_finish":
         base = {"token", "credential_id", "attestation_object", "client_data_json"}
         if keys - (base | {"transports"}) or not base <= keys or not isinstance(body["token"], str) or \
@@ -470,6 +484,13 @@ class Service:
                 return Answer(200, _dumps({"v": VERSION, "approvers": self.approvers()}), route="api_approvers")
             except (OSError, ValueError):
                 return Answer(503, _dumps({"v": VERSION, "error": "approvers_unreadable"}), route="api_approvers")
+        if parts == ["api", "push", "key"]:
+            try:   # the public half only (root-owned file); a missing file: phone alerts are not set up
+                key = strict_json(read_checked(os.path.join(os.path.dirname(self.approvers_path), "push.json"),
+                                               self.approvers_owner, 4096))["vapid_public"]
+            except (OSError, ValueError, KeyError, TypeError):
+                return Answer(503, _dumps({"v": VERSION, "error": "push_not_set_up"}), route="api_push_key")
+            return Answer(200, _dumps({"v": VERSION, "vapid_public": key}), route="api_push_key")
         if parts == ["api", "tiers"]:
             return self.relay("tiers", {}, "api_tiers")
         if parts[0] == "api" and n == 3 and parts[1] == "status" and REQUEST_RE.fullmatch(parts[2]):
