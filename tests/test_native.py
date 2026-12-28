@@ -265,23 +265,77 @@ systemctl() {
                     if mode.startswith("enabled"):
                         link.unlink()
 
+    def undo_refresh(self, expected=0):
+        undo, = self.state.glob("undo-native-refresh-*.sh")
+        env = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "NATIVE_SIM_PY": sys.executable,
+               "SIMULATE": "1", "ROOT": str(self.root)}
+        result = subprocess.run(["bash", str(undo), "--yes"], env=env, capture_output=True, text=True, timeout=8)
+        self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+        return result.stdout + result.stderr
+
+    def age_installed_software(self):
+        """Make the installed code stand in for a version from before max_body_bytes."""
+        with (self.fw / "common/doors.py").open("a") as f:
+            f.write('''
+_parse = parse
+def parse(doc, *args, **kwargs):
+    if "max_body_bytes" in doc:
+        raise DoorError("unknown field")
+    return _parse(doc, *args, **kwargs)
+''')
+
+    def add_large_upload_door(self):
+        door = json.loads(json.dumps(definition()).replace("reports", "uploads"))
+        self.definition.write_text(json.dumps({**door, "max_body_bytes": doors.MAX_BODY_CEILING}))
+        self.run_native("door", "add", self.definition, installed=True)
+
+    def test_refresh_undo_stops_while_a_door_needs_the_newer_version(self):
+        self.run_native("install", "--gateway", self.gateway, "--release-version", "v0.3.0")
+        self.age_installed_software()
+        self.run_native("door", "add", self.definition, installed=True)
+        self.run_native("refresh", "--release-version", "v0.3.1")
+        self.add_large_upload_door()
+
+        def host():
+            return {p: (p.lstat().st_mtime_ns, p.read_bytes() if p.is_file() else None) for p in self.root.rglob("*")}
+        before = host()
+        self.assertIn("remove them first: uploads (nothing was changed)", self.undo_refresh(expected=1))
+        self.assertEqual(host(), before)
+
+        self.run_native("door", "remove", "uploads", installed=True)
+        self.undo_refresh()
+        self.assertEqual((self.etc / "release-version").read_text(), "v0.3.0\n")
+        self.assertTrue((self.etc / "doors/reports.json").is_file())
+
+    def test_failed_refresh_rolls_back_even_when_the_older_version_cannot_read_a_door(self):
+        self.run_native("install", "--gateway", self.gateway, "--release-version", "v0.3.0")
+        self.add_large_upload_door()
+        self.age_installed_software()
+        old = (self.fw / "common/doors.py").read_bytes()
+        record, = self.state.glob("payload-*.sha256")
+        with record.open("a") as f:
+            f.write(f"0  {self.root}/missing\n")  # makes the last apply step fail
+        out = self.run_native("refresh", "--release-version", "v0.3.1", expected=123)
+        self.assertIn("TEST: host software restored", out)
+        self.assertEqual((self.fw / "common/doors.py").read_bytes(), old)
+        self.assertEqual((self.etc / "release-version").read_text(), "v0.3.0\n")
+
     def test_refresh_keeps_doors_and_undo_and_uninstall_leave_nothing(self):
         self.run_native("install", "--gateway", self.gateway, "--release-version", "v0.3.0")
         relay = self.root / "etc/systemd/system/trailcam-provider-relay.service"
         relay.unlink()  # a v0.3.0 host had no relay unit
         self.run_native("door", "add", self.definition, installed=True)
         door = (self.etc / "doors/reports.json").read_bytes()
-        self.run_native("refresh", "--release-version", "v0.3.1")
+        restart = "systemctl restart trailcam-mint.service trailcam-agw.service trailcam-gate.service"
+        out = self.run_native("refresh", "--release-version", "v0.3.1")
+        self.assertIn("Restart trailcam-mint.service, trailcam-agw.service and trailcam-gate.service", out)
+        self.assertIn(restart, out)
         self.assertEqual((self.etc / "release-version").read_text(), "v0.3.1\n")
         self.assertTrue(relay.is_file())
         self.assertEqual((self.etc / "doors/reports.json").read_bytes(), door)
         self.assertTrue((self.seals / "reports-reader").is_file())
 
-        undo, = self.state.glob("undo-native-refresh-*.sh")
-        env = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "NATIVE_SIM_PY": sys.executable,
-               "SIMULATE": "1", "ROOT": str(self.root)}
-        result = subprocess.run(["bash", str(undo), "--yes"], env=env, capture_output=True, text=True, timeout=8)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(restart, self.undo_refresh())
         self.assertEqual((self.etc / "release-version").read_text(), "v0.3.0\n")
         self.assertFalse(relay.exists())
 
