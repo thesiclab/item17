@@ -242,6 +242,7 @@ class X402Connections(unittest.TestCase):
                         "-nodes", "-keyout", cert + ".key", "-out", cert, "-days", "2", "-subj", "/CN=test",
                         "-addext", "subjectAltName=DNS:api.example.com"], check=True, capture_output=True)
         tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        tls.minimum_version = ssl.TLSVersion.TLSv1_2
         tls.load_cert_chain(cert, cert + ".key")
         self.public = web_server(self, b"secure", tls)
         self.dns.update({"api.example.com": [[PUBLIC4]], "other.example.com": [[PUBLIC4]]})

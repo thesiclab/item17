@@ -169,6 +169,7 @@ class Wallet:
             conn.sock = _connect(_public_only(u.hostname, port), port, conn.timeout)
             if u.scheme == "https":
                 tls = ssl.create_default_context()
+                tls.minimum_version = ssl.TLSVersion.TLSv1_2
                 tls.set_alpn_protocols(["http/1.1"])
                 conn.sock = tls.wrap_socket(conn.sock, server_hostname=u.hostname)
             conn.request(method, path, body=body, headers={"user-agent": UA, **headers})
