@@ -2,6 +2,7 @@
 the Roles condition tree, the Safe typed data, x402 signing, the door file and the signer's door check."""
 
 import base64
+import http.client
 import io
 import json
 import os
@@ -26,6 +27,15 @@ from wallet.core import Refused, Wallet
 
 A1 = "0x1111111111111111111111111111111111111111"
 A2 = "0x2222222222222222222222222222222222222222"
+FAKE_PATH = "/v2/FAKE-PATH-KEY?token=FAKE-QUERY-KEY"
+FAKE_RPC = "https://rpc.example" + FAKE_PATH
+
+
+def rpc_error_answer(*_a, **_kw):
+    """The HTTP answer of an RPC whose JSON-RPC error repeats the request address."""
+    error = {"code": -32000, "message": f"RPC says no for {FAKE_RPC} : {FAKE_PATH} on rpc.example",
+             "data": f"details {FAKE_PATH} on rpc.example"}
+    return io.BytesIO(json.dumps({"jsonrpc": "2.0", "id": 1, "error": error}).encode())
 
 
 def root_owned_fixture(directory):
@@ -107,6 +117,16 @@ class ConfigBoundary(unittest.TestCase):
         for part in ("rpc.example", "FAKE-PATH-KEY", "FAKE-QUERY-KEY"):
             self.assertNotIn(part, out)
 
+    def test_setup_ends_with_one_error_line_when_the_rpc_answers_with_an_error(self):
+        self.path.write_text(f'chain_id = 84532\nrpc = "{FAKE_RPC}"\n')
+        with patch.object(wallet_cli, "_key"), patch.object(urllib.request, "urlopen", side_effect=rpc_error_answer), \
+                patch("sys.stderr", new_callable=io.StringIO) as stderr, self.assertRaises(SystemExit) as stop:
+            wallet_cli.main(["--conf", str(self.path), "--key-file", "unused", "setup", "--owner", A1])
+        self.assertEqual(stop.exception.code, 2)
+        self.assertIn("error: RPC says no", stderr.getvalue())
+        for part in ("rpc.example", "FAKE-PATH-KEY", "FAKE-QUERY-KEY"):
+            self.assertNotIn(part, stderr.getvalue())
+
     def test_credential_directory_is_checked_before_encryption(self):
         self.directory.chmod(0o775)
         out = self.directory / "wallet-key"
@@ -159,6 +179,39 @@ class ConfigBoundary(unittest.TestCase):
                 wallet_cli._seal("wallet-key", "fixture", str(out))
         self.assertEqual(out.read_bytes(), b"sealed fixture")
         self.assertEqual(list(store.iterdir()), [out])
+
+
+class RpcErrors(unittest.TestCase):
+    def assert_same_text(self, error, reason):
+        self.assertIn(reason, str(error))
+        for part in ("rpc.example", "FAKE-PATH-KEY", "FAKE-QUERY-KEY"):
+            self.assertNotIn(part, str(error))
+
+    def test_an_error_answer_uses_the_same_error_text(self):
+        rpc = evm.Rpc(FAKE_RPC)
+        with patch.object(urllib.request, "urlopen", side_effect=rpc_error_answer):
+            with self.assertRaises(evm.RpcError) as call_failed:
+                rpc.chain_id()
+            with self.assertRaises(evm.TxFailed) as tx_failed:
+                evm.send_tx(rpc, evm.Key.new(), A1, chain_id=1)
+        self.assert_same_text(call_failed.exception, "RPC says no")
+        self.assert_same_text(tx_failed.exception, "details")
+
+    def test_a_connection_failure_uses_the_same_error_text_and_stays_an_oserror(self):
+        for error in (urllib.error.HTTPError(FAKE_RPC, 403, f"refused {FAKE_PATH} on rpc.example", {}, None),
+                      http.client.BadStatusLine(f"refused {FAKE_PATH} on rpc.example")):
+            with self.subTest(error=type(error).__name__), \
+                    patch.object(urllib.request, "urlopen", side_effect=error), self.assertRaises(OSError) as e:
+                evm.Rpc(FAKE_RPC).chain_id()
+            self.assert_same_text(e.exception, "refused")
+
+    def test_an_invalid_rpc_address_has_one_error_text(self):
+        for url in ("https://[FAKE-HOST/FAKE-KEY", "https://user:FAKE-PASS@rpc\u2100.example/FAKE-KEY",
+                    "http://127.0.0.1:FAKE-PORT/FAKE-KEY", "http://127.0.0.1:1/FAKE\nKEY"):
+            with self.subTest(url=url), self.assertRaises(OSError) as e:
+                evm.Rpc(url).chain_id()
+            self.assertIn("not a valid URL", str(e.exception))
+            self.assertNotIn("FAKE", str(e.exception))
 
 
 class X402Addresses(unittest.TestCase):
