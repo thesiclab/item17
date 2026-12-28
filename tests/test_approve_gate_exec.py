@@ -334,6 +334,13 @@ class Grants(Base):
                 env = envelope(plain, a, batch=chals)
                 self.ok(self.w.call({"v": 1, "verb": "gate", "envelope_bytes": len(env)}, env))
 
+    def test_a_root_services_touch_never_shares_a_touch(self):
+        r = self.rec("touch", subject=dict(self.SUBJECTS["touch"], door=av.ROOT_DOOR))
+        chals = [av.challenge_of(r)]
+        env = envelope(r, self.w.key.assert_record(None, challenge=av.batch_challenge(chals)), batch=chals)
+        self.refused("fixed_row", self.w.call({"v": 1, "verb": "gate", "envelope_bytes": len(env)}, env))
+        self.assertIsNone(self.gate_file("grants", r["request"] + ".json"))
+
     def test_grants_are_pruned_a_week_after(self):
         r = self.rec("touch")
         self.ok(self.gate(r))

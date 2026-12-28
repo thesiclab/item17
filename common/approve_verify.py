@@ -54,6 +54,7 @@ BATCH_PREFIX = b"item17-approve-batch/v1\n"
 BATCH_MAX = 20
 BATCH_KINDS = ("touch", "window-open")
 BATCH_KEEP_S = 300             # how long the batch's counter is remembered (every member record lives at most 300 s)
+ROOT_DOOR = "root_service"     # a root service's own Touch; no door file can take a name with "_" (doors.NAME_RE)
 
 KINDS = ("touch", "window-open", "key-add", "key-remove", "sas-on")
 GATE_KINDS = KINDS
