@@ -92,7 +92,9 @@ An x402 payment over the cap or over today's pocket money follows `x402_over_cap
 prepares a one-off top-up of exactly that amount for the device; once it is submitted, ask again and that one payment
 goes through. `"refuse"` refuses it. The signer pays only when the offer's EIP-712 domain matches the token's
 on-chain `DOMAIN_SEPARATOR`. For each request it looks the seller's name up once, requires every address to be public
-and connects to one of them. It returns redirects and does not follow them.
+and not assigned to the machine itself, and connects to one of them. It returns redirects and does not follow them.
+With `net.ipv4.ip_nonlocal_bind=1` every IPv4 address looks like the machine's own, so a seller that has one is
+refused; `net.ipv6.ip_nonlocal_bind=1` does the same for IPv6. Both are off by default.
 
 **Changing a limit:** edit `wallet.toml`, then `POST /ledger/policy` (or `item17-wallet policy`) prepares the whole
 policy (caps, allowlist, subscriptions) as one Safe transaction; sign and submit it. A new policy refills today's
