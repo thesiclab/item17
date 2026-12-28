@@ -28,7 +28,7 @@ In scope, anything that lets a job class do more than its manifest allows:
 Out of scope:
 
 - the operator. The interactive session keeps sudo by design; the secret guard and the egress lock are tripwires
-  against the operator's own units, not boundaries (see docs/limits.md);
+  against the operator's own units, not boundaries;
 - bugs in agentgateway, systemd, the kernel or the model provider (report those upstream; tell us if the framework
   should work around one);
 - a site package's own adapters (they live in the user's repository).
