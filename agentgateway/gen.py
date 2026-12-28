@@ -5,6 +5,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import sys
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -14,6 +15,10 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from common import doors as catalog, paths, tokens, workload  # noqa: E402
 from manifest.schema import Manifest, ManifestError, ManifestIndex, load_dir  # noqa: E402
+
+# The gate's validate_path, so both hops read a path the same way.
+VALID_PATH = (f'request.path.matches({json.dumps(f"^{catalog.PATH_RE.pattern}$")}) && '
+              f'!request.path.matches({json.dumps(r"//|/[.][.]?(/|$)")})')
 
 
 def _backend(door: catalog.Door, creds_dir: str) -> dict:
@@ -38,6 +43,18 @@ def _backend(door: catalog.Door, creds_dir: str) -> dict:
     if policies:
         backend["policies"] = policies
     return backend
+
+
+def _row_path(name: str, row: catalog.DoorRow) -> str:
+    """The same match as DoorRow.matches, on the path that still starts with the door name."""
+    path = f"/{name}{row.path}"
+    if row.pattern is not None:
+        regex = "/".join("[^/]+" if s == "*" else re.escape(s) for s in path.split("/"))
+        return f'request.path.matches({json.dumps(f"^{regex}$")})'
+    same = f"request.path == {json.dumps(path)}"
+    if row.exact is not None:
+        return same
+    return f'({same} || request.path.startsWith({json.dumps(path.rstrip("/") + "/")}))'
 
 
 def _job_audience(door: catalog.Door, manifests: dict[str, Manifest], units_by_class: dict[str, list[str]]) -> dict:
@@ -65,7 +82,7 @@ def _job_audience(door: catalog.Door, manifests: dict[str, Manifest], units_by_c
 def generate(manifests: dict[str, Manifest], *, doors: dict[str, catalog.Door] | None = None,
              port: int | None = None, jwks_path: str | None = None, creds_dir: str | None = None,
              readiness: str | None = None) -> dict:
-    """A row match checks the pass before its fixed backend can attach any sealed credential."""
+    """A door's route checks the pass against its rows before its fixed backend can attach any sealed credential."""
     prefix = paths.PREFIX
     if creds_dir is None:
         creds_dir = f"/run/credentials/{prefix}-agw.service"
@@ -93,6 +110,7 @@ def generate(manifests: dict[str, Manifest], *, doors: dict[str, catalog.Door] |
         version = tokens.door_version(door)
         key = json.dumps(name)
         scope = json.dumps(f"(^| ){name}( |$)")
+        rows = []
         for row in door.rows:
             if row.id in ids:
                 raise catalog.DoorError(f"duplicate installed door row {row.id}")
@@ -104,21 +122,16 @@ def generate(manifests: dict[str, Manifest], *, doors: dict[str, catalog.Door] |
             if "workloads" in row.users:
                 allowed = [*allowed, f'(jwt.sub.startsWith({json.dumps(tokens.sub_prefix() + workload.PREFIX)}) && '
                            f'jwt.req_wl == {json.dumps(workload.UNIT)} && jwt.uid > 0)']
-            condition = (f'jwt.scope.matches({scope}) && ({" || ".join(allowed)}) && '
-                         f'{json.dumps(row.id)} in jwt.tctx[{key}].rows && '
-                         f'jwt.drev[{key}] == {json.dumps(version)}') if allowed else "false"
-            if row.exact is not None:
-                match = {"exact": f"/{name}{row.exact}"}
-                rewrite = {"full": row.exact}
-            else:
-                match = {"pathPrefix": f"/{name}{row.prefix}"}
-                rewrite = {"prefix": row.prefix}
-            routes.append({"name": row.id, "gateways": prefix,
-                           "matches": [{"method": method, "path": match} for method in row.methods],
-                           "policies": {"jwtAuth": jwt, "authorization": {"rules": [{"require": condition}]},
-                                        "requestHeaderModifier": {"remove": remove},
-                                        "urlRewrite": {"path": rewrite}},
-                           "backends": [backend]})
+            if allowed:
+                rows.append(f'(request.method in {json.dumps(row.methods)} && {_row_path(name, row)} && '
+                            f'({" || ".join(allowed)}) && {json.dumps(row.id)} in jwt.tctx[{key}].rows)')
+        condition = (f'{VALID_PATH} && jwt.scope.matches({scope}) && jwt.drev[{key}] == {json.dumps(version)} && '
+                     f'({" || ".join(rows)})') if rows else "false"
+        routes.append({"name": name, "gateways": prefix, "matches": [{"path": {"pathPrefix": f"/{name}"}}],
+                       "policies": {"jwtAuth": jwt, "authorization": {"rules": [{"require": condition}]},
+                                    "requestHeaderModifier": {"remove": remove},
+                                    "urlRewrite": {"path": {"prefix": "/"}}},
+                       "backends": [backend]})
     return {"config": {"adminAddr": "off", "statsAddr": "off", "enableIpv6": False,
                        "readinessAddr": paths.AGW_READY if readiness is None else readiness,
                        "session": {"key": "disabled"}},

@@ -54,6 +54,17 @@ def alternative(name, auth):
                         "rows": [{"id": f"{name}-read", "methods": ["GET"], "path": {"exact": "/read"}, "tier": "free"}]})
 
 
+def shapes():
+    """Each path kind twice: GET for the job and POST for the session."""
+    paths_by_kind = {"exact": "/one", "prefix": "/tree", "pattern": "/sites/*/stats"}
+    return doors.parse({"v": 2, "door": "shapes", "service": "shapes", "account": "reader", "auth": {"type": "none"},
+                        "users": ["session", "job:reporter"], "upstream": "unix:/run/fixture/shapes.sock",
+                        "rows": [{"id": f"shapes-{kind}-{method.lower()}", "methods": [method], "path": {kind: path},
+                                  "tier": "free", "users": [user]}
+                                 for kind, path in paths_by_kind.items()
+                                 for method, user in (("GET", "job:reporter"), ("POST", "session"))]})
+
+
 @unittest.skipUnless(BIN.is_file() and os.access(BIN, os.X_OK), "fetch the pinned agentgateway binary to run the live hop")
 class TestAgentgatewayLive(unittest.TestCase):
     @classmethod
@@ -81,7 +92,7 @@ class TestAgentgatewayLive(unittest.TestCase):
         raw = [reports_door({"type": "bearer", "credential": "bearer-seal"}),
                alternative("header", {"type": "header", "credential": "header-seal", "header": "X-Sample", "prefix": "Key "}),
                alternative("query", {"type": "query", "credential": "query-seal", "param": "key"}),
-               alternative("public", {"type": "none"})]
+               alternative("public", {"type": "none"}), shapes()]
         cls.catalog = {door.name: replace(door, upstream=f"unix:{socket_path}") for door in raw}
         cls.catalog["header"] = doors.parse(dict(cls.catalog["header"].doc,
                                                 upstream=f"https://127.0.0.1:{tls_server.server_address[1]}"))
@@ -91,6 +102,7 @@ class TestAgentgatewayLive(unittest.TestCase):
         for seal in ("bearer", "header", "query"):
             (cls.tmp / f"{seal}-seal").write_text(f"fixture-{seal}")
         cls.job = reporter()
+        cls.job.routes["shapes"] = {}
         cls.uid = cls.job.uid = os.getuid() or cls.job.uid
         cls.manifests = {cls.job.job_class: cls.job}
         idx = ManifestIndex(cls.manifests)
@@ -100,7 +112,7 @@ class TestAgentgatewayLive(unittest.TestCase):
         cls.address = ("127.0.0.1", cls.port)
         cfg = gen.generate(cls.manifests, doors=cls.catalog, port=cls.port, jwks_path=str(jwks), creds_dir=str(cls.tmp),
                            readiness=f"unix:{cls.tmp / 'ready.sock'}")
-        header_route = next(route for route in cfg["routes"] if route["name"] == "header-read")
+        header_route = next(route for route in cfg["routes"] if route["name"] == "header")
         # Trust the ephemeral fixture certificate only in this test config.
         header_route["backends"][0]["policies"]["backendTLS"]["root"] = str(cert)
         yaml = cls.tmp / "agw.yaml"
@@ -176,14 +188,46 @@ class TestAgentgatewayLive(unittest.TestCase):
 
     def test_unknown_method_path_and_bad_signatures_never_reach_upstream(self):
         claims = tokens.verify(self.token, self.key.keyset())
-        cases = [("/reports/reports-no", self.token, "GET", 404), ("/reports/reports", self.token, "POST", 404),
-                 ("/reports/publish/extra", self.token, "POST", 404), ("/reports/reports", None, "GET", 401),
+        cases = [("/reports/reports-no", self.token, "GET", 403), ("/reports/reports", self.token, "POST", 403),
+                 ("/reports/publish/extra", self.token, "POST", 403), ("/unknown/reports", self.token, "GET", 404),
+                 ("/reports/reports", None, "GET", 401),
                  ("/reports/reports", signer().sign(claims), "GET", 401),
                  ("/reports/reports", self.key.sign(dict(claims, exp=0)), "GET", 401)]
         for target, token, method, status in cases:
             with self.subTest(target=target, method=method, status=status):
                 self.assertEqual(self.gateway(target, token, method)[0], status)
         self.assertEqual(self.seen, [])
+
+    def test_each_path_kind_admits_only_its_caller_method_row_and_path(self):
+        session = self.mint.handle_request(self.uid, {"op": "issue"})["token"]
+        claims = tokens.verify(self.token, self.key.keyset())
+        kinds = {"exact": (["/one"], ["/one/", "/one/x", "/on"]),
+                 "prefix": (["/tree", "/tree/", "/tree/a/b"], ["/trees", "/tre", "/tree/../one", "/tree//a", "/tree/%2e"]),
+                 "pattern": (["/sites/7/stats"], ["/sites/stats", "/sites//stats", "/sites/7/8/stats", "/sites/7/stats/",
+                                                  "/sites/../stats", "/sites/%2f/stats", "/sites/7/other"])}
+        for kind, (good, bad) in kinds.items():
+            mine = f"shapes-{kind}-get"
+            others = [row for row in claims["tctx"]["shapes"]["rows"] if row != mine]
+            self.assertEqual(len(others), 2)
+            one, rest = (self.key.sign(tokens.narrowed_claims(claims, ["shapes"], {"shapes": {"rows": rows}}, None))
+                         for rows in ([mine], others))
+            for path in good:
+                with self.subTest(path=path):
+                    target = f"/shapes{path}?x=1"
+                    self.assertEqual(gate_request(self.gate, "GET", target, self.token)[0], 200)
+                    self.assertEqual(self.gateway(target, one), (200, b"ok"))
+                    self.assertEqual(self.gateway(target, session, "POST"), (200, b"ok"))
+                    self.assertEqual([(m, t) for m, t, _, _ in self.seen],
+                                     [(m, f"{path}?x=1") for m in ("GET", "GET", "POST")])
+                    self.seen.clear()
+                    for why, token, method in (("caller", session, "GET"), ("caller", self.token, "POST"),
+                                               ("method", self.token, "PUT"), ("row", rest, "GET")):
+                        self.assertEqual(self.gateway(target, token, method)[0], 403, why)
+            for path in bad:
+                with self.subTest(path=path):
+                    self.assertEqual(self.gateway(f"/shapes{path}", self.token)[0], 403)
+                    self.assertIn(gate_request(self.gate, "GET", f"/shapes{path}", self.token)[0], (400, 404))
+            self.assertEqual(self.seen, [])
 
     def test_gateway_refuses_old_config_after_door_change(self):
         old = self.catalog["reports"]
