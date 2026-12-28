@@ -81,7 +81,7 @@ reports = ["reports-read"]
         self.assertEqual(p.returncode, expected, p.stdout)
         return p.stdout
 
-    def install_with_site(self, text, expected=0):
+    def install_with_site(self, text, *args, expected=0):
         site = self.root.parent / "site.toml"
         site.write_text(text)
         # The file sits below the world-writable /tmp, which the real reader refuses.
@@ -95,7 +95,7 @@ sys.exit(native.main(sys.argv[1:], repo=Path.cwd()))
 """
         p = subprocess.run([sys.executable, "-B", "-c", program, "install", "--gateway", str(self.gateway),
                             "--site", str(site), "--operator", OPERATOR, "--simulate", "--root", str(self.root),
-                            "--release-version", "v0.3.0"],
+                            "--release-version", "v0.3.0", *args],
                            cwd=REPO, input="y\n", text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=8)
         self.assertEqual(p.returncode, expected, p.stdout)
         return p.stdout
@@ -385,6 +385,57 @@ def parse(doc, *args, **kwargs):
         self.assertFalse(self.etc.exists())
         self.run_undo("undo-native-uninstall-*.sh")
         self.assertEqual(site.read_text(), SITE)
+
+    def test_an_own_name_works_from_install_to_uninstall(self):
+        site_text = SITE.replace("trailcam", "example")
+        self.assertIn("the installer sets site.name, site.prefix,", self.install_with_site(site_text, expected=1))
+        self.assertEqual(self.host(), {})
+        self.etc = self.root / "etc/example"
+        self.fw = self.root / "usr/local/lib/example-fw"
+        self.state = self.root / "usr/local/lib/example-native-install"
+        name = ("--prefix", "example")
+        self.install_with_site(site_text, *name)
+        self.assertEqual((self.etc / "site.toml").read_text(), site_text)
+        accounts, = self.state.glob("accounts-*")
+        self.assertEqual({line.split("-")[0] for line in accounts.read_text().splitlines()}, {"example"})
+        self.assertFalse((self.root / "etc/trailcam").exists())
+        self.run_native("door", "add", self.definition, *name, installed=True)
+        self.assertIn('"name": "reports"', self.run_native("door", "list", *name, installed=True))
+
+        self.run_native("refresh", "--release-version", "v0.3.1", *name)
+        self.assertEqual((self.etc / "release-version").read_text(), "v0.3.1\n")
+        self.undo_refresh()
+        self.assertEqual((self.etc / "release-version").read_text(), "v0.3.0\n")
+        self.run_native("door", "remove", "reports", *name, installed=True)
+        self.run_native("uninstall", *name, installed=True)
+        self.assertFalse(self.etc.exists() or self.fw.exists())
+        self.run_undo("undo-native-uninstall-*.sh")
+        self.assertEqual((self.etc / "site.toml").read_text(), site_text)
+
+    def test_the_install_undo_removes_an_own_name(self):
+        self.run_native("install", "--gateway", self.gateway, "--prefix", "example")
+        self.state = self.root / "usr/local/lib/example-native-install"
+        self.run_undo("undo-native-install-*.sh")
+        self.assertFalse((self.root / "etc/example").exists())
+        self.assertFalse((self.root / "usr/local/lib/example-fw").exists())
+
+    def test_bad_names_are_refused_before_any_change(self):
+        for name in ("", "Example", "1example", "example-one", "example_one", "example.d", "../etc", "a/b", "example\n",
+                     "exämple", "a" * 16, "job", "pub", "q"):
+            with self.subTest(name=name):
+                self.assertIn("--prefix: the name must be", self.run_native(
+                    "install", "--gateway", self.gateway, "--prefix", name, expected=2))
+        self.assertIn("FAIL no account or group is named nobody", self.run_native(
+            "install", "--gateway", self.gateway, "--prefix", "nobody", expected=1))
+        self.assertEqual(self.host(), {})
+        for folder in ("etc/ssh", "usr/local/lib/ssh-fw", "var/lib/ssh-mint"):
+            with self.subTest(folder=folder):
+                (self.root / folder).mkdir(parents=True)
+                before = self.host()
+                self.assertIn("nothing was changed", self.run_native(
+                    "install", "--gateway", self.gateway, "--prefix", "ssh", expected=1))
+                self.assertEqual({p: v[1] for p, v in self.host().items()}, {p: v[1] for p, v in before.items()})
+                (self.root / folder).rmdir()
 
     def test_wrong_site_settings_are_refused_before_any_change(self):
         for old, new, setting in (

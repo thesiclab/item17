@@ -17,7 +17,7 @@ from cli import layout, preflight
 REPO = Path(__file__).resolve().parents[1]
 GATEWAY_URL = "https://github.com/agentgateway/agentgateway/releases/download/v1.7.0/agentgateway-linux-amd64"
 GATEWAY_LIMIT = 128 << 20
-STAGE = f"NATIVE_PROFILES = {layout.NATIVE_PROFILES!r}\nLIB_ROOT = {layout.LIB_ROOT!r}\n" + r'''
+STAGE = f"NATIVE_PROFILES = {layout.NATIVE_PROFILES!r}\nNAME = {layout.NAME!r}\nLIB_ROOT = {layout.LIB_ROOT!r}\n" + r'''
 import hashlib, os, pwd, re, signal, socket, stat, struct, subprocess, sys, tempfile
 from pathlib import Path
 
@@ -25,8 +25,11 @@ os.chdir('/')
 os.umask(0o077)
 mode, uid, profile, io, *args = sys.argv[1:]
 caller = os.environ.get('SUDO_UID', os.environ.get('PKEXEC_UID'))
-if os.geteuid() != 0 or not int(uid) or caller != uid or profile not in NATIVE_PROFILES or io not in ('tty', 'pipe'):
+if os.geteuid() != 0 or not int(uid) or caller != uid or io not in ('tty', 'pipe'):
     sys.exit('Run through sudo or pkexec from the Item 17 operating account.')
+# An own name is only for an install that exists: every mode below but install proves that from root-owned files.
+if not re.fullmatch(NAME, profile) or (mode == 'install' and profile not in NATIVE_PROFILES):
+    sys.exit('This is not the name of an Item 17 install.')
 operator = pwd.getpwuid(int(uid)).pw_name
 env = {'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'HOME': '/root', 'LC_ALL': 'C'}
 inst = Path(LIB_ROOT) / (profile + '-fw')

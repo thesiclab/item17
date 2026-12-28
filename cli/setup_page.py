@@ -255,9 +255,10 @@ class Page:
 
     def finish(self, rc):
         if rc == 0:
-            self.show("done", phone=Path(f"/etc/systemd/system/{layout.DEFAULT_PROFILE}-approve-web.socket").is_file(),
+            prefix = installer.host_status(Path("/"))[3] or layout.DEFAULT_PROFILE
+            self.show("done", phone=Path(f"/etc/systemd/system/{prefix}-approve-web.socket").is_file(),
                       keys=installer.read_warning(self.home).get("count"), note=self.note,
-                      undo=f"/usr/local/lib/{layout.DEFAULT_PROFILE}-native-install/")
+                      undo=f"/usr/local/lib/{prefix}-native-install/")
         elif rc == 3:
             self.show("stopped")
         self.close()

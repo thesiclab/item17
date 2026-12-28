@@ -63,7 +63,7 @@ def read_warning(home):
 def host_status(root):
     # Detect each installed layout as a whole; components from different prefixes must never be combined.
     best = dict.fromkeys(COMPONENTS, False)
-    for prefix in layout.PROFILES:
+    for prefix in layout.installs(root):
         etc = root / "etc" / prefix
         units = root / "etc/systemd/system"
         signed_off = (etc / "stage1-signoff").is_file()
@@ -227,9 +227,13 @@ def configure_phone(hostname, listen, devices=(), *, profile, output=None):
 
 
 def partial_profile(root):
-    """The public profile an interrupted host install left behind, if any (host_status() says not installed)."""
-    for prefix in layout.NATIVE_PROFILES:
-        if (root / "etc" / prefix).exists() or (root / layout.LIB_ROOT.lstrip("/") / f"{prefix}-fw").exists():
+    """The name of an interrupted host install, if any (host_status() says not installed)."""
+    lib = root / layout.LIB_ROOT.lstrip("/")
+    for prefix in layout.installs(root):
+        # Under an own name, only this installer's undo folder tells its install from a private build.
+        marks = ((root / "etc" / prefix, lib / f"{prefix}-fw") if prefix in layout.NATIVE_PROFILES else
+                 (lib / f"{prefix}-native-install",))
+        if any(mark.exists() for mark in marks):
             return prefix
     return None
 
@@ -248,7 +252,7 @@ def older_host(version, root, prefix):
     except (OSError, ValueError, KeyError):
         return False  # a checkout, not a release: never refresh from it
     numbers = lambda v: tuple(int(n) for n in v[1:].split("."))  # noqa: E731
-    return (version is not None and VERSION.fullmatch(new) is not None and prefix in layout.NATIVE_PROFILES
+    return (version is not None and VERSION.fullmatch(new) is not None
             and owns_host(root, prefix) and numbers(version) < numbers(new))
 
 
@@ -278,7 +282,7 @@ def _install(root, home, client, remote, io):
             onboarded = json.loads(completed.read_text()) == {"schema": 1}
         except (OSError, ValueError):
             onboarded = False
-        if onboarded or prefix not in layout.NATIVE_PROFILES or version is None or not owns_host(root, prefix):
+        if onboarded or version is None or not owns_host(root, prefix):
             if client:
                 return configure_client(home, client, prompt=True, io=io)
             io.say("Item 17 is already installed.")
@@ -291,7 +295,7 @@ def _install(root, home, client, remote, io):
             rc = io.repair(partial)
             if rc:
                 return rc
-        elif any(present.values()) or any((root / "etc" / p).exists() for p in layout.PROFILES):
+        elif any(present.values()) or layout.installs(root) != layout.NATIVE_PROFILES:
             raise ValueError("Existing Item 17 components are incomplete; repair or undo that installation first")
         if not io.check():
             return 3
@@ -408,7 +412,7 @@ def main(argv=None, *, root=Path("/"), home=None):
                 rc = install(root, home, args.client, args.remote)
         else:
             installed, _, _, prefix = host_status(root)
-            if not installed or prefix not in layout.NATIVE_PROFILES:
+            if not installed or not layout.native(root, prefix):
                 raise ValueError("This operation requires the public Item 17 host profile")
             if args.action == "approve-phone":
                 rc = configure_phone(args.hostname, args.listen, args.device, profile=prefix)
