@@ -284,16 +284,17 @@ systemctl() {
         self.assertFalse((self.etc / "doors/reports.json").exists())
         self.run_native("door", "add", self.definition, installed=True)
         self.assertTrue((self.seals / "reports-reader").is_file())
-        self.assertEqual({row["name"] for row in self.route_rows()}, {"reports-read", "reports-write"})
+        self.assertEqual([route["name"] for route in self.route_rows()], ["reports"])
         dropin = self.root / "etc/systemd/system/trailcam-agw.service.d/20-doors.conf"
         self.assertIn("LoadCredentialEncrypted=reports-reader:", dropin.read_text())
 
         out = self.run_native("klass", "add", self.job, installed=True)
         self.assertIn("TEST: trailcam-job-report-writer-test.service", out)
         self.assertTrue((self.etc / "jobs/report-writer.toml").is_file())
-        rows = {row["name"]: row for row in self.route_rows()}
-        self.assertIn("trailcam-job-report-writer-test.service", str(rows["reports-read"]))
-        self.assertNotIn("trailcam-job-report-writer-test.service", str(rows["reports-write"]))
+        rule = self.route_rows()[0]["policies"]["authorization"]["rules"][0]["require"]
+        read, write = rule.split("(request.method in ")[1:]
+        self.assertIn("trailcam-job-report-writer-test.service", read)
+        self.assertNotIn("trailcam-job-report-writer-test.service", write)
         self.assertIn("remove the class first", self.run_native("door", "remove", "reports", expected=1, installed=True))
         self.run_native("uninstall", expected=1, installed=True)
 

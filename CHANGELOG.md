@@ -18,6 +18,8 @@
   Core reads these manifests and reserves their UIDs, but native install, removal and shell generation refuse
   them. `newjob --check` verifies that their unit files exist; the site verifies the contents. Site-managed classes
   cannot request public door grants, raw credentials or `read_everything` ([#280](https://github.com/thesiclab/item17/issues/280)).
+- A door row can use `path.pattern`, where `*` is exactly one path segment. The gateway now has one route per door
+  and answers 403 instead of 404 for a path that no row has; the gate still answers 404 first ([#294](https://github.com/thesiclab/item17/issues/294)).
 
 ## 0.4.0 (2026-12-22)
 
