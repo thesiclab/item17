@@ -274,6 +274,7 @@ class Crashes(Base):
         seen = set()
         for point in range(1, 200):
             count = 0
+            self.now += 1    # run ids sort by second, and list() shows only the newest
 
             def crashing(real):
                 def step(*args, **kwargs):
