@@ -19,6 +19,28 @@ from tests.test_doors import definition
 
 REPO = Path(__file__).resolve().parents[1]
 OPERATOR = "nobody"
+SITE = (REPO / "templates/install/trailcam-native.toml").read_text().replace("@OPERATOR@", OPERATOR).replace(
+    "@PREFIX@", "trailcam").replace("[operator]", """[operator]
+job_code_dirs = ["/srv/jobs", "/home/nobody/jobs"]""") + """
+[network]
+ingress_cidrs = ["127.0.0.1/32", "192.0.2.10/32"]
+lan_cidrs = ["192.0.2.0/24"]
+
+[jobs_store]
+enabled = true
+
+[classes]
+read_everything = ["backup"]
+
+[classes.state_binds]
+sample-reader = ["/srv/state/notes"]
+
+[classes.release_data_binds]
+sample-reader = ["/home/nobody/jobs"]
+
+[classes.site_managed.sample-worker]
+manifest_keys = ["screen"]
+"""
 
 
 class NativeTests(unittest.TestCase):
@@ -56,6 +78,25 @@ reports = ["reports-read"]
         p = subprocess.run([sys.executable, "-B", str(tool), *map(str, args), "--operator", OPERATOR,
                             "--simulate", "--root", str(self.root)], cwd=REPO, input=answer + "\n", text=True,
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=8)
+        self.assertEqual(p.returncode, expected, p.stdout)
+        return p.stdout
+
+    def install_with_site(self, text, expected=0):
+        site = self.root.parent / "site.toml"
+        site.write_text(text)
+        # The file sits below the world-writable /tmp, which the real reader refuses.
+        program = """
+import sys
+from pathlib import Path
+from common import config
+from cli import native
+config.read_trusted = lambda path: Path(path).read_text()
+sys.exit(native.main(sys.argv[1:], repo=Path.cwd()))
+"""
+        p = subprocess.run([sys.executable, "-B", "-c", program, "install", "--gateway", str(self.gateway),
+                            "--site", str(site), "--operator", OPERATOR, "--simulate", "--root", str(self.root),
+                            "--release-version", "v0.3.0"],
+                           cwd=REPO, input="y\n", text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=8)
         self.assertEqual(p.returncode, expected, p.stdout)
         return p.stdout
 
@@ -331,6 +372,63 @@ def parse(doc, *args, **kwargs):
         self.undo_refresh()
         self.assertEqual((self.etc / "release-version").read_text(), "v0.3.0\n")
         self.assertTrue((self.etc / "doors/reports.json").is_file())
+
+    def test_site_settings_stay_through_update_undo_and_uninstall(self):
+        self.install_with_site(SITE)
+        site = self.etc / "site.toml"
+        self.assertEqual(site.read_text(), SITE)
+        self.run_native("refresh", "--release-version", "v0.3.1")
+        self.assertEqual(site.read_text(), SITE)
+        self.undo_refresh()
+        self.assertEqual(site.read_text(), SITE)
+        self.run_native("uninstall", installed=True)
+        self.assertFalse(self.etc.exists())
+        self.run_undo("undo-native-uninstall-*.sh")
+        self.assertEqual(site.read_text(), SITE)
+
+    def test_wrong_site_settings_are_refused_before_any_change(self):
+        for old, new, setting in (
+            ('"192.0.2.0/24"', '"192.0.2.1/24"', "network.lan_cidrs"),
+            ('["backup"]', '"backup"', "classes.read_everything"),
+            ('["/srv/state/notes"]', '["srv/state/notes"]', "classes.state_binds"),
+            ("enabled = true", 'enabled = "yes"', "jobs_store.enabled"),
+            ('"/home/nobody/jobs"', '"jobs"', "operator.job_code_dirs"),
+            ("agw = 16100", "agw = 16101", "the installer sets ports.agw;"),
+            ("[operator]", '[operator]\nhome = "/srv/nobody"', "the installer sets operator.home"),
+        ):
+            with self.subTest(setting=setting):
+                self.assertIn(old, SITE)
+                self.assertIn(setting, self.install_with_site(SITE.replace(old, new), expected=1))
+                self.assertEqual(self.host(), {})
+
+    def test_update_and_its_undo_stop_when_that_version_cannot_read_the_site(self):
+        self.run_native("install", "--gateway", self.gateway, "--release-version", "v0.3.0")
+        site = self.etc / "site.toml"
+        good = site.read_text()
+        with (self.fw / "common/config.py").open("a") as f:     # a version from before [jobs_store]
+            f.write('\ndel SCHEMA["jobs_store"]\n')
+        site.write_text(good + '\n[network]\nlan_cidrs = ["192.0.2.1/24"]\n')
+        before = self.host()
+        self.assertIn("network.lan_cidrs", self.run_native("refresh", "--release-version", "v0.3.1", expected=1))
+        self.assertEqual(self.host(), before)
+
+        site.write_text(good)
+        self.run_native("refresh", "--release-version", "v0.3.1")
+        site.write_text(good + "\n[jobs_store]\nenabled = true\n")
+        before = self.host()
+        self.assertIn("unknown section [jobs_store]", self.undo_refresh(expected=1))
+        self.assertEqual(self.host(), before)
+
+    def test_uninstall_accepts_site_settings_changed_after_the_install(self):
+        self.run_native("install", "--gateway", self.gateway)
+        site = self.etc / "site.toml"
+        good = site.read_text() + '\n[network]\nlan_cidrs = ["192.0.2.0/24"]\n'
+        site.write_text(good.replace("agw = 16100", "agw = 16101"))
+        self.assertIn("changed: ports.agw", self.run_native("uninstall", expected=1, installed=True))
+        self.assertTrue(self.fw.exists())
+        site.write_text(good)
+        self.run_native("uninstall", installed=True)
+        self.assertFalse(self.etc.exists())
 
     def test_failed_refresh_rolls_back_even_when_the_older_version_cannot_read_a_door(self):
         self.run_native("install", "--gateway", self.gateway, "--release-version", "v0.3.0")

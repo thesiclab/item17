@@ -32,6 +32,10 @@
 - Updating the host software, and undoing an update, also restart the mint, so it can read doors that use newer
   fields. The undo stops before any change and names the jobs and doors to remove first when the older version
   cannot read them ([#306](https://github.com/thesiclab/item17/issues/306)).
+- `item17-native install --site` accepts a site file with its own `[network]`, `[classes]`, `[jobs_store]` and
+  `[operator] job_code_dirs`. A refusal names the setting. Uninstall accepts changes to these settings and to `[sas]`
+  and `[credentials]`. An update, and its undo, stop before any change when that version cannot read the installed
+  `site.toml`. See `docs/trailcam-native.md` ([#290](https://github.com/thesiclab/item17/issues/290)).
 - A door row can have `rules` for the content of a request: its size, query fields, extra headers, JSON body and text
   that looks like a key. The gate checks them before it asks for approval and before it sends anything. Doors without
   rules work as before. See `docs/doors.md` ([#294](https://github.com/thesiclab/item17/issues/294)).

@@ -63,10 +63,10 @@ def install_site(repo, operator, source, prefix=profile.DEFAULT_PROFILE):
         return expected, None
     text = config.read_trusted(source)
     site = config.loads(text, str(source))
-    if all(site.data[key] == expected.data[key] for key in expected.data
-           if key not in {"approve", "sas", "credentials"}):
-        return site, text
-    raise ValueError("native --site must match the native site template outside [approve], [sas] and [credentials]")
+    if changed := profile.installer_changes(site, expected):
+        raise ValueError(f"{source}: the installer sets {', '.join(changed)}; a site file can change only "
+                         f"{', '.join(sorted(profile.SITE_SETTINGS))}")
+    return site, text
 
 
 def layout(s):
@@ -507,7 +507,7 @@ if [[ ${ITEM17_ROLLBACK:-} != 1 ]]; then
     [[ -f "$ROOT$SITE_CONFIG" && ! -L "$ROOT$SITE_CONFIG" && -O "$ROOT$SITE_CONFIG" ]] || die 'unsafe site config'
     (( (8#$(stat -c %a "$ROOT$SITE_CONFIG") & 022) == 0 )) || die 'unsafe site config mode'
     "${NATIVE_SIM_PY:-$NATIVE_PY}" -IB "$ROOT$RUNTIME" check-site "$ROOT$SITE_CONFIG" "$OPERATOR" \
-        || die 'preserve changed native site settings outside [approve] before removal'
+        || die 'preserve changed native site settings before removal'
     if [[ "$SIMULATE" != 1 ]]; then
         while read -r u uid gid; do
             [[ $(id -u "$u") == "$uid" && $(id -g "$u") == "$gid" ]] || die "service identity changed: $u"
@@ -804,8 +804,12 @@ if [[ ${ITEM17_ROLLBACK:-} != 1 ]]; then
 import sys
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
-from common import doors
+from common import config, doors
 from manifest import schema
+try:
+    config.site()
+except config.SiteError as e:
+    sys.exit(str(e))
 for path in sorted(Path(sys.argv[2]).glob("*.toml")):
     try:
         schema.load(path)
@@ -817,7 +821,7 @@ for path in sorted(Path(sys.argv[3]).glob("*.json")):
             doors.loads(path.read_bytes(), installed=True)
         except doors.DoorError:
             print("door", path.stem)
-' "$SAVE/fw" "$ROOT$JOBS" "$ROOT$DOORS") || die 'could not check the installed jobs and doors with the saved version; nothing was changed'
+' "$SAVE/fw" "$ROOT$JOBS" "$ROOT$DOORS") || die 'could not check the site settings, jobs and doors with the saved version; nothing was changed'
     [[ -z "$unread" ]] || die "the saved version cannot read these jobs or doors; remove them first: ${unread//$'\n'/, } (nothing was changed)"
     confirm
 fi
@@ -1365,12 +1369,14 @@ def main(argv=None, *, repo):
                     s = config.load(baseline)
             if not simulate:
                 prerequisites(a.action)
-            if a.action in {"door", "klass"}:
+            if a.action in {"door", "klass", "refresh"}:
                 site_path = root / s.etc.lstrip("/") / "site.toml"
                 secure(site_path, os.geteuid())
-                s = config.load(site_path)
-                if s.operator != a.operator or s.prefix != a.prefix:
+                live = config.load(site_path)
+                if live.operator != a.operator or live.prefix != a.prefix:
                     raise ValueError("native site configuration does not belong to this profile")
+                if a.action != "refresh":
+                    s = live
             with config.using(s):
                 if a.action == "install":
                     ids = () if simulate else service_ids(len(layout(s)[0]))
