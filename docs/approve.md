@@ -73,7 +73,9 @@ The second command removes a connector; it counts for nothing from its next call
 
 ## Phone alerts
 
-A phone that opted in gets an alert when something new waits. Tap it to open the waiting requests, then approve with the phone's passkey. The tap opens them as one batch. When one of them needs its own approval, it opens the home page, which lists them all.
+A phone that opted in gets an alert when something new waits. Tap it to open what waits at that moment, then approve with the phone's passkey. The tap opens the requests as one batch. When one of them needs its own approval, or when more than 20 wait, it opens the home page, which lists them all.
+
+On the home page, **Approve N with one fingerprint** covers the requests that can share one approval, at most 20. The page says how many still wait after that. A request that needs its own approval has to be opened from the list.
 
 - The push itself is empty. The push service learns that something waits, not what. The phone asks the approval page for the titles it shows.
 - The sender is its own service with its own account. It can list the IDs of waiting requests and drop a phone that is gone. It cannot approve, cancel or read a request.
