@@ -300,6 +300,56 @@ class TestGate(unittest.TestCase):
             self.assertEqual(self.up.seen, [])
             self.assertEqual(self.request(tok, "/reports/report", "POST", body=body, headers=replay)[0], 200)
 
+    def set_rules(self, row_id, rules, **changes):
+        doc = json.loads(json.dumps(dict(self.door.doc, **changes)))
+        next(row for row in doc["rows"] if row["id"] == row_id)["rules"] = rules
+        self.catalog["reports"] = doors.parse(doc)
+        self.token = self.mint.mint_for(self.job, self.job.unit)
+
+    def test_rules_refuse_before_approval_and_the_upstream(self):
+        self.set_rules("reports-delete", {"body": {"json": {"fields": {"id": {"int": [1, 9]}}}}})
+        tok = self.mint.handle_request(self.uid, {"op": "issue"})["token"]
+        kind = {"Content-Type": "application/json"}
+        waiting = {"verdict": "needs_touch", "request": "test-approval", "link": "https://example.invalid/approve"}
+        with patch.object(door_wire, "decide", return_value=waiting) as decide:
+            for path, body, headers in (("/reports/report", b'{"id": 10}', kind), ("/reports/report", b"", {}),
+                                        ("/reports/report?x=1", b'{"id": 1}', kind)):
+                with self.subTest(path=path, body=body):
+                    status, _, answer = self.request(tok, path, "POST", body=body, headers=headers)
+                    self.assertEqual(status, 403)
+                    self.assertIn("reports-delete", json.loads(answer)["error"])
+            decide.assert_not_called()
+            self.assertEqual(self.request(tok, "/reports/report", "POST", body=b'{"id": 1}', headers=kind)[0], 423)
+            decide.assert_called_once()
+        self.assertEqual(self.up.seen, [])
+
+    def test_rules_pass_on_the_checked_bytes_and_only_listed_headers(self):
+        self.set_rules("reports-publish", {
+            "query": {"q": {"text": 9}}, "headers": {"x-version": {"in": ["2"]}},
+            "body": {"json": {"fields": {"n": {"any": True}}}}})
+        body = b'{ "n" :\t[1.50, "\\u00e9"]}\n'
+        headers = {"Content-Type": "application/json", "X-Version": "2", "X-Other": "dropped"}
+        path = "/reports/publish?q=a%20b"
+        self.assertEqual(self.request(path=path, method="POST", body=body, headers=headers)[0], 200)
+        sent = self.up.seen.pop()
+        self.assertEqual((sent["path"], sent["body"], sent["headers"]["x-version"]), (path, body, "2"))
+        self.assertNotIn("x-other", sent["headers"])
+        for wrong in ({"X-Version": "3"}, {"Connection": "x-version"}):
+            with self.subTest(wrong=wrong):
+                self.assertEqual(self.request(path=path, method="POST", body=body, headers=headers | wrong)[0], 403)
+        self.assertEqual(self.up.seen, [])
+
+    def test_large_upload_needs_a_row_whose_rules_allow_its_size(self):
+        size = doors.MAX_BODY + 1
+        self.set_rules("reports-publish", {"body": "any", "max_bytes": size}, max_body_bytes=doors.MAX_BODY_CEILING)
+        self.assertEqual(self.request(path="/reports/publish", method="POST", body=b"x" * size)[0], 200)
+        self.up.seen.clear()
+        head = (f"POST /reports/publish HTTP/1.1\r\nHost: gate\r\nContent-Length: {size + 1}\r\n"
+                f"{paths.TOKEN_HEADER_NAME}: {self.token}\r\n\r\n")
+        # Refused on the head alone: the body is never sent.
+        self.assertEqual(gate_request(self.gate, "POST", "", raw=head.encode())[0], 413)
+        self.assertEqual(self.up.seen, [])
+
     def test_blocks_unexpected_gateway_listener_before_sending_pass(self):
         self.gate.agw_uid = self.uid + 1
         self.assertEqual(self.request()[0], 502)

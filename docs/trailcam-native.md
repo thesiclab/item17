@@ -46,6 +46,29 @@ trailcam item17 uninstall
 
 Uninstall uses the installed native tool, without downloading anything. Review its plan before confirming.
 
+## Site settings
+
+`item17-native install --site FILE` installs with your own site file. Start from `templates/install/trailcam-native.toml` with its two placeholders filled in. The file and its folders must belong to root, and no one else may be able to write to them. You can change `[network]`, `[classes]`, `[jobs_store]`, `[credentials]`, `[approve]`, `[sas]` and `job_code_dirs` in `[operator]`:
+
+```toml
+[operator]
+user = "operator"
+job_code_dirs = ["/srv/jobs", "/home/operator/jobs"]
+
+[network]
+lan_cidrs = ["192.0.2.0/24"]
+
+[jobs_store]
+enabled = true
+
+[classes]
+read_everything = ["backup"]
+```
+
+The installer sets everything else, such as the name, prefix and ports. It refuses a file that changes one of those, or that has a wrong value, names the setting and changes nothing.
+
+The same settings can be changed later in `/etc/<prefix>/site.toml`; the next `klass add` uses them. An update keeps the file as it is, and so does the undo of an update. Both stop before any change when their version cannot read the file.
+
 ## Release
 
 Trailcam downloads `item17-native.tar` from the release `native-<full commit ID>` and checks it against the revision and SHA-256 in its `item17-release.json`. To publish one, push a tag of that name on the reviewed `main` commit: `git tag native-$(git rev-parse HEAD) && git push origin native-$(git rev-parse HEAD)`. The `Release native` workflow packages the framework and the pinned public door catalog, publishes the archive, downloads it from the public release URL and checks its SHA-256. The release notes carry the revision and SHA-256 to pin in Trailcam. The workflow also signs a build provenance attestation for the archive; check a downloaded copy with:

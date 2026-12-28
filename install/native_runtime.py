@@ -112,14 +112,14 @@ def test_class(name):
 
 def check_site(path, operator):
     fw = Path(__file__).resolve().parents[1]
-    from cli.layout import site_text
+    from cli.layout import installer_changes, site_text
     current = config.load(path)
     baseline = fw / "install/native-site.toml"
     if baseline.exists():
-        expected = config.load(baseline).data
+        expected = config.load(baseline)
     else:
-        expected = config.loads(site_text(fw, operator, current.prefix)).data
-    return all(current.data[k] == v for k, v in expected.items() if k != "approve")
+        expected = config.loads(site_text(fw, operator, current.prefix))
+    return installer_changes(current, expected)
 
 
 def main():
@@ -138,8 +138,8 @@ def main():
     elif args.action == "test-class":
         test_class(args.name)
     elif args.action == "check-site":
-        if not check_site(args.site, args.operator):
-            raise SystemExit(1)
+        if changed := check_site(args.site, args.operator):
+            raise SystemExit(f"changed: {', '.join(changed)}")
     else:
         pipe_test()
 

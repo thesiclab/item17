@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from contextlib import nullcontext
+import json
 import os
 import shlex
 import shutil
@@ -90,7 +91,11 @@ class Pipeline:
     def plan(self, door: doors.Door, new_seal: bool) -> None:
         print(f"Add door {door.name}: {door.service} ({door.account}), {door.upstream}")
         for row in door.rows:
-            print(f"  {row.id}: {', '.join(row.methods)} {row.path} [{row.tier}]")
+            unchecked = row.rules is None and not set(row.methods) <= set(doors.READS)
+            print(f"  {row.id}: {', '.join(row.methods)} {row.path} [{row.tier}]" +
+                  (" (content not checked)" if unchecked else ""))
+            if row.rules is not None:
+                print(f"    rules: {json.dumps(row.rules)}")
         if "max_body_bytes" in door.doc:
             print(f"Uploads: up to {door.max_body} bytes per request (the usual limit is {doors.MAX_BODY}).")
         if new_seal:

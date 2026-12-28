@@ -4,6 +4,7 @@
 
 - The wallet uses the same error text for every RPC failure. When the RPC answers with an error, `item17-wallet` prints one error line and exits with code 2.
 - `item17-wallet setup` uses the same error text for every rehearsal failure. `addons/wallet/docs/wallet.md` says that the rehearsal needs Foundry v1.1.0 or newer.
+- The approval page's button for several requests now says how many it approves, and leaves out those that need a touch of their own. Before, one such request made the whole batch fail. A tap on a phone alert opens what waits at that moment, and no longer misses a Window item without a window request ([#308](https://github.com/thesiclab/item17/issues/308)).
 - `item17-wallet setup` starts its rehearsal fork ten blocks behind the newest one, so it no longer fails when the RPC cannot serve that block yet. When the fork does not start, setup shows why ([#312](https://github.com/thesiclab/item17/issues/312)).
 - A root service can send the exact document it wants approved with `root/ask`. The approval page shows it as plain text and offers no Approve button when its hash is not the one to be signed. See `docs/approve.md` ([#298](https://github.com/thesiclab/item17/issues/298)).
 - The desk YubiKey can stay plugged into the operator's own computer. The YubiKey connector there signs through the approval page, and the touch service checks the signature against the enrolled key before it co-signs. See `docs/approve.md` ([#164](https://github.com/thesiclab/item17/issues/164)).
@@ -33,6 +34,16 @@
 - Updating the host software, and undoing an update, also restart the mint, so it can read doors that use newer
   fields. The undo stops before any change and names the jobs and doors to remove first when the older version
   cannot read them ([#306](https://github.com/thesiclab/item17/issues/306)).
+- `item17-native install --site` accepts a site file with its own `[network]`, `[classes]`, `[jobs_store]` and
+  `[operator] job_code_dirs`. A refusal names the setting. Uninstall accepts changes to these settings and to `[sas]`
+  and `[credentials]`. An update, and its undo, stop before any change when that version cannot read the installed
+  `site.toml`. See `docs/trailcam-native.md` ([#290](https://github.com/thesiclab/item17/issues/290)).
+- A door row can have `rules` for the content of a request: its size, query fields, extra headers, JSON body and text
+  that looks like a key. The gate checks them before it asks for approval and before it sends anything. Doors without
+  rules work as before. See `docs/doors.md` ([#294](https://github.com/thesiclab/item17/issues/294)).
+- `rules` is now a reserved word under `[routes.<door>]` in a job file and is refused, because job rules are not
+  supported yet. An adapter parameter with that name needs a new name before the update
+  ([#294](https://github.com/thesiclab/item17/issues/294)).
 
 ## 0.4.0 (2026-12-22)
 

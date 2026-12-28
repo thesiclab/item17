@@ -166,7 +166,8 @@ const buttons = (el) => el.all().filter((x) => x.tag === "button");
 
 // batch: one fingerprint, one finish_batch with every member's challenge
 {
-  const e = env({ "/api/begin": begin, "/api/finish_batch": { v: 1, ok: true, n: 1 } }, "/b",
+  const e = env({ "/api/begin": begin, "/api/finish_batch": { v: 1, ok: true, n: 1 },
+                  "/api/pending": { v: 1, ok: true, pending: [], batch: ["q20300102120000-0123abcd"] } }, "/b",
                 "#q20300102120000-0123abcd");
   new page.Page(e).start();
   for (let i = 0; i < 10; i++) await flush();
@@ -253,28 +254,113 @@ async function alerts(button, { newKey = false, cancel = false } = {}) {
   for (const x of [moved, lost]) assert.match(x.status, new RegExp(oldId + " no longer gets alerts"));
 }
 
-// the service worker: an empty push shows what waits, and a tap opens those requests
-const waits = (id, tier) => ({ request: "q20300102120000-" + id, title: "open " + id, tier });
-for (const [answer, body, url] of [
-  [{ ok: true, pending: [waits("0123abcd", "touch"), waits("00000001", "window")], batch: [waits("0123abcd").request] },
-   /open 0123abcd/, "/b#q20300102120000-0123abcd"],
-  [{ ok: true, pending: [waits("0123abcd", "touch"), waits("00000002", "touch")], batch: [waits("0123abcd").request] },
-   /open 00000002/, "/"],                                       // one needs a touch of its own: show them all
-  [null, /Open the page/, "/"]]) {
+// several requests: the page over a made-up service that answers for what waits, as adapt/approve_gate.py does
+const nth = (n) => "q20300102120000-" + String(n).padStart(8, "0");
+const touch = (n) => ({ request: nth(n), kind: "touch", tier: "touch", title: "open " + n, own: false });
+const ownTouch = (n) => ({ ...touch(n), own: true });            // e.g. the subject door is root_service
+const windowItem = (n) => ({ ...touch(n), tier: "window", own: true });
+const windowOpen = (n) => ({ ...touch(n), kind: "window-open", tier: null });
+const many = (n) => Array.from({ length: n }, (_, i) => touch(i + 1));
+const pendingOf = (waits) => ({ v: 1, ok: true, pending: waits.map(({ own, ...row }) => row),
+                                batch: waits.filter((w) => !w.own).map((w) => w.request).slice(0, 20) });
+async function openPage(waits, url) {
+  const [path, hash] = url.split("#");
+  const e = env({ "/api/pending": pendingOf(waits),
+                  "/api/reviews": { v: 1, ok: true, reviews: waits.map((w) => (
+                    { id: w.request, who: "gate", operation: w.title, tier: w.tier || "touch" })) },
+                  "/api/begin": ({ request }) => {
+                    const w = waits.find((x) => x.request === request);
+                    if (w.tier === "window") return { v: 1, ok: false, reason: "not_eligible" };
+                    const rec = { ...record, request, subject: { ...record.subject, summary: [w.title] } };
+                    return { ...begin, record_b64u: page.b64uEncode(new TextEncoder().encode(JSON.stringify(rec))) };
+                  },
+                  "/api/finish_batch": (b) => ({ v: 1, ok: true, n: b.requests.length }),
+                  "/api/state": { v: 1, ok: true, window: null }, "/api/approvers": { v: 1, approvers },
+                  "/api/tiers": { v: 1, ok: true, rows: [] } }, path, hash ? "#" + hash : "");
+  new page.Page(e).start();
+  for (let i = 0; i < 20; i++) await flush();
+  const labels = () => buttons(e.ids.main).map((b) => b.textContent);
+  return { e, labels, text: texts(e.ids.main), isList: labels().includes("Cancel all"),
+           press: async (label) => {
+             buttons(e.ids.main).find((b) => b.textContent === label).click();
+             for (let i = 0; i < 20; i++) await flush();
+           },
+           sent: () => e.calls.find((c) => c[0] === "/api/finish_batch")[1].requests };
+}
+
+// home: the button names and covers only what one touch can approve, and the page says what still waits after it
+for (const [waits, n, rest] of [
+  [[touch(1), ownTouch(2), touch(3)], 2, /1 more still waits after that/],
+  [[touch(1), windowItem(2), touch(3)], 2, /1 more still waits after that/],
+  [[touch(1), windowItem(2), windowOpen(3)], 2, null],           // the window request in the batch settles the item
+  [[...many(20), windowItem(21), windowOpen(22)], 20, /2 more still wait after that/],
+  [many(22), 20, /2 more still wait after that/]]) {
+  const p = await openPage(waits, "/");
+  await p.press(`Approve ${n} with one fingerprint`);
+  const [, url] = p.e.calls.at(-1);
+  assert.equal(url, "/b#" + pendingOf(waits).batch.join(","));
+  if (rest) assert.match(p.text, rest); else assert.doesNotMatch(p.text, /after that/);
+  assert.equal(p.labels().filter((l) => l === "Open").length, waits.length);
+  const b = await openPage(waits, url);
+  await b.press("Approve with your fingerprint");
+  assert.equal(b.sent().length, n);
+}
+
+// the batch page: a request that needs its own touch is named, not signed
+{
+  const p = await openPage([touch(1), ownTouch(2)], "/b#" + nth(1) + "," + nth(2));
+  assert.match(p.text, /open 2: needs a touch of its own; open it from the list/);
+  await p.press("Approve with your fingerprint");
+  assert.deepEqual(p.sent(), [nth(1)]);
+  const alone = await openPage([ownTouch(2)], "/b#" + nth(2));
+  assert.match(alone.text, /needs a touch of its own/);
+  assert.deepEqual(alone.labels(), []);
+}
+
+// a phone alert: the empty push shows what waits then, and a tap opens what waits at the tap
+async function tap(atAlert, atTap) {
   const on = {}, shown = [], opened = [];
   const self = { addEventListener: (n, fn) => { on[n] = fn; }, skipWaiting() {},
                  registration: { showNotification: async (title, o) => { shown.push(o); } },
                  clients: { claim: async () => {}, openWindow: async (u) => { opened.push(u); } } };
   vm.runInNewContext(readFileSync(new URL("../../adapt/static/sw.js", import.meta.url), "utf8"),
-    { self, fetch: async () => { if (!answer) throw new TypeError("offline"); return { json: async () => answer }; } });
+    { self, fetch: async () => {
+      if (!atAlert) throw new TypeError("offline");
+      return { json: async () => pendingOf(atAlert) };
+    } });
   let done;
   on.push({ waitUntil: (p) => { done = p; } });
   await done;
   assert.equal(shown.length, 1);
-  assert.match(shown[0].body, body);
   on.notificationclick({ notification: { data: shown[0].data, close() {} }, waitUntil: (p) => { done = p; } });
   await done;
-  assert.deepEqual(opened, [url]);
+  assert.equal(opened.length, 1);
+  return { body: shown[0].body, ...await openPage(atTap, opened[0]) };
+}
+{
+  const late = await tap([touch(1)], [touch(1), touch(2)]);      // one more arrived between the alert and the tap
+  assert.match(late.body, /open 1/);
+  assert.ok(!late.isList);
+  await late.press("Approve with your fingerprint");
+  assert.deepEqual(late.sent(), [nth(1), nth(2)]);
+
+  const own = await tap([touch(1)], [touch(1), ownTouch(2)]);    // the late one needs its own touch: the list
+  assert.ok(own.isList);
+  assert.match(own.text, /open 2/);
+
+  const settled = await tap([touch(1), windowItem(2), windowOpen(3)], [touch(1), windowItem(2), windowOpen(3)]);
+  assert.ok(!settled.isList);
+  await settled.press("Approve with your fingerprint");
+  assert.deepEqual(settled.sent(), [nth(1), nth(3)]);
+  const gone = await tap([touch(1), windowItem(2)], [touch(1), windowItem(2)]);      // no window request any more
+  assert.ok(gone.isList);
+  assert.match(gone.text, /open 2/);
+
+  assert.ok((await tap(many(20), many(22))).isList);               // more than one batch: the list
+
+  const offline = await tap(null, [touch(1)]);
+  assert.match(offline.body, /Open the page/);
+  assert.match(offline.text, /open 1/);
 }
 
 console.log("test_approve_page: ok");
