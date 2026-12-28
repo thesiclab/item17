@@ -274,6 +274,25 @@ systemctl() {
         self.assertFalse(self.fw.exists())
         self.assertFalse(self.etc.exists())
 
+    def test_an_enrolled_connector_and_the_touch_circle_are_gone_after_uninstall(self):
+        self.run_native("install", "--gateway", self.gateway)
+        self.assertTrue((self.fw / "adapt/approve_connector.py").is_file())
+        self.assertTrue((self.fw / "connector/trailcam_connector.py").is_file())
+        (self.etc / "approve/connectors.json").write_text("{}")
+        (self.etc / "approve/connectors.json.before-1").write_text("{}")
+        circle = self.root / "srv/pub/trailcam-approve"            # made by the touch service when it starts
+        circle.mkdir(parents=True)
+        (circle / "indicator.json").write_text("{}")
+        self.run_native("uninstall", installed=True)
+        for path in (circle, self.etc, self.fw):
+            self.assertFalse(path.exists(), path)
+        undo, = self.state.glob("undo-native-uninstall-*.sh")
+        result = subprocess.run(["bash", str(undo), "--yes"], env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin",
+                                "NATIVE_SIM_PY": sys.executable, "SIMULATE": "1", "ROOT": str(self.root)},
+                                capture_output=True, text=True, timeout=8)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual((self.etc / "approve/connectors.json").read_text(), "{}")
+
     def test_empty_install_door_and_class_then_undo(self):
         self.run_native("install", "--gateway", self.gateway)
         self.assertEqual(self.route_rows(), [])

@@ -128,6 +128,7 @@ def profile_bundle(action, title, s):
     b.var("SITE_CONFIG", f"{s.etc}/site.toml")
     b.var("APPROVE_ETC", paths.table(s)["APPROVE_ETC"])
     b.var("APPROVE_STATE", paths.table(s)["APPROVE_STATE"])
+    b.var("APPROVE_CIRCLE", Path(paths.table(s)["APPROVE_INDICATOR"]).parent)
     b.var("LIB_NATIVE", s.fw_lib)
     b.var("NATIVE_PY", PY)
     b.var("AGW_CONFIG", f"{s.etc}/agentgateway/config.yaml")
@@ -177,6 +178,8 @@ def framework_files(repo):
                     "agent_mail"):
         yield from sorted((repo / dirname).glob("*.py"))
     yield from sorted((repo / "agent_mail/templates").iterdir())
+    yield repo / "connector/trailcam_connector.py"
+    yield repo / "adapt/approve_connector.py"
     for name in ("approve_gate", "approve_exec", "approve_gate_exec", "approve_operator_wire",
                  "approve_touch", "approve_web", "door_wire"):
         yield repo / f"adapt/{name}.py"
@@ -543,7 +546,7 @@ for ((i=${#CORE_UNITS[@]}-1; i>=0; --i)); do
 done
 rm -f -- "${CORE_PATHS[@]/#/$ROOT}" "${APPROVAL_FILES[@]/#/$ROOT}" "${SAS_FILES[@]/#/$ROOT}"
 clear_sas_state
-rm -rf -- "$ROOT$SAS_LOGS"
+rm -rf -- "$ROOT$SAS_LOGS" "$ROOT$APPROVE_CIRCLE"
 for p in "${TREES[@]}"; do rm -rf -- "$ROOT$p"; done
 root_cmd systemctl daemon-reload
 if [[ "$SIMULATE" == 1 ]] || systemctl is-active --quiet systemd-udevd.service; then
@@ -567,7 +570,7 @@ if [[ -f "$STATE/accounts-$TS" ]]; then
 fi
 rm -f -- "$STATE/current"
 for p in "${CORE_PATHS[@]}" "${APPROVAL_FILES[@]}" "${TREES[@]}" "${SAS_FILES[@]}" \
-         "${SAS_LEASE_DIRS[@]}" "$SAS_LOGS" "$STATE/current"; do
+         "${SAS_LEASE_DIRS[@]}" "$SAS_LOGS" "$APPROVE_CIRCLE" "$STATE/current"; do
     absent "$ROOT${p#"$ROOT"}" || die "native path still present: $p"
 done
 info 'TEST: native pipe removed.'

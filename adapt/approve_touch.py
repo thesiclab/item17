@@ -19,6 +19,9 @@ root approval service over its one Unix socket as a signer. Once a second it:
      a phone ceremony on the page is not cut short. `record_replaced` (the page took the record) leaves that request
      to the page for 120 s.
 
+The key may be plugged in here or into the operator's own computer (the YubiKey connector, adapt/approve_connector.py);
+a key at the connector goes first, and its assertion is checked against the enrolled key before this service co-signs.
+
 The circle is a display. What is signed is decided here and checked again by the root executor.
 """
 
@@ -53,6 +56,8 @@ KEY_TIMEOUT_S = 30             # one getAssertion waits this long for the touch
 RECORD_MARGIN_S = 60           # begin again when the record has less than this left
 REPLACED_BACKOFF_S = 120       # the page took the record: leave that request to the page this long
 FAIL_BACKOFF_S = 10
+CONNECTOR_POLL_S = 1.0         # while the connector's key is asked: how often to look for its answer
+CONNECTOR_GRACE_S = 5          # the connector picks the offer up on its next poll (every 2 s)
 
 
 class Client:
@@ -76,6 +81,59 @@ class Client:
         if not isinstance(reply, dict) or reply.get("v") != 1:
             raise ValueError("bad approval reply")
         return reply
+
+
+class Connector:
+    """The enrolled desk YubiKey on the operator's own computer (adapt/approve_connector.py relays). It is offered only
+    the hash of the client data this service built, and returns the key's raw assertion."""
+
+    def __init__(self, client: Client, clock=time.time, sleep=time.sleep):
+        self.client, self.clock, self.sleep = client, clock, sleep
+
+    def _sync(self, offer) -> dict | None:
+        try:
+            a = self.client.call("connector/sync", offer=offer)
+        except (OSError, ValueError, canon.CanonError):
+            return None
+        return a if a.get("ok") is True else None
+
+    def ready(self) -> bool:
+        """A key is plugged in there now. Clears any offer (call only between touches)."""
+        return (self._sync(None) or {}).get("key") is not None
+
+    def ask(self, cdh: bytes, creds: list, timeout_s: int) -> tuple[str, bytes, bytes]:
+        """One touch for exactly this client data hash: (credential id, authenticator data, signature), unchecked."""
+        job = secrets.token_hex(16)
+        until = int(self.clock()) + timeout_s + CONNECTOR_GRACE_S
+        offer = {"job": job, "client_data_hash": canon.b64u_encode(cdh), "credentials": [c for c, _raw in creds],
+                 "until": until}
+        try:
+            while self.clock() < until:
+                a = self._sync(offer)
+                if a is None:
+                    raise desk.DeskError("tool_failed")
+                ans = a.get("answer")
+                if ans is not None and ans["job"] == job:
+                    try:
+                        return ans["credential_id"], canon.b64u_decode(ans["authenticator_data"]), \
+                            canon.b64u_decode(ans["signature"])
+                    except canon.CanonError:
+                        raise desk.DeskError("bad_output") from None
+                if a.get("key") is None:          # the key was unplugged or the connector stopped
+                    raise desk.DeskError("no_device")
+                self.sleep(CONNECTOR_POLL_S)
+            raise desk.DeskError("timeout")
+        finally:
+            self._sync(None)
+
+
+def desk_keys(approvers_path: str, rp_id: str, owner: int) -> dict:
+    """{credential id: Credential} of every enrolled desk key; a missing or bad file: none."""
+    try:
+        appr = av.load_approvers(av.read_checked(approvers_path, owner, av.APPROVERS_MAX), rp_id)
+    except (av.FileCheck, av.Refused, OSError):
+        return {}
+    return {c.id: c for c in appr.values() if c.kind == "desk"}
 
 
 def printable(s, cap: int) -> str:
@@ -148,9 +206,12 @@ def record_end(record_b64u: str) -> int:
 
 class Touch:
     def __init__(self, client: Client, rp_id: str, key_path: str | None, log: Log, indicator: str, *,
-                 clock=time.time, run=subprocess.run):
+                 clock=time.time, run=subprocess.run, connector: Connector | None = None,
+                 approvers_path: str = ""):
         self.client, self.rp_id, self.key_path, self.log = client, rp_id, key_path, log
         self.indicator, self.clock, self.run = indicator, clock, run
+        self.connector, self.approvers_path = connector, approvers_path
+        self.remote: dict = {}                  # the enrolled desk keys while the connector's key is the one to ask
         self.last_doc: dict | None = None
         self.last_write = 0
         self.records: dict[str, str] = {}       # request -> the record_b64u this service began (reused)
@@ -168,7 +229,8 @@ class Touch:
             return None
 
     def desk_ready(self) -> list:
-        """Enrolled desk keys available through a local device."""
+        """The enrolled desk keys when one is plugged in: at the connector (it goes first) or here."""
+        self.remote = {}
         if not self.key_path or self.now() < self.off_until:
             return []
         keys = self.call("approvers")
@@ -177,6 +239,10 @@ class Touch:
         creds = sorted((k["id"], k["label"]) for k in keys["approvers"] if k.get("kind") == "desk")
         if not creds:
             return []
+        if self.connector is not None and self.connector.ready():
+            self.remote = desk_keys(self.approvers_path, self.rp_id, self.client.owner)
+            if self.remote:
+                return creds
         try:
             return creds if desk.list_devices(self.run) else []
         except desk.DeskError as e:
@@ -243,17 +309,28 @@ class Touch:
 
     def _signed(self, records: list, creds: list, *, batch: bool, request: str, n: int = 1):
         """A desk proof, or None: a timeout (nobody touched) asks again next step; any other failure backs off."""
+        ask = self.ask_connector if self.remote else None
         try:
             if batch:
                 return desk.desk_proof_batch(records, self.rp_id, "https://" + self.rp_id, creds, self.key_path,
-                                             timeout_s=KEY_TIMEOUT_S, run=self.run)
+                                             timeout_s=KEY_TIMEOUT_S, run=self.run, ask=ask)
             return desk.desk_proof(records[0], self.rp_id, "https://" + self.rp_id, creds, self.key_path,
-                                   timeout_s=KEY_TIMEOUT_S, run=self.run)
+                                   timeout_s=KEY_TIMEOUT_S, run=self.run, ask=ask)
         except (desk.DeskError, av.Refused) as e:
             if e.reason != "timeout":
                 self.log.event("desk_touch_failed", request=request, reason=e.reason, n=n)
                 self.off_until = self.now() + FAIL_BACKOFF_S
             return None
+
+    def ask_connector(self, cdh: bytes, creds: list, timeout_s: int) -> tuple[str, bytes, bytes]:
+        """The connector's assertion, only once it verifies against an enrolled desk key: nothing else is co-signed."""
+        cid, ad, sig = self.connector.ask(cdh, creds, timeout_s)
+        cred = self.remote.get(cid)
+        if cred is None:
+            raise desk.DeskError("bad_output")
+        av.check_authenticator_data(ad, self.rp_id, require_uv=False)
+        av.verify_signature(cred.alg, cred.spki_der, ad + cdh, sig)
+        return cid, ad, sig
 
     def _finished(self, f: dict | None, rids: list) -> None:
         for rid in rids:
@@ -332,7 +409,8 @@ def main() -> int:
         log.event("desk_key_missing")      # the circle still runs; the page approves
         key_path = None
     client = Client(paths.APPROVE_SOCKET)
-    Touch(client, rp_id, key_path, log, paths.APPROVE_INDICATOR).run_forever()
+    Touch(client, rp_id, key_path, log, paths.APPROVE_INDICATOR, connector=Connector(client),
+          approvers_path=paths.APPROVE_ETC + "/approvers.json").run_forever()
     return 0
 
 
