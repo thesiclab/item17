@@ -14,7 +14,11 @@ The host setup shows the plan, asks for confirmation, saves its undo, runs one l
 
 The existing approval page is an installable web app, not a separate phone-store app. During fresh setup, enter the HTTPS hostname and private IPv4 address of the host if the phone can reach it. The default certificate tool requires a connected Tailscale host with HTTPS certificates enabled. To configure the page later, run `item17 approve-phone --hostname HOSTNAME --listen PRIVATE_IPV4`; `--device NAME=IPV4` can mark a known private-address device for operator-only actions. The command previews the listener and checks that the page answers over HTTPS. Use your site's trusted certificate configuration if it does not use Tailscale.
 
-From the operator's terminal, run `item17 approvals enroll phone` and follow the enrollment instructions. Open the approval page on the phone and add it to the home screen. The phone can approve with its passkey while the page is open. This public setup does not configure Telegram or phone push notifications. For the Tailscale certificate, start the installed profile's `*-approve-cert.service` before expiry.
+From the operator's terminal, run `item17 approvals enroll phone` and follow the enrollment instructions. Open the approval page on the phone and add it to the home screen. The phone can approve with its passkey while the page is open. For an alert when something waits, set up [phone alerts](approve.md#phone-alerts) as well. For the Tailscale certificate, start the installed profile's `*-approve-cert.service` before expiry.
+
+### YubiKey approvals
+
+The install includes the desk touch service and the YubiKey connector, both off. With them, one touch on a YubiKey approves what waits, and the key can stay plugged into your own computer. See [Desk touch](approve.md#desk-touch) for the setup. Stop and disable the approval services before you uninstall; the uninstall then removes the enrolled connectors, the touch service's status folder and the service accounts, and its undo restores the enrolments.
 
 For Hermes on another machine, use [`item17 install --client hermes --remote`](install-contract.md#remote-pairing-and-transport) to pair that client's browser passkey and use the remote host's approvals and Sas Mode.
 

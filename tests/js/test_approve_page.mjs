@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // The approval page script (adapt/static/approve.js) in node with a small fake DOM: the challenges, a deny link,
-// a lost answer after a signature, batch, and the push opt-in hidden when the page has no push key.
+// a lost answer after a signature, batch, phone alerts on and off, and the service worker's alert.
 // Run: node tests/js/test_approve_page.mjs
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
-import { webcrypto } from "node:crypto";
+import { createHash, webcrypto } from "node:crypto";
+import { readFileSync } from "node:fs";
+import vm from "node:vm";
 
 const require = createRequire(import.meta.url);
 if (!globalThis.crypto) globalThis.crypto = webcrypto;
@@ -156,9 +158,93 @@ const buttons = (el) => el.all().filter((x) => x.tag === "button");
   for (let i = 0; i < 10; i++) await flush();
   const t = texts(e.ids.main);
   assert.match(t, /github-issue: open an issue/);
+  assert.doesNotMatch(t, /Phone alerts/);                      // this host has no push key
   assert.doesNotMatch(t, /Phone alerts/);
   buttons(e.ids.main).find((b) => b.textContent === "Deny").click();
   assert.deepEqual(e.calls.at(-1), ["assign", "/r/q20300102120000-0123abcd#deny"]);
+}
+
+// phone alerts: a passkey signs each change over its one-time token; a phone keeps its address when the passkey
+// question is cancelled, and the page says so when an address made with an earlier key had to go
+const oldEndpoint = "https://fcm.googleapis.com/fcm/send/" + "o".repeat(20);
+const newEndpoint = "https://fcm.googleapis.com/fcm/send/" + "n".repeat(20);
+const oldId = createHash("sha256").update(oldEndpoint).digest("hex").slice(0, 8);
+async function alerts(button, { newKey = false, cancel = false } = {}) {
+  const token = "T".repeat(22);
+  const e = env({ "/api/reviews": { v: 1, ok: true, reviews: [] }, "/api/state": { v: 1, ok: true, window: null },
+                  "/api/approvers": { v: 1, approvers }, "/api/tiers": { v: 1, ok: true, rows: [] },
+                  "/api/push/key": { v: 1, vapid_public: "B".repeat(87) },
+                  "/api/push/state": { v: 1, ok: true, subscriptions: [{ id: oldId, label: "phone", added: 1 }] },
+                  "/api/push/begin": { v: 1, ok: true, token }, "/api/push/finish": { v: 1, ok: true, id: oldId },
+                  "/api/push/off/begin": { v: 1, ok: true, token }, "/api/push/off/finish": { v: 1, ok: true } }, "/");
+  const got = { e, live: oldEndpoint, token };
+  e.PushManager = function () {};
+  e.Notification = { requestPermission: async () => "granted" };
+  e.navigator.serviceWorker = { ready: Promise.resolve({ pushManager: {
+    getSubscription: async () => got.live && { endpoint: got.live, unsubscribe: async () => { got.live = null; } },
+    subscribe: async () => {
+      if (newKey && got.live) throw Object.assign(new Error("another key"), { name: "InvalidStateError" });
+      got.live = got.live || newEndpoint;
+      return { endpoint: got.live };
+    } } }) };
+  e.navigator.credentials.get = async (o) => {
+    got.signed = o.publicKey;
+    if (cancel) throw Object.assign(new Error("cancelled"), { name: "NotAllowedError" });
+    return fakeCred();
+  };
+  new page.Page(e).start();
+  for (let i = 0; i < 10; i++) await flush();
+  buttons(e.ids.main).find((b) => b.textContent.startsWith(button)).click();
+  for (let i = 0; i < 30; i++) await flush();
+  got.status = e.ids.status.textContent;
+  got.sent = (path) => (e.calls.find((c) => c[0] === path) || [])[1];
+  return got;
+}
+{
+  const on = await alerts("Turn on alerts");
+  assert.equal(on.status, "Alerts are on for this phone.");
+  assert.deepEqual(on.sent("/api/push/begin"), { endpoint: oldEndpoint });
+  assert.deepEqual(on.signed.challenge, await page.pushChallenge(oldEndpoint, on.token));
+  assert.equal(on.signed.allowCredentials.length, 1);           // never the desk key
+
+  const off = await alerts("Turn off");
+  assert.equal(off.status, "Alerts are off for phone.");
+  assert.deepEqual(off.sent("/api/push/off/begin"), { id: oldId });
+  assert.deepEqual(off.signed.challenge, await page.pushOffChallenge(oldId, off.token));
+
+  const cancelled = await alerts("Turn on alerts", { cancel: true });
+  assert.equal(cancelled.status, "Alerts not turned on: cancelled.");
+  assert.equal(cancelled.live, oldEndpoint);                    // the address the host lists still works
+
+  const moved = await alerts("Turn on alerts", { newKey: true });
+  assert.deepEqual(moved.sent("/api/push/begin"), { endpoint: newEndpoint });
+  assert.match(moved.status, /^Alerts are on/);
+  const lost = await alerts("Turn on alerts", { newKey: true, cancel: true });
+  for (const x of [moved, lost]) assert.match(x.status, new RegExp(oldId + " no longer gets alerts"));
+}
+
+// the service worker: an empty push shows what waits, and a tap opens those requests
+const waits = (id, tier) => ({ request: "q20300102120000-" + id, title: "open " + id, tier });
+for (const [answer, body, url] of [
+  [{ ok: true, pending: [waits("0123abcd", "touch"), waits("00000001", "window")], batch: [waits("0123abcd").request] },
+   /open 0123abcd/, "/b#q20300102120000-0123abcd"],
+  [{ ok: true, pending: [waits("0123abcd", "touch"), waits("00000002", "touch")], batch: [waits("0123abcd").request] },
+   /open 00000002/, "/"],                                       // one needs a touch of its own: show them all
+  [null, /Open the page/, "/"]]) {
+  const on = {}, shown = [], opened = [];
+  const self = { addEventListener: (n, fn) => { on[n] = fn; }, skipWaiting() {},
+                 registration: { showNotification: async (title, o) => { shown.push(o); } },
+                 clients: { claim: async () => {}, openWindow: async (u) => { opened.push(u); } } };
+  vm.runInNewContext(readFileSync(new URL("../../adapt/static/sw.js", import.meta.url), "utf8"),
+    { self, fetch: async () => { if (!answer) throw new TypeError("offline"); return { json: async () => answer }; } });
+  let done;
+  on.push({ waitUntil: (p) => { done = p; } });
+  await done;
+  assert.equal(shown.length, 1);
+  assert.match(shown[0].body, body);
+  on.notificationclick({ notification: { data: shown[0].data, close() {} }, waitUntil: (p) => { done = p; } });
+  await done;
+  assert.deepEqual(opened, [url]);
 }
 
 console.log("test_approve_page: ok");

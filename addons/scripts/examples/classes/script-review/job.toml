@@ -1,0 +1,40 @@
+schema = 1
+class = "script-review"
+uid = 20081
+description = "Review one queued root script with a model and publish the verdict"
+command = ["/usr/bin/python3", "-IB", "/usr/local/lib/trailcam-scripts/jobs/script_review/review.py"]
+
+[helpers]
+test = ["/usr/bin/python3", "-IB", "/usr/local/lib/trailcam-scripts/jobs/script_review/review.py", "--test"]
+
+# The door must speak the Anthropic Messages API and list "job:script-review" in its users.
+# To use another door, change it here and in the two tables below that name it.
+[environment]
+SCRIPT_REVIEW_DOOR = "anthropic"
+SCRIPT_REVIEW_MODEL = "claude-opus-5-6"
+
+[routes.anthropic]
+rows = ["anthropic-models", "anthropic-messages"]
+
+[token.test_rows]
+anthropic = ["anthropic-models"]
+
+# A queued bundle starts the job; the timer picks up one that was missed.
+[schedule]
+queue_start = "json"
+on_boot_sec = "2min"
+on_unit_active_sec = "15min"
+
+[io]
+consumes_queue = true
+publishes = true
+
+[sandbox]
+runtime_max_sec = 900
+
+[monitor]
+success_within = "2h"
+
+[quota]
+requests_per_minute = 10
+max_connections = 1

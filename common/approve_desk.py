@@ -184,7 +184,7 @@ def desk_sign(message: bytes, key_path: str, run=subprocess.run) -> bytes:
 
 
 def desk_proof(record_b64u: str, rp_id: str, origin: str, desk_credentials: list[tuple[str, str]],
-               key_path: str, timeout_s: int = 30, device: str | None = None, run=subprocess.run) -> dict:
+               key_path: str, timeout_s: int = 30, device: str | None = None, run=subprocess.run, ask=None) -> dict:
     from common import approve_verify as av
 
     try:
@@ -197,7 +197,7 @@ def desk_proof(record_b64u: str, rp_id: str, origin: str, desk_credentials: list
     except canon.CanonError:
         raise DeskError("bad_output") from None
 
-    return _sign_challenge(challenge, rp_id, origin, creds, key_path, timeout_s, device, run)
+    return _sign_challenge(challenge, rp_id, origin, creds, key_path, timeout_s, device, run, ask)
 
 
 def _record_challenge(record_b64u: str) -> bytes:
@@ -215,7 +215,8 @@ def _record_challenge(record_b64u: str) -> bytes:
 
 
 def desk_proof_batch(records_b64u: list[str], rp_id: str, origin: str, desk_credentials: list[tuple[str, str]],
-                     key_path: str, timeout_s: int = 30, device: str | None = None, run=subprocess.run) -> dict:
+                     key_path: str, timeout_s: int = 30, device: str | None = None, run=subprocess.run,
+                     ask=None) -> dict:
     """One touch for several records (docs/approve-push.md): the key signs approve_verify.batch_challenge of the
     records' challenges, in the order given. Returns the desk proof plus "batch": the member challenges (base64url),
     which every member's envelope carries so the executor can recompute what was signed."""
@@ -230,15 +231,20 @@ def desk_proof_batch(records_b64u: list[str], rp_id: str, origin: str, desk_cred
         creds = [(cid, canon.b64u_decode(cid)) for cid, _ in desk_credentials]
     except canon.CanonError:
         raise DeskError("bad_output") from None
-    proof = _sign_challenge(av.batch_challenge(chals), rp_id, origin, creds, key_path, timeout_s, device, run)
+    proof = _sign_challenge(av.batch_challenge(chals), rp_id, origin, creds, key_path, timeout_s, device, run, ask)
     proof["batch"] = [canon.b64u_encode(c) for c in chals]
     return proof
 
 
 def _sign_challenge(challenge: bytes, rp_id: str, origin: str, creds: list, key_path: str, timeout_s: int,
-                    device: str | None, run) -> dict:
+                    device: str | None, run, ask) -> dict:
+    """ask(client data hash, creds, timeout_s) -> a checked (credential id, authenticator data, signature) from a key
+    that is not plugged in here (the YubiKey connector); None: a local key."""
     cdj = client_data(challenge, origin)
     h = hashlib.sha256(cdj).digest()
+    if ask is not None:
+        cid, ad, sig = ask(h, creds, timeout_s)
+        return _proof(cid, ad, sig, cdj, key_path, run)
     devices = list_devices(run) if device is None else [device]
     if not devices:
         raise DeskError("no_device")
@@ -250,9 +256,13 @@ def _sign_challenge(challenge: bytes, rp_id: str, origin: str, creds: list, key_
                 if e.reason == "no_credential":
                     continue
                 raise
-            desk_sig = desk_sign(desk_message(cid_raw, ad, cdj), key_path, run)
-            encode = canon.b64u_encode
-            return {"kind": "desk", "assertion": {"credential_id": cid, "authenticator_data": encode(ad),
-                    "client_data_json": encode(cdj), "signature": encode(sig), "user_handle": None},
-                    "desk_sig": encode(desk_sig)}
+            return _proof(cid, ad, sig, cdj, key_path, run)
     raise DeskError("no_credential")
+
+
+def _proof(cid: str, ad: bytes, sig: bytes, cdj: bytes, key_path: str, run) -> dict:
+    encode = canon.b64u_encode
+    desk_sig = desk_sign(desk_message(canon.b64u_decode(cid), ad, cdj), key_path, run)
+    return {"kind": "desk", "assertion": {"credential_id": cid, "authenticator_data": encode(ad),
+            "client_data_json": encode(cdj), "signature": encode(sig), "user_handle": None},
+            "desk_sig": encode(desk_sig)}
