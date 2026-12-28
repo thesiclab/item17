@@ -12,6 +12,8 @@ for exactly this host, run, script and undo. Each step (script or undo) goes
 
 and "starting" is on disk before the touch is spent. After a crash a "starting" step becomes "unknown" and is never
 started again. An unexpected error while a step moves on ends the process, so it takes that same path.
+
+Only the first 1 MiB that a step prints is saved. The step runs on after that.
 """
 
 from __future__ import annotations
@@ -48,6 +50,8 @@ REVIEW_LIFE_S = 24 * 3600
 REVIEW_WAIT_S = 20 * 60      # the reviewer job stops after 15 minutes
 RUN_LIMIT_S = 30 * 60
 NAME_MAX, WHY_MAX = 80, 240  # each fits one summary line with its label
+OUTPUT_MAX = 1024 * 1024
+SUMMARY_BYTES = 8 * 1024     # as JSON; the approval messages around it stop at 16 KiB
 TAIL_LINES, TAIL_BYTES = 20, 4096
 RUNS_SHOWN = 20
 REVIEWER = "script-review"
@@ -55,6 +59,14 @@ ACTIVE = ("reviewing", "waiting", "starting")
 RAN = ("done", "failed", "unknown")
 ACTIONS = {"script": "script-run", "undo": "script-undo"}
 NO_UNDO_RE = re.compile(r"\s*none\b\W*", re.I)   # what follows is the reason
+
+# Runs the script ($0) and gives its exit code. systemd counts an end by HUP, INT or TERM as a success, so the
+# trap turns it into a failure. dd writes each byte at once, so a stop loses nothing that was printed. Nothing here
+# waits for the writer: systemd does, after it has stopped what the script left behind.
+WRAPPER = f"""trap "exit 143" HUP INT TERM
+exec > >(trap "" HUP INT TERM; dd bs=1 count={OUTPUT_MAX} status=none; exec cat >/dev/null) 2>&1
+/bin/bash "$0"
+exit"""
 
 
 class Refused(Exception):
@@ -64,7 +76,13 @@ class Refused(Exception):
 
 
 def one_line(text: str) -> str:
-    return " ".join("".join(c if c.isprintable() else " " for c in text).split())[:av.SUMMARY_CHARS]
+    text = " ".join("".join(c if c.isprintable() else " " for c in text).split())
+    return text if len(text) <= av.SUMMARY_CHARS else text[:av.SUMMARY_CHARS - 1] + "…"
+
+
+def plain(text: str) -> bool:
+    """Printable ASCII only, so agent text cannot look like the runner's own words."""
+    return text.isascii() and text.isprintable()
 
 
 def quoted(text: str) -> str:
@@ -92,8 +110,8 @@ def check_bundle(raw: bytes) -> dict:
             not all(isinstance(v, str) and v.strip() for v in b.values()):
         raise Refused(400, "a bundle has exactly four texts, none empty: name, why, script, undo")
     for field, cap in (("name", NAME_MAX), ("why", WHY_MAX)):
-        if not b[field].isprintable() or len(b[field]) > cap:
-            raise Refused(400, f"{field}: one printable line of at most {cap} characters")
+        if not plain(b[field]) or len(b[field]) > cap:
+            raise Refused(400, f"{field}: one line of at most {cap} printable ASCII characters")
     for field in ("script", "undo"):
         if not all(c.isprintable() or c in "\n\t" for c in b[field]):
             raise Refused(400, f"{field}: a character is not printable")
@@ -103,6 +121,8 @@ def check_bundle(raw: bytes) -> dict:
         bash_syntax("undo", b["undo"])
     elif no_undo.end() == len(b["undo"]):
         raise Refused(400, "undo: add the reason after none")
+    elif not plain(b["undo"][no_undo.end():].strip()):
+        raise Refused(400, "undo: the reason after none is one line of printable ASCII")
     return b
 
 
@@ -272,15 +292,24 @@ class Runner:
                                                  "run": rec["run"], "script": b["script"], "undo": b["undo"]}))
 
     def _summary(self, rec: dict, step: str, b: dict) -> list[str]:
+        """The desk shows only the first line, and cuts it at the end: the runner's own facts come first."""
         review, no_undo = rec["review"], NO_UNDO_RE.match(b["undo"])
-        verb = "Run a script" if step == "script" else "Undo a script"
-        lines = [f"{verb} as root on {self.host}",
-                 f"The agent calls it {quoted(b['name'])}",
-                 f"The agent's reason: {quoted(b['why'])}",
-                 f"Review: pass, {review['risk']} risk, {len(review['findings'])} findings. {review['what']}",
-                 f"No undo. The agent says: {quoted(b['undo'][no_undo.end():])}" if no_undo else "Undo: yes, reviewed",
-                 f"Run {rec['run']}, bundle {rec['bundle'][:12]}, {len(b[step].splitlines())} lines"]
-        return [one_line(x) for x in lines]
+        findings, verb = review["findings"], "run" if step == "script" else "undo"
+        top = [f"Risk {review['risk']}, findings {len(findings)}, bundle {rec['bundle'][:12]}: "
+               f"{verb} a script as root on {self.host}",
+               f"The agent calls it {quoted(b['name'])}",
+               f"The agent's reason: {quoted(b['why'])}",
+               f"Reviewer: {review['what']}"]
+        end = [f"No undo. The agent says: {quoted(b['undo'][no_undo.end():].strip())}" if no_undo else
+               "Undo: yes, reviewed",
+               f"Run {rec['run']}, {len(b[step].splitlines())} lines"]
+        for shown in range(min(len(findings), av.SUMMARY_LINES), -1, -1):
+            more = [f"{len(findings) - shown} more"] if shown < len(findings) else []
+            lines = [one_line(x) for x in
+                     (*top, *(f"Finding {i}: {f}" for i, f in enumerate(findings[:shown], 1)), *more, *end)]
+            if len(lines) <= av.SUMMARY_LINES and len(json.dumps(lines)) <= SUMMARY_BYTES:
+                break
+        return lines
 
     def _ask(self, rec: dict, step: str) -> None:
         try:
@@ -318,7 +347,8 @@ class Runner:
         rec = self._set(rec, step, state="starting", started=int(self.clock()))
         a = self._call("root/use", {"request": rec[step]["request"], "args_sha256": self._digest(rec, step, b)})
         if a.get("ok") is not True:
-            return self._refuse(rec, step, f"the approval was not spent: {a.get('reason')}")
+            text = f" ({a['text']})" if a.get("text") else ""
+            return self._refuse(rec, step, f"the approval was not spent: {a.get('reason')}{text}")
         r = self.systemd(self._command(code, output, folder / "state"))
         self._set(rec, step, state="failed" if r.returncode else "done", exit=r.returncode,
                   ended=int(self.clock()), output=tail(output), systemd=one_line(r.stderr))
@@ -331,8 +361,8 @@ class Runner:
                   f"InaccessiblePaths=-{self.approve_state}",
                   f"InaccessiblePaths=-{os.path.dirname(self.approve_socket)}")
         return ["systemd-run", "--wait", "--collect", "--no-ask-password", "--service-type=exec",
-                f"--unit={self.unit}", f"--setenv=ITEM17_STATE={state}",
-                *(f"--property={x}" for x in limits), "/bin/bash", str(code)]
+                "--expand-environment=no", f"--unit={self.unit}", f"--setenv=ITEM17_STATE={state}",
+                *(f"--property={x}" for x in limits), "/bin/bash", "-c", WRAPPER, str(code)]
 
     def tick(self) -> None:
         with self.lock:

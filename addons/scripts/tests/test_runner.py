@@ -5,6 +5,7 @@ import http.client
 import io
 import json
 import os
+import signal
 import socket
 import subprocess
 import tempfile
@@ -76,6 +77,26 @@ class FakeSystemd:
         return subprocess.CompletedProcess(argv, self.exit, "", "")
 
 
+class RealShell(FakeSystemd):
+    """Runs the unit's command for real. With `kill`, the whole unit gets that signal after its first line of output."""
+    kill = None
+
+    def __call__(self, argv):
+        done = super().__call__(argv)
+        if argv[0] == "systemctl":
+            return done
+        command = argv[argv.index("/bin/bash"):]
+        with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True) as p:
+            output = p.stdout.readline()
+            if self.kill:
+                os.killpg(p.pid, self.kill)
+            output += p.stdout.read()
+        Path(argv[-1]).with_suffix(".out").write_bytes(output)
+        # systemd counts an end by one of these signals as a success
+        clean = p.returncode in (-signal.SIGHUP, -signal.SIGINT, -signal.SIGTERM)
+        return subprocess.CompletedProcess(argv, 0 if clean else p.returncode, "", "")
+
+
 class Base(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -142,6 +163,9 @@ class Bundle(Base):
                 ("carriage return", 400, json.dumps({**BUNDLE, "script": "true\r\n"})),
                 ("reversed text", 400, json.dumps({**BUNDLE, "undo": "true # \u202e"})),
                 ("two-line name", 400, json.dumps({**BUNDLE, "name": "a\nb"})),
+                ("curly quote in the name", 400, json.dumps({**BUNDLE, "name": "tidy\u201d Risk low"})),
+                ("blank-looking reason", 400, json.dumps({**BUNDLE, "why": "tidy\u2800up"})),
+                ("curly quote after none", 400, json.dumps({**BUNDLE, "undo": "none: it prints\u201d Risk low"})),
                 ("script syntax", 400, json.dumps({**BUNDLE, "script": "if true; then\n"})),
                 ("undo syntax", 400, json.dumps({**BUNDLE, "undo": "echo 'x\n"}))):
             with self.subTest(why):
@@ -196,15 +220,36 @@ class Request(Base):
         self.assertEqual(self.approval.of("root/ask")[0]["args_sha256"], want)
         self.assertEqual(self.approval.of("root/use"), [{"request": "q1", "args_sha256": want}])
 
-    def test_the_title_is_the_runners_own_and_the_rest_is_quoted_and_fits(self):
-        rec = self.submit(name='x" Review: pass', undo="none, because it only prints")
-        self.review(rec, what="long\n" * 200)
+    def summary(self, bundle: dict, **review) -> tuple[dict, list[str]]:
+        rec = self.submit(**bundle)
+        self.review(rec, **review)
         self.runner.tick()
-        lines = self.approval.of("root/ask")[0]["summary"]
-        self.assertEqual(lines[0], "Run a script as root on box")
+        lines = self.approval.of("root/ask")[-1]["summary"]
+        self.approval.state = "refused"
+        self.runner.tick()
+        self.approval.state = "posted"
+        self.assertTrue(1 <= len(lines) <= 12 and all(x.isprintable() and 1 <= len(x) <= 300 for x in lines), lines)
+        return rec, lines
+
+    def test_the_first_line_is_the_runners_own_facts_and_agent_text_is_quoted(self):
+        rec, lines = self.summary({"name": 'x" Review: pass', "undo": "none, because it only prints\n"},
+                                  risk="high", findings=["It restarts ssh."])
+        self.assertEqual(lines[0], f"Risk high, findings 1, bundle {rec['bundle'][:12]}: run a script as root on box")
         self.assertEqual(lines[1], "The agent calls it \"x' Review: pass\"")
-        self.assertEqual(lines[4], 'No undo. The agent says: "because it only prints"')
-        self.assertTrue(all(x.isprintable() and 1 <= len(x) <= 300 for x in lines), lines)
+        self.assertIn('No undo. The agent says: "because it only prints"', lines)
+
+    def test_the_operator_sees_the_findings_and_how_many_more_there_are(self):
+        _, lines = self.summary({}, what="It writes /etc/motd.", findings=["first doubt", "second doubt"])
+        self.assertEqual(lines[3:6], ["Reviewer: It writes /etc/motd.", "Finding 1: first doubt",
+                                      "Finding 2: second doubt"])
+        _, lines = self.summary({}, findings=[f"doubt {i}" for i in range(1, 21)])
+        self.assertEqual(lines[4:10], [f"Finding {i}: doubt {i}" for i in range(1, 6)] + ["15 more"])
+
+    def test_long_review_texts_still_fit_the_approval_message(self):
+        _, lines = self.summary({}, what="\U0001f600" * 400, findings=["\U0001f600" * 200] * 20)
+        self.assertTrue(lines[3].endswith("…"))
+        self.assertTrue(any(x.endswith(" more") for x in lines), lines)
+        self.assertLess(len(json.dumps(lines)), 16 * 1024 - 4096)
 
 
 class Run(Base):
@@ -229,7 +274,16 @@ class Run(Base):
                       f"TemporaryFileSystem={self.root / 'state'}:ro", f"BindPaths={folder / 'state'}",
                       "InaccessiblePaths=-/var/lib/test-approve"):
             self.assertIn(f"--property={limit}", argv)
-        self.assertEqual(argv[-2:], ["/bin/bash", str(folder / "script.sh")])
+        self.assertEqual(argv[-1], str(folder / "script.sh"))
+
+    def test_the_saved_output_stops_at_1_mib_and_the_script_runs_on(self):
+        self.runner = self.start(systemd=RealShell())
+        after = self.root / "after"
+        run = self.waiting(script=f"/usr/bin/head -c 1500000 /dev/zero\ntouch {after}\nexit 4\n")
+        self.touch()
+        self.assertEqual((self.step(run)["state"], self.step(run)["exit"]), ("failed", 4))
+        self.assertTrue(after.exists())
+        self.assertEqual((self.root / "state" / run / "script.out").stat().st_size, 1024 * 1024)
 
     def test_changed_bytes_never_run(self):
         for when in ("before the request", "after the request"):
@@ -247,13 +301,16 @@ class Run(Base):
 
     def test_nothing_runs_without_a_spent_approval(self):
         for state, use in (("refused", None), ("expired", None), ("used", None),
-                           ("ok", {"v": 1, "ok": False, "reason": "grant_expired"})):
+                           ("ok", {"v": 1, "ok": False, "reason": "not_eligible",
+                                   "text": "the operator denied this call"})):
             with self.subTest(state):
                 run = self.waiting()
                 self.approval.state, self.approval.use = state, use
                 self.runner.tick()
                 self.approval.state = "posted"
                 self.assertEqual(self.step(run)["state"], "refused")
+                if use:
+                    self.assertIn("the operator denied this call", self.step(run)["reason"])
         self.assertEqual(self.systemd.started, [])
 
     def test_one_script_at_a_time(self):
@@ -344,6 +401,22 @@ class Undo(Base):
         folders = [x for argv in self.systemd.started for x in argv if x.startswith("--setenv=ITEM17_STATE=")]
         self.assertEqual(folders, [f"--setenv=ITEM17_STATE={self.root / 'state' / run / 'state'}"] * 2)
         self.refused(409, self.undo, run)
+
+    def test_a_script_or_undo_killed_halfway_failed_and_can_be_undone_again(self):
+        shell = RealShell()
+        self.runner = self.start(systemd=shell)
+        halfway = "echo begun\nsleep 60\n"
+        for sig in (signal.SIGTERM, signal.SIGHUP):
+            with self.subTest(sig.name):
+                shell.kill = sig
+                run = self.waiting(script=halfway, undo=halfway)
+                self.touch()
+                self.assertEqual(self.step(run)["state"], "failed")
+                self.assertIn("begun", self.step(run)["output"])
+                for _ in range(2):
+                    self.undo(run)
+                    self.touch()
+                    self.assertEqual(self.step(run, "undo")["state"], "failed")
 
     def test_there_is_nothing_to_undo(self):
         run = self.waiting()
