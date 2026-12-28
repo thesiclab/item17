@@ -91,7 +91,8 @@ The agent's session uses the door (`item17-door wallet METHOD /PATH`):
 An x402 payment over the cap or over today's pocket money follows `x402_over_cap`: `"ledger-topup"` (default)
 prepares a one-off top-up of exactly that amount for the device; once it is submitted, ask again and that one payment
 goes through. `"refuse"` refuses it. The signer pays only when the offer's EIP-712 domain matches the token's
-on-chain `DOMAIN_SEPARATOR`.
+on-chain `DOMAIN_SEPARATOR`. For each request it looks the seller's name up once, requires every address to be public
+and connects to one of them. It returns redirects and does not follow them.
 
 **Changing a limit:** edit `wallet.toml`, then `POST /ledger/policy` (or `item17-wallet policy`) prepares the whole
 policy (caps, allowlist, subscriptions) as one Safe transaction; sign and submit it. A new policy refills today's

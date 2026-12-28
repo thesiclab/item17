@@ -5,6 +5,7 @@ import base64
 import json
 import os
 import socket
+import ssl
 import subprocess
 import tempfile
 import threading
@@ -12,6 +13,7 @@ import tomllib
 import unittest
 import urllib.error
 import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import call, patch
 from pathlib import Path
 from types import SimpleNamespace
@@ -19,7 +21,7 @@ from types import SimpleNamespace
 from jobs.wallet_subs import pay
 from tools import wallet as wallet_cli
 from wallet import conf, evm, safe as S, server, x402
-from wallet.core import Wallet
+from wallet.core import Refused, Wallet
 
 A1 = "0x1111111111111111111111111111111111111111"
 A2 = "0x2222222222222222222222222222222222222222"
@@ -137,6 +139,117 @@ class X402Addresses(unittest.TestCase):
         for host in ("127.0.0.1", "10.0.0.5", "192.168.1.10", "169.254.169.254", "::1"):
             with self.assertRaises(core.Refused):
                 core._public_only(host, 80)
+
+
+PUBLIC4, PUBLIC6 = "93.184.216.34", "2606:2800:220:1:248:1893:25c8:1946"
+
+
+def web_server(test, body, tls=None):
+    """A loopback server that answers every GET with `body` (or redirects) and records the Host headers it got."""
+    class H(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            self.server.hosts.append(self.headers["host"])
+            self.send_response(302 if self.path == "/redirect" else 200)
+            if self.path == "/redirect":
+                self.send_header("location", "http://local.example.com/")
+            self.send_header("content-length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
+    srv.hosts = []
+    srv.handle_error = lambda *a: None   # a client that refuses the certificate hangs up
+    if tls:
+        srv.socket = tls.wrap_socket(srv.socket, server_side=True, do_handshake_on_connect=False)
+    worker = threading.Thread(target=srv.serve_forever)
+    worker.start()
+    test.addCleanup(worker.join)
+    test.addCleanup(srv.server_close)
+    test.addCleanup(srv.shutdown)
+    return srv
+
+
+class X402Connections(unittest.TestCase):
+    """x402 requests with a fake resolver. The two public addresses lead to `public`, loopback leads to `local`."""
+
+    def setUp(self):
+        self.dir = self.enterContext(tempfile.TemporaryDirectory())
+        self.wallet = Wallet(conf.parse({}), evm.Key.new(), self.dir, rpc=evm.Rpc("http://127.0.0.1:9"))
+        self.public, self.local = web_server(self, b"public"), web_server(self, b"local")
+        self.dns, self.down, self.connected = {}, set(), []
+        lookup, connect = socket.getaddrinfo, socket.socket.connect
+
+        def fake_lookup(host, port, *args, **kw):
+            answers = self.dns.get(host)
+            if answers is None:
+                return lookup(host, port, *args, **kw)
+            now = answers.pop(0) if len(answers) > 1 else answers[0]
+            return [found for ip in now for found in lookup(ip, port, *args, **kw)]
+
+        def fake_connect(sock, address):
+            self.connected.append(address[0])
+            if address[0] in self.down:
+                raise ConnectionRefusedError
+            srv = self.public if address[0] in (PUBLIC4, PUBLIC6) else self.local
+            loopback = "::ffff:127.0.0.1" if sock.family == socket.AF_INET6 else "127.0.0.1"
+            return connect(sock, (loopback, srv.server_address[1]))
+
+        self.enterContext(patch.object(socket, "getaddrinfo", fake_lookup))
+        self.enterContext(patch.object(socket.socket, "connect", fake_connect))
+
+    def get(self, url):
+        return self.wallet.pay_x402(url)
+
+    def test_connects_to_the_address_it_looked_up(self):
+        for ip, other in ((PUBLIC4, PUBLIC6), (PUBLIC6, PUBLIC4), (f"::ffff:{PUBLIC4}", PUBLIC4)):
+            with self.subTest(ip=ip):
+                self.connected.clear()
+                self.dns["api.example.com"] = [[ip], [other]]
+                self.get("http://api.example.com/x")
+                self.assertEqual(self.connected, [ip])
+
+    def test_one_address_that_is_not_public_refuses_the_host(self):
+        for ip in ("127.0.0.1", "::1", "fe80::1", "::ffff:127.0.0.1", "::ffff:169.254.169.254", "::ffff:6440:1"):
+            with self.subTest(ip=ip), self.assertRaises(Refused):
+                self.dns["api.example.com"] = [[PUBLIC4, ip]]
+                self.get("http://api.example.com/x")
+        self.assertEqual(self.connected, [])
+
+    def test_an_ipv6_address_in_the_url(self):
+        self.assertEqual(self.get(f"http://[{PUBLIC6}]/x")["body"], b"public")
+        self.assertEqual(self.public.hosts, [f"[{PUBLIC6}]"])
+
+    def test_the_next_address_is_tried_when_one_is_down(self):
+        self.dns["api.example.com"] = [[PUBLIC6, PUBLIC4]]
+        self.down.add(PUBLIC6)
+        self.assertEqual(self.get("http://api.example.com/x")["body"], b"public")
+        self.assertEqual(self.connected, [PUBLIC6, PUBLIC4])
+
+    def test_a_redirect_is_returned_not_followed(self):
+        self.dns.update({"api.example.com": [[PUBLIC4]], "local.example.com": [["127.0.0.1"]]})
+        r = self.get("http://api.example.com/redirect")
+        self.assertEqual(r["status"], 302)
+        with self.assertRaises(Refused):
+            self.get({k.lower(): v for k, v in r["headers"].items()}["location"])
+        self.assertEqual(self.local.hosts, [])
+
+    def test_tls_and_host_header_use_the_name(self):
+        cert = os.path.join(self.dir, "cert.pem")
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
+                        "-nodes", "-keyout", cert + ".key", "-out", cert, "-days", "2", "-subj", "/CN=test",
+                        "-addext", "subjectAltName=DNS:api.example.com"], check=True, capture_output=True)
+        tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        tls.load_cert_chain(cert, cert + ".key")
+        self.public = web_server(self, b"secure", tls)
+        self.dns.update({"api.example.com": [[PUBLIC4]], "other.example.com": [[PUBLIC4]]})
+        with patch.dict(os.environ, {"SSL_CERT_FILE": cert}):
+            self.assertEqual(self.get("https://api.example.com/x")["body"], b"secure")
+            with self.assertRaises(ssl.SSLCertVerificationError):
+                self.get("https://other.example.com/x")
+        self.assertEqual(self.public.hosts, ["api.example.com"])
 
 
 class Primitives(unittest.TestCase):

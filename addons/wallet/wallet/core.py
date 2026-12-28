@@ -15,6 +15,7 @@ import json
 import os
 import secrets
 import socket
+import ssl
 import tempfile
 import threading
 import time
@@ -26,14 +27,26 @@ UA = "item17-wallet/1"
 FETCH_MAX = 4 * 1024 * 1024
 
 
-def _public_only(host: str, port: int) -> None:
-    """x402 resources are on the public internet; never fetch the box's own or LAN addresses."""
+def _public_only(host: str, port: int) -> list[str]:
+    """The host's addresses, all public: x402 resources are on the public internet, never the box's own or LAN."""
     try:
-        addrs = {a[4][0] for a in socket.getaddrinfo(host, port)}
+        addrs = list(dict.fromkeys(a[4][0] for a in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)))
     except OSError:
         raise Refused("x402: host does not resolve") from None
-    if not addrs or not all(ipaddress.ip_address(a.split("%")[0]).is_global for a in addrs):
+    ips = [ipaddress.ip_address(a.split("%")[0]) for a in addrs]
+    if not ips or not all((getattr(ip, "ipv4_mapped", None) or ip).is_global for ip in ips):
         raise Refused("x402: public addresses only")
+    return addrs
+
+
+def _connect(addrs: list[str], port: int, timeout: float) -> socket.socket:
+    """A TCP connection to the first of these addresses that answers."""
+    for i, addr in enumerate(addrs, 1):
+        try:
+            return socket.create_connection((addr, port), timeout=timeout)
+        except OSError:
+            if i == len(addrs):
+                raise
 
 
 class NeedsLedger(Exception):
@@ -147,11 +160,17 @@ class Wallet:
         u = urllib.parse.urlsplit(url)
         if u.scheme not in ("http", "https") or not u.hostname:
             raise Refused("x402: http(s) URLs only")
-        _public_only(u.hostname, u.port or (443 if u.scheme == "https" else 80))
+        port = u.port or (443 if u.scheme == "https" else 80)
         conn = (http.client.HTTPSConnection if u.scheme == "https" else http.client.HTTPConnection)(
-            u.hostname, u.port, timeout=60)
+            u.hostname, port, timeout=60)
         path = (u.path or "/") + (f"?{u.query}" if u.query else "")
         try:
+            # http.client would look the name up again: hand it a socket to a checked address
+            conn.sock = _connect(_public_only(u.hostname, port), port, conn.timeout)
+            if u.scheme == "https":
+                tls = ssl.create_default_context()
+                tls.set_alpn_protocols(["http/1.1"])
+                conn.sock = tls.wrap_socket(conn.sock, server_hostname=u.hostname)
             conn.request(method, path, body=body, headers={"user-agent": UA, **headers})
             r = conn.getresponse()
             data = r.read(FETCH_MAX + 1)

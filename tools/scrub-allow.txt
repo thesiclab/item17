@@ -6,6 +6,8 @@ tests/test_gate.py	*	1.2.3.4	sample client address in a header the gate must dro
 tests/test_gate.py	449	*	address-class test: addresses the gate must refuse
 tests/test_gate.py	*	user@scores.example.com	URL with user info the fetch route must refuse
 tests/test_gate.py	249	1	the refusal test sets a forbidden chat_id/message_thread_id of 1
+addons/wallet/tests/test_wallet.py	*	93.184.216.34	sample public address (example.com's old address) for the x402 resolver fake
+addons/wallet/tests/test_wallet.py	*	2606:2800:220:1:248:1893:25c8:1946	sample public address (example.com's old address) for the x402 resolver fake
 tests/test_mint.py	314	1	narrowing test: topic 1 is outside the class's grant
 tests/test_tools.py	*	93.184.216.34	sample public address for the doctor's resolver fake
 tests/test_newjob.py	*	149.154.160.0/20	a published public range (Telegram's) in an IPAddressAllow= test

@@ -86,7 +86,7 @@ class WalletOnFork(unittest.TestCase):
 
     def setUp(self):
         # the local x402 seller listens on loopback; the public-address rule has its own offline test
-        patcher = unittest.mock.patch.object(core, "_public_only", lambda host, port: None)
+        patcher = unittest.mock.patch.object(core, "_public_only", lambda host, port: [host])
         patcher.start()
         self.addCleanup(patcher.stop)
         self.tmp = tempfile.TemporaryDirectory()
