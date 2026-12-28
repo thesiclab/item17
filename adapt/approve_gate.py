@@ -8,6 +8,7 @@ recovery phrase, and the executor verifies it again before it writes a single ga
 The socket (common/paths.py APPROVE_SOCKET, 0666 in a root 0755 folder) takes one JSON line and answers one. The
 kernel names the caller (SO_PEERCRED); its user decides what it may ask:
 
+  Only root (uid 0) can park a Touch of its own and spend it once: root/ask and root/use.
   The gate's service UID submits the matched row, verified caller and request digest to decide,
   optionally consuming the exact parked request. The operator and enrolled signers use the
   separate approval commands. Only the configured operator can request Sas activation or renewal.
@@ -602,7 +603,7 @@ class Gate:
         is fixed. Everything else needs a touch of its own; the executor decides again."""
         if r["kind"] == "window-open":
             return not window_open
-        if r["kind"] != "touch" or r["tier"] == "window" or tiers is None:
+        if r["kind"] != "touch" or r["tier"] == "window" or r["door"] == av.ROOT_DOOR or tiers is None:
             return False
         rows = [tiersmod.row(tiers, str(a)) for a in r["subject"]["actions"]]
         return all(row is not None and row["tier"] == "touch" and not row["fixed"] for row in rows)
@@ -864,6 +865,44 @@ class Gate:
         return (g is not None and tiers_decide.grant_matches(g, rid, r["subject"]["action"], r["args_sha256"], now)
                 and (at is None or g["granted"] > at))
 
+    # -------------------------------------------------------------- a root service's own Touch (uid 0 only)
+
+    def root_ask(self, body: dict) -> dict:
+        """Park one Touch for exactly this digest. The summary lines are signed; the first is the title."""
+        self._keys(body, {"action", "args_sha256", "summary"})
+        action, digest = body["action"], body["args_sha256"]
+        subject = {"action": action, "actions": [action], "args_sha256": digest, "door": av.ROOT_DOOR,
+                   "summary": body["summary"]}
+        av.check_subject("touch", subject, None)
+        with self.lock:
+            if self._signed_denial(0, av.ROOT_DOOR, digest, [action]):
+                raise Bad("not_eligible", "the operator denied this call")
+            rid, r = self._new("touch", subject, body["summary"][0], door=av.ROOT_DOOR, tier="touch",
+                               args_sha256=digest, actions=[action], caller="root service", peer=0)
+            if r["subject"] != subject:
+                raise Bad("busy", "another request already has this id")
+        return {"v": 1, "ok": True, "request": rid, "link": self.link(rid)}
+
+    def root_use(self, body: dict) -> dict:
+        """Spend the approved request once. The executor checks digest, expiry and lock-up under its state lock."""
+        with self.lock:
+            rid, r = self._find(body, (("request", "args_sha256"),))
+            if r["door"] != av.ROOT_DOOR or r["args_sha256"] != body["args_sha256"]:
+                raise Bad("grant_mismatch", "approval does not cover this request")
+            if self._signed_denial(0, av.ROOT_DOOR, r["args_sha256"], r["actions"]):
+                raise Bad("not_eligible", "the operator denied this call")
+            if r["state"] == "used":
+                raise Bad("grant_used", "used already")
+            if r["state"] != "done":
+                raise Bad("not_eligible", "approval is not ready")
+            a = self.call({"v": 1, "verb": "grant_use", "request": rid, "args_sha256": r["args_sha256"]})
+            if a.outcome != "ok":
+                raise Bad(a.reason or "busy", "the executor refused the grant")
+            r["state"] = "used"
+            self.save()
+        self.ev("root_used", request=rid)
+        return {"v": 1, "ok": True, "request": rid}
+
     # -------------------------------------------------------------- the one socket
 
     def role(self, uid: int | None) -> str | None:
@@ -895,6 +934,8 @@ class Gate:
             if set(msg) != {"v", "op", "body"} or not isinstance(msg["body"], dict):
                 raise Bad("bad_shape", "line keys")
             op = msg["op"]
+            if uid == 0 and op in ("root/ask", "root/use"):      # in no role's list: anyone else is refused below
+                return (self.root_ask if op == "root/ask" else self.root_use)(msg["body"])
             if op in ("sas/begin", "sas/renew") and uid != self.operator_uid:
                 raise Bad("not_eligible", "Sas transitions must be requested by the operator")
             if role == "web":

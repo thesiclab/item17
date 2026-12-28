@@ -218,7 +218,7 @@ class GateExec:
             # New Touch records have one matched row; legacy multi-row requests cannot join a batch.
             subject = pk["subject"]
             expect = av.Expect(fixed=not isinstance(subject, dict) or not isinstance(subject.get("actions"), list)
-                               or len(subject["actions"]) != 1)
+                               or len(subject["actions"]) != 1 or subject.get("door") == av.ROOT_DOOR)
         v = self._verify(env, expect, c)
         if v.record["kind"] != kind:
             raise self.R("bad_shape", "record kind changed")
