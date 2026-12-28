@@ -22,6 +22,8 @@ ADDON = Path(__file__).resolve().parents[1]
 BUNDLE = {"name": "add-motd", "why": "greet people who log in", "script": "echo hello > /etc/motd\n",
           "undo": "rm /etc/motd\n"}
 START = 1_800_000_000
+EXITED = "Finished with result: {}\nMain processes terminated with: code=exited/status={}\n"     # systemd 255
+LOST = "Warning! D-Bus connection terminated.\nFinished with result: success\n"
 
 
 class Crash(BaseException):
@@ -66,6 +68,7 @@ class FakeApproval:
 class FakeSystemd:
     def __init__(self):
         self.started, self.ran, self.active, self.exit, self.output = [], [], "inactive", 0, "fine\n"
+        self.stderr = None      # what systemd-run says, when it is not the normal text for the exit code
 
     def __call__(self, argv):
         if argv[0] == "systemctl":
@@ -74,7 +77,11 @@ class FakeSystemd:
         self.ran.append(Path(argv[-1]).read_text())
         output = next(x for x in argv if x.startswith("--property=StandardOutput=file:")).split("file:")[1]
         Path(output).write_text(self.output)
-        return subprocess.CompletedProcess(argv, self.exit, "", "")
+        return self.ended(argv, self.exit)
+
+    def ended(self, argv, code):
+        text = EXITED.format("exit-code" if code else "success", code) if self.stderr is None else self.stderr
+        return subprocess.CompletedProcess(argv, code, "", text)
 
 
 class RealShell(FakeSystemd):
@@ -94,7 +101,7 @@ class RealShell(FakeSystemd):
         Path(argv[-1]).with_suffix(".out").write_bytes(output)
         # systemd counts an end by one of these signals as a success
         clean = p.returncode in (-signal.SIGHUP, -signal.SIGINT, -signal.SIGTERM)
-        return subprocess.CompletedProcess(argv, 0 if clean else p.returncode, "", "")
+        return self.ended(argv, 0 if clean else p.returncode)
 
 
 class Base(unittest.TestCase):
@@ -266,6 +273,29 @@ class Run(Base):
         self.assertEqual(step["output"].splitlines(), [f"line {i}" for i in range(80, 100)])
         self.assertEqual((self.root / "state" / run / "script.out").stat().st_mode & 0o077, 0)
 
+    def test_a_run_is_done_only_when_systemd_confirms_exit_0(self):
+        table = "          Finished with result: success\n" \
+                "Main processes terminated with: code=exited, status=0/SUCCESS\n" \
+                "               Service runtime: 12ms\n"
+        for why, code, stderr, state in (
+                ("exit 0", 0, None, "done"),
+                ("exit 0, systemd 256", 0, table.replace("  ", ""), "done"),
+                ("exit 0, systemd 258", 0, table, "done"),
+                ("exit 4", 4, None, "failed"),
+                ("connection lost", 0, LOST, "unknown"),
+                ("ended by a signal", 0, LOST + "Main processes terminated with: code=killed/status=PIPE\n", "unknown"),
+                ("no text", 0, "", "unknown")):
+            with self.subTest(why):
+                self.systemd.exit, self.systemd.stderr = code, stderr
+                self.systemd.started.clear()
+                run = self.waiting()
+                self.touch()
+                self.touch()
+                step = self.step(run)
+                self.assertEqual((step["state"], step.get("exit")), (state, None if state == "unknown" else code))
+                self.assertEqual(step["output"], "fine")
+                self.assertEqual(len(self.systemd.started), 1)
+
     def test_the_unit_gets_the_limits(self):
         run = self.waiting()
         self.touch()
@@ -417,6 +447,21 @@ class Undo(Base):
                     self.undo(run)
                     self.touch()
                     self.assertEqual(self.step(run, "undo")["state"], "failed")
+
+    def test_an_undo_without_a_confirmed_end_can_be_asked_for_again(self):
+        self.systemd.stderr = LOST
+        run = self.waiting()
+        self.touch()
+        for _ in range(2):
+            self.undo(run)
+            self.touch()
+            self.assertEqual(self.step(run, "undo")["state"], "unknown")
+        self.systemd.stderr = None
+        self.undo(run)
+        self.touch()
+        self.assertEqual(self.step(run, "undo")["state"], "done")
+        self.assertEqual(self.systemd.ran, [BUNDLE["script"]] + [BUNDLE["undo"]] * 3)
+        self.refused(409, self.undo, run)
 
     def test_there_is_nothing_to_undo(self):
         run = self.waiting()

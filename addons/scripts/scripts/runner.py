@@ -59,6 +59,9 @@ ACTIVE = ("reviewing", "waiting", "starting")
 RAN = ("done", "failed", "unknown")
 ACTIONS = {"script": "script-run", "undo": "script-undo"}
 NO_UNDO_RE = re.compile(r"\s*none\b\W*", re.I)   # what follows is the reason
+# systemd-run also returns 0 when it loses systemd before the end. Only this line of its own says the script exited
+# with 0. systemd 255 writes "code=exited/status=0", 256 and newer "code=exited, status=0/SUCCESS".
+EXITED_0_RE = re.compile(r"^ *Main processes terminated with: code=exited(/status=0|, status=0/SUCCESS) *$", re.M)
 
 # Runs the script ($0) and gives its exit code. systemd counts an end by HUP, INT or TERM as a success, so the
 # trap turns it into a failure. dd writes each byte at once, so a stop loses nothing that was printed. Nothing here
@@ -350,8 +353,12 @@ class Runner:
             text = f" ({a['text']})" if a.get("text") else ""
             return self._refuse(rec, step, f"the approval was not spent: {a.get('reason')}{text}")
         r = self.systemd(self._command(code, output, folder / "state"))
+        seen = {"output": tail(output), "systemd": one_line(r.stderr)}
+        if r.returncode == 0 and not EXITED_0_RE.search(r.stderr):
+            self._set(rec, step, state="unknown", reason="systemd did not confirm the exit code", **seen)
+            return
         self._set(rec, step, state="failed" if r.returncode else "done", exit=r.returncode,
-                  ended=int(self.clock()), output=tail(output), systemd=one_line(r.stderr))
+                  ended=int(self.clock()), **seen)
 
     def _command(self, code: Path, output: Path, state: Path) -> list[str]:
         """These limits stop accidents. They are not a wall: a root script can start another unit."""
