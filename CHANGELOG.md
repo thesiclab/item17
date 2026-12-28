@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The approval page's button for several requests now says how many it approves, and leaves out those that need a touch of their own. Before, one such request made the whole batch fail. A tap on a phone alert opens what waits at that moment, and no longer misses a Window item without a window request ([#308](https://github.com/thesiclab/item17/issues/308)).
 - `item17-wallet setup` starts its rehearsal fork ten blocks behind the newest one, so it no longer fails when the RPC cannot serve that block yet. When the fork does not start, setup shows why ([#312](https://github.com/thesiclab/item17/issues/312)).
 - A root service can send the exact document it wants approved with `root/ask`. The approval page shows it as plain text and offers no Approve button when its hash is not the one to be signed. See `docs/approve.md` ([#298](https://github.com/thesiclab/item17/issues/298)).
 - The desk YubiKey can stay plugged into the operator's own computer. The YubiKey connector there signs through the approval page, and the touch service checks the signature against the enrolled key before it co-signs. See `docs/approve.md` ([#164](https://github.com/thesiclab/item17/issues/164)).

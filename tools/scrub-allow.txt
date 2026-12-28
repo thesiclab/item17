@@ -137,7 +137,6 @@ docs/trailcam-native.md	*	*	sample private page and device addresses (100.64.0.x
 addons/wallet/wallet/conf.py	*	mainnet.base.org	Base's public RPC, the default for chain 8453
 addons/wallet/wallet/conf.py	*	sepolia.base.org	Base Sepolia's public RPC, the default for chain 84532
 addons/wallet/tests/wallet_fork.py	*	mainnet.base.org	the public RPC the fork tests fork from
-addons/wallet/tests/test_wallet_fork.py	*	mainnet.base.org	a config value in the module-choice test (never contacted there)
 addons/wallet/docs/wallet.md	*	mainnet.base.org	the default RPC, documented
 addons/wallet/docs/wallet.md	*	sepolia.base.org	the testnet RPC, documented
 addons/wallet/jobs/wallet_subs/pay.py	*	basescan.org	public transaction explorer for Base receipts

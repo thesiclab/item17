@@ -112,6 +112,14 @@ function batchIds(hash) {
   return ids.filter(function (x, i) { return ids.indexOf(x) === i; }).slice(0, BATCH_MAX);
 }
 
+// The waiting requests (an answer of /api/pending) that one touch for its batch would not settle. A Window item runs
+// when the window opens, so it is settled when the batch has a window request.
+function outsideBatch(a) {
+  function inBatch(x) { return a.batch.indexOf(x.request) >= 0; }
+  var opens = a.pending.some(function (x) { return x.kind === "window-open" && inBatch(x); });
+  return a.pending.filter(function (x) { return !inBatch(x) && !(opens && x.tier === "window"); });
+}
+
 // ---------------------------------------------------------------- the page
 
 function Page(env) {
@@ -169,7 +177,7 @@ Page.prototype.start = function () {
   this.doc.getElementById("host").textContent = this.host;
   this.status("");
   if (REQUEST_RE.test(path.slice(3)) && path.indexOf("/r/") === 0) return this.request(path.slice(3), hash === "#deny");
-  if (path === "/b") return this.batch(batchIds(hash));
+  if (path === "/b") return this.openBatch(batchIds(hash));
   if (path.indexOf("/e/") === 0 && TOKEN_RE.test(path.slice(3))) return this.enroll(path.slice(3));
   return this.showHome();
 };
@@ -288,13 +296,30 @@ Page.prototype.cancel = function (button, rids) {
 
 // ---- one touch for several
 
-Page.prototype.batch = function (ids) {
-  var self = this, m = this.clear(), recs = [];
-  if (!ids.length) return this.showHome();
-  var sec = this.el("section");
-  sec.appendChild(this.el("h2", "Approve " + ids.length + " with one fingerprint"));
+// /b, what a tap on a phone alert opens: the batch when it settles everything that waits now, else the home page.
+// /b#ids, from the home page: those requests.
+Page.prototype.openBatch = function (ids) {
+  var self = this;
+  return this.api("/api/pending", {}).then(function (a) {
+    if (a.ok !== true) return self.showHome();
+    if (ids.length) return self.batch(ids, a);
+    return a.batch.length && !outsideBatch(a).length ? self.batch(a.batch, a) : self.showHome();
+  }, function () { return self.showHome(); });
+};
+
+Page.prototype.batch = function (ids, waiting) {
+  var self = this, m = this.clear(), recs = [], own = {};
+  waiting.pending.forEach(function (x) {     // a Window item cannot be begun at all: the service says so below
+    if (x.tier !== "window" && waiting.batch.indexOf(x.request) < 0) own[x.request] = x.title;
+  });
+  var sec = this.el("section"), head = this.el("h2", "Approve with one fingerprint");
+  sec.appendChild(head);
   m.appendChild(sec);
   return ids.reduce(function (p, rid) {
+    if (own[rid] !== undefined) {
+      sec.appendChild(self.el("p", own[rid] + ": needs a touch of its own; open it from the list", "bad"));
+      return p;
+    }
     return p.then(function () {
       return self.api("/api/begin", {request: rid}).then(function (a) {
         if (!a.record_b64u) {
@@ -309,6 +334,7 @@ Page.prototype.batch = function (ids) {
     });
   }, Promise.resolve()).then(function () {
     if (!recs.length) return;
+    head.textContent = "Approve " + recs.length + " with one fingerprint";
     var big = self.button(BUTTON_TEXT, function (b) { self.signBatch(b, recs); }, "primary");
     sec.appendChild(big);
   }).catch(function (e) { self.status("The page failed: " + e.message, "bad"); });
@@ -355,8 +381,8 @@ Page.prototype.showHome = function () {
 Page.prototype.homeWaiting = function (sec) {
   var self = this;
   sec.appendChild(this.el("h2", "Waiting"));
-  return this.api("/api/reviews", {}).then(function (a) {
-    var cards = a.reviews || [];
+  return Promise.all([this.api("/api/reviews", {}), this.api("/api/pending", {})]).then(function (both) {
+    var a = both[0], cards = a.reviews || [], batch = both[1].ok === true ? both[1].batch : [];
     if (a.ok !== true) return sec.appendChild(self.el("p", "Not available: " + self.refusal(a), "bad"));
     if (!cards.length) return sec.appendChild(self.el("p", "Nothing waits for a touch."));
     cards.forEach(function (c) {
@@ -368,10 +394,17 @@ Page.prototype.homeWaiting = function (sec) {
       d.appendChild(self.button("Cancel", function (b) { self.cancel(b, [c.id]); }));
       sec.appendChild(d);
     });
-    if (cards.length > 1) {
-      sec.appendChild(self.button("Approve all with one fingerprint", function () {
-        self.env.location.assign("/b#" + cards.map(function (c) { return c.id; }).join(","));
+    if (batch.length > 1) {
+      sec.appendChild(self.button("Approve " + batch.length + " with one fingerprint", function () {
+        self.env.location.assign("/b#" + batch.join(","));
       }));
+      var rest = outsideBatch(both[1]).filter(function (x) {
+        return cards.some(function (c) { return c.id === x.request; });
+      }).length;
+      if (rest) sec.appendChild(self.el("p", rest + (rest === 1 ? " more still waits" : " more still wait") +
+                                             " after that."));
+    }
+    if (cards.length > 1) {
       sec.appendChild(self.button("Cancel all", function (b) {
         self.cancel(b, cards.map(function (c) { return c.id; }));
       }));
