@@ -589,6 +589,20 @@ class Deny(Base):
         self.w.now = NOW + 7200
         self.assertEqual(self.door(msg)["verdict"], "needs_touch")
 
+    def test_signed_denial_stops_an_approved_root_request_for_the_same_digest(self):
+        ask = {"action": "run-script", "args_sha256": "ab" * 32, "summary": ["Run a script as root"]}
+        approved = self.ok(self.op("root/ask", ask, 0))["request"]
+        self.w.now += 1
+        denied = self.ok(self.op("root/ask", ask, 0))["request"]
+        self.assertNotEqual(approved, denied)
+        self.ok(self.approve(approved))
+        self.ok(self.deny(denied, self.begun(denied)))
+        self.assertEqual(self.state(approved), "done")
+        with mock.patch.object(self.g, "call", wraps=self.g.call) as call:
+            a = self.op("root/use", {"request": approved, "args_sha256": "ab" * 32}, 0)
+        self.refused("not_eligible", a)
+        call.assert_not_called()
+
     def test_an_approval_assertion_is_not_a_deny_and_a_deny_needs_a_begun_record(self):
         rid = self.door(decide_msg("reports-change"))["request"]
         self.refused("not_eligible", self.deny(rid, {"v": 2}))

@@ -889,6 +889,8 @@ class Gate:
             rid, r = self._find(body, (("request", "args_sha256"),))
             if r["door"] != av.ROOT_DOOR or r["args_sha256"] != body["args_sha256"]:
                 raise Bad("grant_mismatch", "approval does not cover this request")
+            if self._signed_denial(0, av.ROOT_DOOR, r["args_sha256"], r["actions"]):
+                raise Bad("not_eligible", "the operator denied this call")
             if r["state"] == "used":
                 raise Bad("grant_used", "used already")
             if r["state"] != "done":
