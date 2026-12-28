@@ -8,6 +8,7 @@ var APPROVE_PREFIX = "item17-approve/v2\n";
 var BATCH_PREFIX = "item17-approve-batch/v1\n";
 var DENY_PREFIX = "item17-deny/v1\n";
 var ENROLL_PREFIX = "item17-approve-enroll/v1\n";
+var PUSH_PREFIX = "item17-approve-push/v1\n";
 var REQUEST_RE = /^q[0-9]{14}-[0-9a-f]{8}$/;
 var TOKEN_RE = /^[A-Za-z0-9_-]{22}$/;
 var LABEL_RE = /^[a-z0-9-]{1,32}$/;
@@ -58,6 +59,10 @@ function recordChallenge(recordB64u) { return sha256(concat([utf8(APPROVE_PREFIX
 function denyChallenge(recordB64u) { return sha256(concat([utf8(DENY_PREFIX), b64uDecode(recordB64u)])); }
 function batchChallenge(challenges) { return sha256(concat([utf8(BATCH_PREFIX)].concat(challenges))); }
 function enrollChallenge(token) { return sha256(utf8(ENROLL_PREFIX + token)); }
+// Keys in this order and ASCII values only: the same bytes as the service's canonical JSON.
+function pushChallenge(endpoint, token) {
+  return sha256(utf8(PUSH_PREFIX + JSON.stringify({endpoint: endpoint, token: token})));
+}
 
 function parseRecord(recordB64u) { return JSON.parse(new TextDecoder().decode(b64uDecode(recordB64u))); }
 
@@ -315,9 +320,11 @@ Page.prototype.signBatch = function (button, recs) {
 
 Page.prototype.showHome = function () {
   var self = this, m = this.clear();
-  var waiting = this.el("section"), win = this.el("section"), keys = this.el("section"), tiers = this.el("section");
-  [waiting, win, keys, tiers].forEach(function (s) { m.appendChild(s); });
-  return Promise.all([this.homeWaiting(waiting), this.homeWindow(win), this.homeKeys(keys), this.homeTiers(tiers)])
+  var waiting = this.el("section"), win = this.el("section"), keys = this.el("section"), tiers = this.el("section"),
+      phone = this.el("section");
+  [waiting, win, keys, phone, tiers].forEach(function (s) { m.appendChild(s); });
+  return Promise.all([this.homeWaiting(waiting), this.homeWindow(win), this.homeKeys(keys), this.homePhone(phone),
+                      this.homeTiers(tiers)])
     .catch(function (e) { self.status("The page failed: " + e.message, "bad"); });
 };
 
@@ -440,6 +447,66 @@ Page.prototype.addKey = function (button, label) {
   });
 };
 
+// ---- phone alerts: the opt-in is signed with this phone's own passkey
+
+Page.prototype.homePhone = function (sec) {
+  var self = this;
+  return Promise.all([this.api("/api/push/key"), this.api("/api/push/state", {})]).then(function (both) {
+    if (!both[0].vapid_public) return;           // not set up on this host
+    sec.appendChild(self.el("h2", "Phone alerts"));
+    (both[1].subscriptions || []).forEach(function (s) {
+      var d = self.el("div", null, "card");
+      d.appendChild(self.el("span", s.label + " (" + s.id + ") "));
+      d.appendChild(self.button("Turn off", function (b) {
+        b.disabled = true;
+        self.api("/api/push/off", {id: s.id}).then(function (a) {
+          if (a.ok === true) return self.status("Alerts are off for " + s.label + ".", "ok");
+          b.disabled = false;
+          self.status("Not turned off: " + self.refusal(a) + ".", "bad");
+        });
+      }));
+      sec.appendChild(d);
+    });
+    if (!self.env.PushManager || !self.env.Notification || !self.env.navigator.serviceWorker) {
+      return sec.appendChild(self.el("p", "This browser cannot get alerts. Use Chrome on the phone."));
+    }
+    sec.appendChild(self.button("Turn on alerts on this phone", function (b) { self.pushOn(b, both[0].vapid_public); }));
+  });
+};
+
+Page.prototype.pushOn = function (button, vapid) {
+  var self = this, manager, endpoint, token;
+  button.disabled = true;
+  return this.env.Notification.requestPermission().then(function (p) {
+    if (p !== "granted") throw new Error("notifications are not allowed");
+    return self.env.navigator.serviceWorker.ready;
+  }).then(function (reg) {
+    manager = reg.pushManager;
+    return manager.getSubscription();
+  }).then(function (old) {
+    return old && old.unsubscribe();             // one made with an earlier key would block a new one
+  }).then(function () {
+    return manager.subscribe({userVisibleOnly: true, applicationServerKey: b64uDecode(vapid)});
+  }).then(function (sub) {
+    endpoint = sub.endpoint;
+    return self.api("/api/push/begin", {endpoint: endpoint});
+  }).then(function (a) {
+    if (!a.token) throw new Error(self.refusal(a));
+    token = a.token;
+    return Promise.all([pushChallenge(endpoint, token), self.api("/api/approvers")]);
+  }).then(function (both) {
+    return self.getAssertion(both[0], allowList(both[1].approvers));
+  }).then(function (cred) {
+    return self.api("/api/push/finish", {token: token, assertion: assertionBody(cred)});
+  }).then(function (a) {
+    if (a.ok !== true) throw new Error(self.refusal(a));
+    self.status("Alerts are on for this phone.", "ok");
+  }).catch(function (e) {
+    button.disabled = false;
+    self.status("Alerts not turned on: " + (e && (e.message || e.name)) + ".", "bad");
+  });
+};
+
 Page.prototype.homeTiers = function (sec) {
   var self = this;
   sec.appendChild(this.el("h2", "Tiers"));
@@ -496,7 +563,7 @@ if (typeof module !== "undefined" && module.exports) {
                     b64uEncode: b64uEncode, b64uDecode: b64uDecode, describe: describe,
                     batchIds: batchIds, allowList: allowList, recordChallenge: recordChallenge,
                     denyChallenge: denyChallenge, batchChallenge: batchChallenge, enrollChallenge: enrollChallenge,
-                    noAnswerText: noAnswerText};
+                    pushChallenge: pushChallenge, noAnswerText: noAnswerText};
 } else if (typeof window !== "undefined") {
   window.addEventListener("DOMContentLoaded", function () { boot(window); });
 }

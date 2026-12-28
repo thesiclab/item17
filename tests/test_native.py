@@ -274,6 +274,14 @@ systemctl() {
         self.assertFalse(self.fw.exists())
         self.assertFalse(self.etc.exists())
 
+    def run_undo(self, pattern):
+        undo = max(self.state.glob(pattern))
+        result = subprocess.run(["bash", str(undo), "--yes"], env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin",
+                                "NATIVE_SIM_PY": sys.executable, "SIMULATE": "1", "ROOT": str(self.root)},
+                                capture_output=True, text=True, timeout=8)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return result.stdout
+
     def test_an_enrolled_connector_and_the_touch_circle_are_gone_after_uninstall(self):
         self.run_native("install", "--gateway", self.gateway)
         self.assertTrue((self.fw / "adapt/approve_connector.py").is_file())
@@ -286,12 +294,41 @@ systemctl() {
         self.run_native("uninstall", installed=True)
         for path in (circle, self.etc, self.fw):
             self.assertFalse(path.exists(), path)
-        undo, = self.state.glob("undo-native-uninstall-*.sh")
-        result = subprocess.run(["bash", str(undo), "--yes"], env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin",
-                                "NATIVE_SIM_PY": sys.executable, "SIMULATE": "1", "ROOT": str(self.root)},
-                                capture_output=True, text=True, timeout=8)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.run_undo("undo-native-uninstall-*.sh")
         self.assertEqual((self.etc / "approve/connectors.json").read_text(), "{}")
+
+    def test_phone_alerts_setup_undo_and_uninstall_leave_nothing(self):
+        self.run_native("install", "--gateway", self.gateway)
+        self.assertIn("FAIL the approval page is set up",
+                      self.run_native("approve-push", "setup", expected=1, installed=True))
+        units = self.root / "etc/systemd/system"
+        (units / "trailcam-approve-web.socket").write_text("[Socket]\n")
+        approve, unit = self.etc / "approve", units / "trailcam-approve-push.service"
+        accounts, = self.state.glob("accounts-*")
+        before = accounts.read_text()
+        self.run_native("approve-push", "setup", answer="n", installed=True)
+        self.assertFalse(unit.exists())
+        self.run_native("approve-push", "setup", installed=True)
+        first = json.loads((approve / "push.json").read_text())["vapid_public"]
+        self.assertRegex(first, r"^B[A-Za-z0-9_-]{86}$")        # an uncompressed P-256 point
+        self.assertTrue(unit.is_file())
+        self.assertIn("trailcam-approve-push ", accounts.read_text())
+        self.assertIn("already set up", self.run_native("approve-push", "setup", expected=1, installed=True))
+
+        phones = self.root / "var/lib/trailcam-approve/push-subscriptions.json"
+        phones.write_text("{}")
+        self.assertIn("userdel trailcam-approve-push", self.run_undo("undo-native-approve-push-*.sh"))
+        for path in (unit, approve / "push", approve / "push.json", phones):
+            self.assertFalse(path.exists(), path)
+        self.assertEqual(accounts.read_text(), before)
+
+        time.sleep(1)  # undo names carry a one-second timestamp
+        self.run_native("approve-push", "setup", installed=True)
+        self.assertNotEqual(json.loads((approve / "push.json").read_text())["vapid_public"], first)
+        self.assertIn("userdel trailcam-approve-push", self.run_native("uninstall", installed=True))
+        for path in (unit, self.etc, self.fw, self.root / "var/lib/trailcam-approve"):
+            self.assertFalse(path.exists(), path)
+        self.run_undo("undo-native-approve-push-*.sh")          # nothing left to undo: it says so by doing nothing
 
     def test_empty_install_door_and_class_then_undo(self):
         self.run_native("install", "--gateway", self.gateway)

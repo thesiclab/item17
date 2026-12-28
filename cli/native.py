@@ -80,12 +80,14 @@ def layout(s):
 
 # Rendered by `approve-page setup`: it needs [approve] listen, which the install leaves empty.
 PAGE_SOCKET = "@PREFIX@-approve-web.socket"
+# Installed by `approve-push setup`.
+PUSH_UNIT = "@PREFIX@-approve-push.service"
 
 
 def _approval_paths(b, s):
     """Approval assets are staged on the empty profile, but not enabled before setup."""
     units = [f"@PREFIX@-{suffix}" for suffix in ("approve.service", "approve-touch.service", "approve-web.service",
-                                                 "approve-cert.service", "approve-cert.timer")] + [PAGE_SOCKET]
+                                                 "approve-cert.service", "approve-cert.timer")] + [PAGE_SOCKET, PUSH_UNIT]
     paths_by_template = {u: f"{UNIT_DIR}/{render.fill(u, s)}" for u in units}
     rule = "72-@PREFIX@-approve-touch.rules"
     paths_by_template[rule] = f"/etc/udev/rules.d/{render.fill(rule, s)}"
@@ -181,10 +183,11 @@ def framework_files(repo):
     yield repo / "connector/trailcam_connector.py"
     yield repo / "adapt/approve_connector.py"
     for name in ("approve_gate", "approve_exec", "approve_gate_exec", "approve_operator_wire",
-                 "approve_touch", "approve_web", "door_wire"):
+                 "approve_push", "approve_touch", "approve_web", "door_wire"):
         yield repo / f"adapt/{name}.py"
     yield from sorted((repo / "adapt/static").iterdir())
     yield repo / "templates/approve" / PAGE_SOCKET
+    yield repo / "templates/approve" / PUSH_UNIT
     for name in ("approve-enroll", "approve-master-set", "approve-cert", "item17-operator-shell"):
         yield repo / f"tools/{name}"
     yield repo / "common/wordlist_eff_large.txt"
@@ -331,7 +334,7 @@ def build_install(s, repo, gid, gateway, ids=(), *, site_config=None, release_ve
         b.add(f"{s.fw_lib}/install/native-site.toml", site_config)
     b.add(f"{s.etc}/native-owner", s.operator + "\n")
     for name, path in approvals.items():
-        if name != PAGE_SOCKET:
+        if name not in (PAGE_SOCKET, PUSH_UNIT):
             b.add(path, render.fill((repo / "templates/approve" / name).read_text(), s, name))
     for name, path in sas.items():
         text = render.fill((repo / name).read_text(), s, name)
@@ -988,6 +991,96 @@ info 'TEST: approval page off, site config restored'
     return b
 
 
+def build_approve_push(s, repo, root, uid):
+    """Turn on phone alerts: the sender's account, its sealed VAPID key and its service (docs/approve.md)."""
+    owned_profile(root, s)
+    unit = render.fill(PUSH_UNIT, s)
+    unit_path = f"{UNIT_DIR}/{unit}"
+    if os.path.lexists(root / unit_path.lstrip("/")):
+        raise ValueError("phone alerts are already set up; run their undo first")
+    b = profile_bundle("approve-push", "set up phone alerts", s)
+    b.add(unit_path, render.fill((repo / "templates/approve" / PUSH_UNIT).read_text(), s, PUSH_UNIT))
+    b.var("UNIT", unit)
+    b.var("UNIT_PATH", unit_path)
+    b.var("PAGE_UNIT", f"{UNIT_DIR}/{render.fill(PAGE_SOCKET, s)}")
+    b.var("PUSH_USER", f"{s.prefix}-approve-push")
+    b.var("PUSH_UID", uid)
+    account = r'''
+installation=$(sed -n '2p' "$STATE/current")
+installation=${installation#undo-native-install-}
+ACCOUNTS="$STATE/accounts-${installation%.sh}"
+'''
+    b.checks += r'''
+check 'the approval page is set up' test -f "$ROOT$PAGE_UNIT"
+check 'openssl' command -v openssl
+if [[ "$SIMULATE" != 1 ]]; then
+    check "fresh account $PUSH_USER" no_account "$PUSH_USER"
+    check "unused account ID $PUSH_UID" no_account "$PUSH_UID"
+fi
+'''
+    b.plan = ["Add the account $PUSH_USER and its service $UNIT. It can list what waits; it cannot approve.",
+              "Make a new push key, sealed for that service; the page gets its public half ($APPROVE_ETC/push.json).",
+              "Restart $PREFIX-approve.service. The service sends empty pushes to fcm.googleapis.com over HTTPS.",
+              "TEST: the service runs and the approval service answers it. Then turn alerts on from the phone."]
+    b.apply = account + r'''
+install -d -m 0700 -- "$ROOT$APPROVE_ETC/push"
+printf '%s\n' "$TS" >"$ROOT$APPROVE_ETC/push/setup"
+printf '%s %s %s\n' "$PUSH_USER" "$PUSH_UID" "$PUSH_UID" >>"$ACCOUNTS"
+root_cmd groupadd --system --gid "$PUSH_UID" "$PUSH_USER"
+root_cmd useradd --system --uid "$PUSH_UID" --gid "$PUSH_UID" --no-create-home --shell /usr/sbin/nologin "$PUSH_USER"
+pem=$(openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256)
+public=$(printf '%s\n' "$pem" | openssl pkey -pubout -outform DER | tail -c 65 | base64 -w0 | tr '+/' '-_' | tr -d '=')
+if [[ "$SIMULATE" == 1 ]]; then
+    echo 'simulated encrypted seal' >"$ROOT$APPROVE_ETC/push/vapid-key"
+else
+    with=host
+    if systemd-creds has-tpm2 >/dev/null 2>&1; then with=host+tpm2; fi
+    printf '%s\n' "$pem" | systemd-creds --quiet encrypt "--with-key=$with" --name=vapid-key - "$APPROVE_ETC/push/vapid-key"
+fi
+unset pem
+chmod 0600 -- "$ROOT$APPROVE_ETC/push/vapid-key"
+printf '{"v":1,"vapid_public":"%s"}\n' "$public" >"$ROOT$APPROVE_ETC/push.json"
+install -m 0644 -- "$HERE/payload$UNIT_PATH" "$ROOT$UNIT_PATH"
+root_cmd systemctl daemon-reload
+root_cmd systemctl restart "$PREFIX-approve.service"
+root_cmd systemctl enable --now "$UNIT"
+'''
+    b.verify = r'''
+if [[ "$SIMULATE" != 1 ]]; then
+    info 'TEST: the alert service runs and the approval service answers it'
+    sleep 2
+    v 'the alert service runs' systemctl is-active --quiet "$UNIT"
+    v 'the approval service answers it' runuser -u "$PUSH_USER" -- "$NATIVE_PY" -IB "$LIB_NATIVE/adapt/approve_push.py" --check
+fi
+'''
+    b.undo = r'''
+[[ $(cat "$ROOT$APPROVE_ETC/push/setup" 2>/dev/null) == "$TS" ]] || exit 0
+''' + account + r'''
+say 'Turn phone alerts off: remove their service, account, push key and the list of phones'
+if [[ ${ITEM17_ROLLBACK:-} != 1 ]]; then
+    [[ $(cat "$ROOT$NATIVE_MARK") == "$OPERATOR" ]] || die 'native install does not belong to this operator'
+    confirm
+fi
+if [[ -f "$ROOT$UNIT_PATH" ]]; then root_cmd systemctl disable --now "$UNIT"; fi
+rm -f -- "$ROOT$UNIT_PATH" "$ROOT$APPROVE_ETC/push.json" "$ROOT$APPROVE_STATE/push-subscriptions.json"
+root_cmd systemctl daemon-reload
+if [[ "$SIMULATE" == 1 ]]; then
+    root_cmd userdel "$PUSH_USER"
+else
+    if getent passwd "$PUSH_USER" >/dev/null; then
+        [[ $(id -u "$PUSH_USER") == "$PUSH_UID" ]] || die "account changed: $PUSH_USER"
+        userdel "$PUSH_USER"
+    fi
+    if getent group "$PUSH_USER" >/dev/null; then groupdel "$PUSH_USER"; fi
+fi
+sed -i "/^$PUSH_USER /d" "$ACCOUNTS"
+rm -rf -- "$ROOT$APPROVE_ETC/push"
+root_cmd systemctl try-restart "$PREFIX-approve.service"
+info 'TEST: phone alerts removed'
+'''
+    return b
+
+
 def secure(path, owner, directory=False):
     st = path.lstat()
     if (path.is_symlink() or st.st_uid != owner or st.st_mode & 0o022
@@ -1070,6 +1163,8 @@ def parser():
     setup.add_argument("--phone-hostname", help=argparse.SUPPRESS)
     setup.add_argument("--listen")
     setup.add_argument("--device", action="append", default=[])
+    push = commands.add_parser("approve-push", allow_abbrev=False)
+    profile_args(push.add_subparsers(dest="push", required=True).add_parser("setup", allow_abbrev=False))
     for name in ("door", "klass"):
         entries = commands.add_parser(name, allow_abbrev=False).add_subparsers(dest="operation", required=True)
         add = entries.add_parser("add", allow_abbrev=False)
@@ -1267,6 +1362,8 @@ def main(argv=None, *, repo):
                     if bool(a.phone_hostname) != bool(a.listen) or (a.device and not a.listen):
                         raise ValueError("phone setup needs both hostname and listen address")
                     b = build_approve_page(s, repo, root, phone=a if a.phone_hostname else None)
+                elif a.action == "approve-push":
+                    b = build_approve_push(s, repo, root, 0 if simulate else service_ids(1)[0])
                 elif a.action == "door":
                     return door_main(a, s, root, simulate)
                 else:
