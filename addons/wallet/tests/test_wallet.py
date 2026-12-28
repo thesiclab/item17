@@ -2,6 +2,7 @@
 the Roles condition tree, the Safe typed data, x402 signing, the door file and the signer's door check."""
 
 import base64
+import io
 import json
 import os
 import socket
@@ -78,6 +79,19 @@ class ConfigBoundary(unittest.TestCase):
         self.assertEqual(staging.read_text(), "unrelated notes\n")
         self.assertEqual(tomllib.loads(self.path.read_text())["safe"], A1)
         self.assertEqual(self.path.stat().st_mode & 0o777, 0o640)
+
+    def test_setup_says_why_the_rehearsal_fork_did_not_start(self):
+        error = wallet_cli.setup.ForkError("anvil fork did not start (exit code 1):\nblock not found")
+        with patch.object(wallet_cli, "_key"), patch.object(evm, "Rpc") as rpc, \
+                patch.object(wallet_cli.setup, "choose_module", side_effect=error), \
+                patch.object(wallet_cli.setup, "deploy") as deploy, \
+                patch("sys.stderr", new_callable=io.StringIO) as stderr, self.assertRaises(SystemExit) as stop:
+            rpc.return_value.chain_id.return_value = 84532
+            rpc.return_value.balance.return_value = 10**18
+            wallet_cli.main(["--conf", str(self.path), "--key-file", "unused", "setup", "--owner", A1])
+        self.assertEqual(stop.exception.code, 2)
+        self.assertIn("block not found", stderr.getvalue())
+        deploy.assert_not_called()
 
     def test_credential_directory_is_checked_before_encryption(self):
         self.directory.chmod(0o775)

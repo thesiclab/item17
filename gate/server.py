@@ -17,7 +17,7 @@ from typing import Callable
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from adapt import door_wire  # noqa: E402
-from common import config, doors, paths, tokens, workload  # noqa: E402
+from common import config, doors, paths, request_rules, tokens, workload  # noqa: E402
 from common.httpmini import HttpError, Request, connection_headers, read_request, response_head, send_json  # noqa: E402
 from common.log import Log  # noqa: E402
 from common.peer import accepting_uid, peer_uid as kernel_peer_uid  # noqa: E402
@@ -289,7 +289,8 @@ class Gate:
             # Only an authorized call to a door that raises its limit may send a large body. authorize runs again after
             # the upload, so a grant removed meanwhile still denies it.
             nonlocal slot
-            if size > self.authorize(head, uid)[1].max_body:
+            _, door, row, _, _ = self.authorize(head, uid)
+            if size > (door.max_body if row.rules is None else request_rules.max_bytes(row.rules)):
                 return 0
             slot = self.large.acquire(blocking=False)
             if not slot:
@@ -301,13 +302,19 @@ class Gate:
             claims, door, row, revision, token = self.authorize(req, uid)
             hop = connection_headers(req.headers)
             credential_header = (door.auth.header or "").lower()
-            headers = {h: v for h in REQUEST_HEADERS if h not in hop and h != credential_header
+            listed = (row.rules or {}).get("headers", ())
+            headers = {h: v for h in (*REQUEST_HEADERS, *listed) if h not in hop and h != credential_header
                        and (v := req.header(h)) is not None}
             if door.doc.get("api_mode") == "anthropic_messages":
                 headers["anthropic-version"] = (req.header("anthropic-version") if "anthropic-version" not in hop
                                                 else None) or "2023-06-01"
                 if "anthropic-beta" not in hop and (beta := req.header("anthropic-beta")) is not None:
                     headers["anthropic-beta"] = beta
+            if row.rules is not None:
+                try:
+                    request_rules.check(row.rules, req, headers)
+                except HttpError as e:
+                    raise HttpError(e.status, f"door {door.name}, row {row.id}: {e.msg}") from None
             params = claims["tctx"][door.name]["params"]
             if door.upstream.startswith("unix:"):
                 # Local adapters learn who called and the authenticated parameters, never the pass itself.
