@@ -1,0 +1,131 @@
+import unittest
+
+from common import doors, request_rules
+from common.httpmini import HttpError, Request
+
+JSON = {"content-type": "application/json"}
+
+
+def status(rules, *, query="", body=b"", headers=None, sent=()):
+    """200 when a row with these rules lets the request through, else the refusal's status."""
+    request_rules.validate(rules, doors.DoorAuth("none"), doors.MAX_BODY)
+    headers = (JSON if body else {}) if headers is None else headers
+    req = Request("POST", "/reports/x" + (f"?{query}" if query else ""), "HTTP/1.1", [*headers.items(), *sent], body)
+    try:
+        request_rules.check(rules, req, headers)
+    except HttpError as e:
+        return e.status
+    return 200
+
+
+def field(value, body):
+    return status({"body": {"json": {"fields": {"a": value}}}}, body=body)
+
+
+class RequestRules(unittest.TestCase):
+    def outcomes(self, call, cases):
+        for given, want in cases:
+            with self.subTest(given=given if len(given) < 200 else given[:40]):
+                self.assertEqual(call(given), want)
+
+    def test_empty_rules_allow_no_query_and_no_body(self):
+        self.assertEqual(status({}), 200)
+        self.assertEqual(status({}, query="a=1"), 403)
+        self.assertEqual(status({}, body=b"{}"), 403)
+
+    def test_max_bytes(self):
+        self.outcomes(lambda b: status({"body": "any", "max_bytes": 3}, body=b), ((b"abc", 200), (b"abcd", 413)))
+        self.outcomes(lambda b: status({"body": "any"}, body=b), ((b"x" * 2**20, 200), (b"x" * (2**20 + 1), 413)))
+
+    def test_no_secrets(self):
+        key = "ghp_" + "A1b2C3d4E5" * 4
+        rules = {"no_secrets": True, "query": "any", "body": {"json": {"any": True}}}
+        self.assertEqual(status(rules, query="q=hello", body=b'{"a": "hello"}'), 200)
+        self.assertEqual(status(rules, query="q=" + key.replace("_", "%5F"), body=b"{}"), 403)
+        for body in (f'{{"a": [{{"b": "see {key}"}}]}}', f'{{"{key}": 1}}', '{"a": "%s"}' % key.replace("_", "\\u005f"),
+                     '{"a": "%s"}' % ("0a1b2c3d" * 6)):
+            with self.subTest(body=body):
+                self.assertEqual(status(rules, body=body.encode()), 403)
+
+    def test_query_fields(self):
+        rules = {"query": {"limit": {"int": [1, 200]}, "q": {"text": 5, "optional": True}}}
+        self.outcomes(lambda q: status(rules, query=q), (
+            ("limit=20", 200), ("limit=20&q=a%20b", 200), ("limit=201", 403), ("limit=020", 403), ("limit=", 403),
+            ("q=a", 403), ("limit=20&other=1", 403), ("Limit=20", 403)))
+
+    def test_query_that_can_be_read_two_ways(self):
+        rules = {"query": {"q": {"any": True}}}
+        self.outcomes(lambda q: status(rules, query=q), (
+            ("q=a%3Bb%2Bc", 200), ("q=a&q=b", 400), ("q=a&%71=b", 400), ("q=%4", 400), ("q=%zz", 400), ("q=a;b", 400),
+            ("q=a+b", 400), ("q=%00", 400), ("q=%0a", 400), ("q=%ff", 400), ("q", 400), ("q=a&", 400)))
+
+    def test_any_query_is_not_read(self):
+        self.assertEqual(status({"query": "any"}, query="a=1&a=2;%"), 200)
+
+    def test_headers(self):
+        rules = {"headers": {"x-version": {"match": "[0-9]{1,2}"}, "accept": {"in": ["text/csv"], "optional": True}}}
+        self.outcomes(lambda h: status(rules, headers=h), (
+            ({"x-version": "2"}, 200), ({"x-version": "2", "accept": "text/csv"}, 200), ({}, 403),
+            ({"x-version": "abc"}, 403), ({"x-version": "2", "accept": "*/*"}, 403)))
+
+    def test_any_body_checks_only_the_size(self):
+        self.assertEqual(status({"body": "any"}, body=b"\xff{", headers={}), 200)
+
+    def test_value_in_compares_the_type_too(self):
+        self.outcomes(lambda b: field({"in": ["on", False, 3]}, b), (
+            (b'{"a": "on"}', 200), (b'{"a": false}', 200), (b'{"a": 3}', 200), (b'{"a": 0}', 403), (b'{"a": 3.0}', 403),
+            (b'{"a": "3"}', 403), (b'{"a": null}', 403), ('{"a": "\u043en"}'.encode(), 403)))
+
+    def test_value_match_covers_the_whole_text(self):
+        self.outcomes(lambda b: field({"match": "[A-Z]{2}-[0-9]{1,3}"}, b), (
+            (b'{"a": "AB-12"}', 200), (b'{"a": "AB-12\\n"}', 403), (b'{"a": "xAB-12"}', 403), (b'{"a": 12}', 403)))
+
+    def test_value_text(self):
+        self.outcomes(lambda b: field({"text": 3}, b), (
+            (b'{"a": "abc"}', 200), (b'{"a": ""}', 403), (b'{"a": "abcd"}', 403), (b'{"a": 1}', 403)))
+
+    def test_value_int(self):
+        self.outcomes(lambda b: field({"int": [0, 5]}, b), (
+            (b'{"a": 5}', 200), (b'{"a": 6}', 403), (b'{"a": -1}', 403), (b'{"a": true}', 403), (b'{"a": 1.0}', 403),
+            (b'{"a": "1"}', 403)))
+
+    def test_value_list(self):
+        self.outcomes(lambda b: field({"list": {"int": [1, 9]}, "size": [1, 2]}, b), (
+            (b'{"a": [1, 2]}', 200), (b'{"a": []}', 403), (b'{"a": [1, 2, 3]}', 403), (b'{"a": [1, "2"]}', 403),
+            (b'{"a": 1}', 403)))
+
+    def test_value_fields(self):
+        inner = {"fields": {"id": {"int": [1, 9]}, "note": {"text": 9, "optional": True}}}
+        self.outcomes(lambda b: field(inner, b), (
+            (b'{"a": {"id": 1}}', 200), (b'{"a": {"note": "x"}}', 403), (b'{"a": {"id": 1, "x": 1}}', 403),
+            (b'{"a": {"id": 0}}', 403), (b'{"a": []}', 403), (b'{}', 403), (b'[]', 403)))
+
+    def test_more_allows_other_fields_but_no_second_spelling(self):
+        self.outcomes(lambda b: status({"body": {"json": {"fields": {"id": {"int": [1, 9]}}, "more": True}}}, body=b), (
+            (b'{"id": 1, "x": [2]}', 200), (b'{"id": 1, "ID": 99}', 403), (b'{"id": 99}', 403)))
+
+    def test_json_that_can_be_read_two_ways(self):
+        self.outcomes(lambda b: status({"body": {"json": {"any": True}}}, body=b), (
+            ('{"a": "\u00e9\\ud83d\\ude00", "b": [18446744073709551615, -9223372036854775808, 1e300]}'.encode(), 200),
+            (b"[" * 64 + b"]" * 64, 200), (b"[" * 65 + b"]" * 65, 400), (b"[" * 200000, 400),
+            (b'{"a": 1, "a": 2}', 400), (b'{"a": 1, "\\u0061": 2}', 400), (b'[{"a": {"b": 1, "b": 1}}]', 400),
+            (b'"\xe9"', 400), (b"\xef\xbb\xbf{}", 400), ("{}".encode("utf-16"), 400), (b'"\\ud83d"', 400),
+            (b'{"\\ude00": 1}', 400), (b"{} {}", 400), (b"NaN", 400), (b"[-Infinity]", 400), (b"1e999", 400),
+            (b"18446744073709551616", 400), (b"9" * 5000, 400), (b"{'a': 1}", 400)))
+        self.assertEqual(status({"body": {"json": {"any": True}}}, headers=JSON), 400)
+
+    def test_json_content_type_and_encoding(self):
+        def sent(kind):
+            return status({"body": {"json": {"any": True}}}, body=b"{}", headers={"content-type": kind} if kind else {})
+
+        self.outcomes(sent, (
+            ("application/json", 200), ("Application/JSON; charset=UTF-8", 200), ("", 403), ("text/plain", 403),
+            ("application/json; charset=utf-16", 403), ("application/json, text/plain", 403)))
+        self.assertEqual(status({"body": {"json": {"any": True}}}, body=b"{}", sent=[("content-encoding", "gzip")]), 403)
+
+    def test_refusal_names_the_field_but_not_a_name_that_could_be_a_secret(self):
+        rules = {"body": {"json": {"fields": {}}}}
+        for name, shown in (("note", True), ("ghp_" + "A1b2C3d4E5" * 3, False), ("two words", False)):
+            with self.subTest(name=name), self.assertRaises(HttpError) as caught:
+                request_rules.check(rules, Request("POST", "/x", "HTTP/1.1", [], f'{{"{name}": 1}}'.encode()), JSON)
+            self.assertEqual(name in caught.exception.msg, shown)

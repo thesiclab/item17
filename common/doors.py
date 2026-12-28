@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from common import config, paths, root_files, tiers
+from common import config, paths, request_rules, root_files, tiers
 
 VERSION = 2
 PROVIDER_MODES = ("chat_completions", "anthropic_messages")
@@ -52,6 +52,7 @@ class DoorRow:
     tier: str
     users: tuple[str, ...]
     pattern: str | None = None
+    rules: dict | None = None  # as written in the file; common/request_rules.py checks requests against it
 
     @property
     def path(self) -> str:
@@ -245,7 +246,7 @@ def parse(doc, source: str = "door", *, installed: bool = False) -> Door:
         raise DoorError("rows: expected a nonempty list")
     rows, ids = [], set()
     for value in doc["rows"]:
-        _keys(value, {"id", "methods", "path", "tier"}, {"users"}, "row")
+        _keys(value, {"id", "methods", "path", "tier"}, {"users", "rules"}, "row")
         rid = value["id"]
         if not isinstance(rid, str) or not tiers.ID_RE.fullmatch(rid) or not rid.startswith(name + "-") or \
                 len(rid) <= len(name) + 1 or rid in ids:
@@ -271,7 +272,13 @@ def parse(doc, source: str = "door", *, installed: bool = False) -> Door:
         audience = _users(value["users"], f"{rid}.users") if "users" in value else users
         if any(u not in users and not (u.startswith("job:") and "jobs" in users) for u in audience):
             raise DoorError(f"{rid}.users: must narrow the door's users")
-        row = DoorRow(rid, methods, path.get("exact"), path.get("prefix"), tier, audience, path.get("pattern"))
+        if "rules" in value:
+            try:
+                request_rules.validate(value["rules"], auth, max_body)
+            except request_rules.RuleError as e:
+                raise DoorError(f"{rid}.rules: {e}") from None
+        row = DoorRow(rid, methods, path.get("exact"), path.get("prefix"), tier, audience, path.get("pattern"),
+                      value.get("rules"))
         if any(_rows_overlap(row, previous) for previous in rows):
             raise DoorError(f"{rid}: overlapping method and path rows")
         rows.append(row)
