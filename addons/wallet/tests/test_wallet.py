@@ -88,7 +88,7 @@ class ConfigBoundary(unittest.TestCase):
                 patch("sys.stderr", new_callable=io.StringIO) as stderr, self.assertRaises(SystemExit) as stop:
             rpc.return_value.chain_id.return_value = 84532
             rpc.return_value.balance.return_value = 10**18
-            wallet_cli.main(["setup", "--conf", str(self.path), "--key-file", "unused", "--owner", A1])
+            wallet_cli.main(["--conf", str(self.path), "--key-file", "unused", "setup", "--owner", A1])
         self.assertEqual(stop.exception.code, 2)
         self.assertIn("block not found", stderr.getvalue())
         deploy.assert_not_called()
