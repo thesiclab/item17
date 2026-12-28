@@ -215,7 +215,7 @@ class Gate:
             raise HttpError(403, "row or parameters not granted by both pass and installed grant")
         return claims, door, row, revision, toks[0]
 
-    def _send(self, req: Request, headers: dict[str, str], token: str):
+    def _send(self, req: Request, headers: dict[str, str], token: str, sent: Callable[[], None]):
         c = http.client.HTTPConnection(*self.agw, timeout=self.timeout)
         try:
             c.connect()
@@ -223,14 +223,17 @@ class Gate:
                 raise ListenerNotAgw
             outbound = {**headers, paths.TOKEN_HEADER: token, "connection": "close"}
             c.request(req.method, req.target, body=req.body or None, headers=outbound)
+            req.body = b""  # not needed for the answer; let go before `sent` frees the upload's slot
+            sent()
             return c, c.getresponse()
         except (ListenerNotAgw, OSError, ValueError, http.client.HTTPException):
             c.close()
             raise
 
-    def forward(self, conn: socket.socket, req: Request, headers: dict[str, str], token: str) -> int:
+    def forward(self, conn: socket.socket, req: Request, headers: dict[str, str], token: str,
+                sent: Callable[[], None]) -> int:
         try:
-            c, resp = self._send(req, headers, token)
+            c, resp = self._send(req, headers, token, sent)
         except ListenerNotAgw:
             send_json(conn, 502, {"error": "unexpected gateway listener; nothing was sent", "hop": "agentgateway"})
             return 502
@@ -276,6 +279,12 @@ class Gate:
             return
         slot = refused = False
 
+        def free_slot() -> None:
+            nonlocal slot
+            if slot:
+                slot = False
+                self.large.release()
+
         def larger(head: Request, size: int) -> float:
             # Only an authorized call to a door that raises its limit may send a large body. authorize runs again after
             # the upload, so a grant removed meanwhile still denies it.
@@ -320,7 +329,7 @@ class Gate:
             if verdict != "allow":
                 raise HttpError(403, "door approval denied")
             conn.settimeout(self.timeout)
-            status = self.forward(conn, req, headers, token)
+            status = self.forward(conn, req, headers, token, free_slot)
             self.log.event("pass", uid=uid, cls=tokens.job_class(claims), row=row.id, status=status,
                            txn=claims.get("txn"))
         except HttpError as e:
@@ -338,8 +347,7 @@ class Gate:
             refused = True
         finally:
             req = None  # free a large body before its place goes to the next upload
-            if slot:
-                self.large.release()
+            free_slot()
             if refused:
                 _finish(conn)
             caps.release(uid)

@@ -173,32 +173,44 @@ class TestGate(unittest.TestCase):
         head = f"POST /reports/publish HTTP/1.1\r\nHost: gate\r\nContent-Length: {doors.MAX_BODY + 1}\r\n\r\n"
         self.assertEqual(gate_request(self.gate, "POST", "/reports/publish", raw=head.encode())[0], 401)
 
+    def start_upload(self, body, length):
+        """Send `body` as (part of) an upload of `length` bytes and return the caller's open socket."""
+        client, peer = socket.socketpair()
+
+        def handle():
+            with peer:
+                self.gate.handle(peer)
+
+        worker = threading.Thread(target=handle, daemon=True)
+        worker.start()
+        self.addCleanup(worker.join, 2)
+        self.addCleanup(client.close)
+        client.settimeout(3)
+        client.sendall((f"POST /reports/publish HTTP/1.1\r\nHost: gate\r\nContent-Length: {length}\r\n"
+                        f"{paths.TOKEN_HEADER_NAME}: {self.token}\r\n\r\n").encode() + body)
+        return client
+
     def test_large_uploads_at_once_are_capped_and_the_slot_returns(self):
         self.raise_limit()
         body = b"x" * (doors.MAX_BODY + 1)
-        arrived, finish = threading.Semaphore(0), threading.Event()
-        self.addCleanup(finish.set)
+        # All but one byte is far more than a socket buffers, so the gate is reading both bodies when this returns.
+        held = [self.start_upload(body[:-1], len(body)) for _ in range(LARGE_BODIES)]
+        self.assertEqual(self.request(path="/reports/publish", method="POST", body=body)[0], 429)
+        self.assertEqual(self.request()[0], 200)
+        for client in held:
+            client.sendall(b"x")
+            with client.makefile("rb") as stream:
+                self.assertEqual(parse_response(stream.read())[0], 200)
+        self.assertEqual(self.request(path="/reports/publish", method="POST", body=body)[0], 200)
 
-        def hold(handler, _):
-            arrived.release()
-            finish.wait(3)
-            handler.send_response(200)
-            handler.send_header("Content-Length", "0")
-            handler.end_headers()
-
-        def upload():
-            return self.request(path="/reports/publish", method="POST", body=body)[0]
-
-        self.up.routes["/reports/publish"] = hold
-        with ThreadPoolExecutor(LARGE_BODIES) as pool:
-            held = [pool.submit(upload) for _ in range(LARGE_BODIES)]
-            for _ in held:
-                self.assertTrue(arrived.acquire(timeout=3))
-            self.assertEqual(upload(), 429)
-            self.assertEqual(self.request()[0], 200)
-            finish.set()
-            self.assertEqual([f.result() for f in held], [200] * LARGE_BODIES)
-        self.assertEqual(upload(), 200)
+    def test_large_upload_gets_through_while_earlier_callers_leave_their_answers_unread(self):
+        self.raise_limit()
+        body = b"x" * (doors.MAX_BODY + 1)
+        self.up.routes["/reports/publish"] = (200, {}, b"y" * (8 * 1024 * 1024))
+        waiting = [self.start_upload(body, len(body)) for _ in range(LARGE_BODIES)]
+        for client in waiting:
+            self.assertEqual(client.recv(8, socket.MSG_PEEK), b"HTTP/1.1")  # the answer is there and stays unread
+        self.assertEqual(self.request(path="/reports/publish", method="POST", body=body)[0], 200)
 
     def trickle(self, size, seconds):
         """Send a body of `size` one byte at a time for `seconds`, then return the response."""
