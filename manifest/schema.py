@@ -15,7 +15,8 @@ import tomllib
 from dataclasses import dataclass, field
 from typing import Any
 
-from common import config, doors, paths, tiers
+from common import config, doors, paths, request_rules, tiers
+from common.httpmini import HttpError
 from manifest.keys import SANDBOX_KEYS, TOP_KEYS
 
 
@@ -286,8 +287,9 @@ class Manifest:
         return sorted(self.routes)
 
     def tctx(self) -> dict:
-        """Per-door row selection and opaque adapter parameters for a normal run."""
-        return {name: {"rows": r.get("rows"), "params": {k: v for k, v in r.items() if k != "rows"}}
+        """Per-door row selection, opaque adapter parameters and the job's own request rules for a normal run."""
+        return {name: {"rows": r.get("rows"), "params": {k: v for k, v in r.items() if k not in ("rows", "rules")},
+                       "rules": r.get("rules", {})}
                 for name, r in self.routes.items()}
 
     @property
@@ -310,6 +312,106 @@ class Manifest:
         return t
 
 
+def narrow_rules(door: dict | None, job, auth, max_body: int) -> dict:
+    """The rules a job file sets for a door row, with everything it leaves out filled in from the door's rules.
+
+    Raises RuleError when they allow more than the door does or name something the door does not list. Whether one
+    `match` allows more than another is only compared by length, so a request has to pass the door's own rules too.
+    """
+    if door is None:
+        raise request_rules.RuleError("the door has no rules for this row, so a job cannot narrow them")
+    if not isinstance(job, dict):
+        raise request_rules.RuleError("expected a table")
+    if "show" in job:
+        raise request_rules.RuleError("show: only the door file can set what the approval card shows")
+    kind, body = request_rules._kind(door), job.get("body", door.get("body"))
+    if "body" in job and (not body or request_rules._kind(job) != kind or kind is None and body != door.get("body")):
+        raise request_rules.RuleError("body: expected the same kind of body as in the door")
+    if kind in request_rules.CALLS and isinstance(body[kind], dict):
+        names, inner = request_rules.CALLS[kind]
+        body = {kind: {**{k: v for k, v in door["body"][kind].items() if k != inner}, **body[kind]}}
+    request_rules.validate({**job, "body": body} if body is not None else job, auth, max_body)
+    out = {**door, **job}
+    if request_rules.max_bytes(out) > request_rules.max_bytes(door):
+        raise request_rules.RuleError(f"max_bytes: the door allows {request_rules.max_bytes(door)}")
+    for part in ("query", "headers"):
+        given, listed = job.get(part, {}), door.get(part, {})
+        if given == "any" != listed:
+            raise request_rules.RuleError(f"{part}: allows more than the door")
+        if part in job and listed != "any":
+            out[part] = _narrow_fields(listed, given, part, text=True)
+    if "body" not in job or kind is None:
+        return out
+    given, listed = body[kind], door["body"][kind]
+    if kind == "json":
+        given = _narrow_value(listed, given, "body")
+    elif kind == "graphql":
+        (operation, fields), = given.items()
+        _listed(fields, listed.get(operation, ()), f"body.graphql.{operation}")
+    else:
+        if "handshake" in given and "handshake" not in listed:
+            raise request_rules.RuleError(f"body.{kind}.handshake: the door does not allow it")
+        _listed(given.get(names, ()), listed.get(names, ()), f"body.{kind}.{names}")
+        rules = {name: rule for name, rule in listed.get(inner, {}).items() if name in given.get(names, ())}
+        for name, rule in given.get(inner, {}).items():
+            rules[name] = _narrow_value(rules.get(name, {"any": True}), rule, f"body.{kind}.{inner}.{name}")
+        given = {**given, inner: rules}
+    return {**out, "body": {kind: given}}
+
+
+def _listed(names, listed, where: str) -> None:
+    if unknown := set(names) - set(listed):
+        raise request_rules.RuleError(f"{where}: the door does not list {min(unknown)!r}")
+
+
+def _narrow_fields(door: dict, job: dict, where: str, *, text: bool = False) -> dict:
+    _listed(job, door, where)
+    out = dict(door)
+    for name, rule in job.items():
+        if "optional" in rule and "optional" not in door[name]:
+            raise request_rules.RuleError(f"{where}.{name}.optional: the door requires this field")
+        out[name] = _narrow_value(door[name], rule, f"{where}.{name}", text=text)
+    return out
+
+
+def _narrow_value(door: dict, job: dict, where: str, *, text: bool = False) -> dict:
+    kind = next(k for k in request_rules.VALUES if k in job)
+    if "any" in door:
+        return job
+    if kind == "in":
+        ready = request_rules._ready(door)
+        for value in job["in"]:
+            try:
+                request_rules._check_value(ready, value, where, text=text)
+            except HttpError:
+                raise request_rules.RuleError(f"{where}.in: the door does not allow {value!r}") from None
+        return job
+    if kind == "fields" and kind in door and ("more" in door or "more" not in job):
+        # Not the door's `optional`: a field the job names is required unless the job says so too.
+        more = {"more": True} if "more" in door else {}
+        return {**more, **job, "fields": _narrow_fields(door["fields"], job["fields"], where)}
+    if kind == "list" and kind in door and _range_fits(job["size"], door["size"]):
+        return {**job, "list": _narrow_value(door["list"], job["list"], f"{where}[]")}
+    if kind == "int" and kind in door and _range_fits(job["int"], door["int"]):
+        return job
+    if (kind == "match" and door.keys() & {"match", "text"} or kind == "text" and kind in door) and \
+            _range_fits(_lengths(job), _lengths(door)):
+        return job
+    raise request_rules.RuleError(f"{where}: {kind} allows more than the door or is another kind of value")
+
+
+def _range_fits(inner, outer) -> bool:
+    return outer[0] <= inner[0] and inner[1] <= outer[1]
+
+
+def _lengths(rule: dict) -> tuple[int, int]:
+    """The shortest and the longest text a `text` or `match` accepts."""
+    if "text" in rule:
+        return 1, rule["text"]
+    parts = [(int(part[1] or 1), int(part[2] or part[1] or 1)) for part in request_rules.PART.finditer(rule["match"])]
+    return sum(low for low, _ in parts), sum(high for _, high in parts)
+
+
 def door_context(manifest: Manifest, unit: str, catalog: dict[str, doors.Door]) -> dict:
     """Bind the unit's grant to current installed door rows, or refuse the manifest."""
     context = manifest.tctx_for(unit)
@@ -324,6 +426,16 @@ def door_context(manifest: Manifest, unit: str, catalog: dict[str, doors.Door]) 
         if not selected:
             raise ManifestError(f"{manifest.job_class}: no allowed rows for door {name!r}")
         grant["rows"] = [row.id for row in selected]
+        where = f"{manifest.job_class}: routes.{name}.rules"
+        # TEST can have fewer rows than the run that the rules are written for.
+        if unit != manifest.test_unit and (unknown := grant["rules"].keys() - set(grant["rows"])):
+            raise ManifestError(f"{where}: {min(unknown)} is not a row of this job")
+        for row in selected:
+            if row.id in grant["rules"]:
+                try:
+                    narrow_rules(row.rules, grant["rules"][row.id], door.auth, door.max_body)
+                except request_rules.RuleError as exc:
+                    raise ManifestError(f"{where}.{row.id}: {exc}") from None
     return context
 
 
@@ -332,8 +444,8 @@ def _route(name: str, d: dict, where: str) -> dict:
         raise ManifestError(f"{where}: invalid door name")
     if not isinstance(d, dict):
         raise ManifestError(f"{where}: expected a table")
-    if "rules" in d:
-        raise ManifestError(f"{where}.rules: job rules are not supported yet")
+    if not isinstance(d.get("rules", {}), dict):
+        raise ManifestError(f"{where}.rules: expected a table of row IDs")
     out = dict(d)
     if "rows" in out:
         out["rows"] = _strlist(out, "rows", where, tiers.ID_RE)

@@ -82,7 +82,7 @@ The gate also refuses content that a service could read in a second way:
 
 `no_secrets` knows common key formats and long strings of letters and digits. It is a safety net, not proof that a request holds no secret.
 
-`door add` refuses rules it does not know. Job files cannot narrow a door's rules yet either; a `rules` key under `[routes.<door>]` is refused.
+`door add` refuses rules it does not know. A job file can narrow a door's rules for that job, see [Job rules](agent-jobs.md#job-rules).
 
 A version of Item 17 without request rules cannot read a door file that has them, and then no door works. Remove those doors before you go back to an older version.
 

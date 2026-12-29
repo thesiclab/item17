@@ -339,6 +339,40 @@ class TestGate(unittest.TestCase):
                 self.assertEqual(self.request(path=path, method="POST", body=body, headers=headers | wrong)[0], 403)
         self.assertEqual(self.up.seen, [])
 
+    def test_job_rules_and_door_rules_must_both_accept(self):
+        self.set_rules("reports-publish", {"body": {"json": {"fields": {
+            "to": {"match": "[a-f]{1,3}"}, "text": {"text": 9}, "in": {"fields": {"n": {"text": 9}}, "optional": True}}}}})
+
+        def send(text, to="abc", **more):
+            body = json.dumps({"to": to, "text": text, **more}).encode()
+            status, _, answer = self.request(path="/reports/publish", method="POST", body=body,
+                                             headers={"Content-Type": "application/json"})
+            return status, answer
+
+        def rules(fields):
+            self.job.routes["reports"]["rules"] = {"reports-publish": {"body": {"json": {"fields": fields}}}}
+
+        self.assertEqual(send("other")[0], 200)
+        with patch.object(door_wire, "decide", return_value={"verdict": "allow"}) as decide:
+            rules({"text": {"in": ["on it", "nice"]}, "to": {"match": "[a-z]{2}"}})  # the same pass, issued before
+            self.assertEqual(send("on it", "ab")[0], 200)
+            decide.reset_mock()
+            self.up.seen.clear()
+            for text, to, by_job in (("other", "ab", True), ("on it", "abc", True), ("on it", "xy", False)):
+                with self.subTest(text=text, to=to):
+                    status, answer = send(text, to)
+                    self.assertEqual((status, b"job rules" in answer), (403, by_job))
+            rules({"text": {"in": ["nice"]}})
+            self.assertEqual(send("on it")[0], 403)
+            rules({"in": {"fields": {}}})
+            self.assertEqual(send("nice")[0], 403)
+            rules({"gone": {"text": 1}})
+            self.assertIn(b"do not fit the door", send("nice")[1])
+            decide.assert_not_called()
+            self.assertEqual(self.up.seen, [])
+            rules({"in": {"fields": {}}})
+            self.assertEqual(send("nice", **{"in": {"n": "x"}})[0], 200)
+
     def test_large_upload_needs_a_row_whose_rules_allow_its_size(self):
         size = doors.MAX_BODY + 1
         self.set_rules("reports-publish", {"body": "any", "max_bytes": size}, max_body_bytes=doors.MAX_BODY_CEILING)
