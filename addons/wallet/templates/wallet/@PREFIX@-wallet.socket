@@ -3,8 +3,8 @@
 Description=Item 17 wallet signer socket
 
 [Socket]
-ListenStream=/run/trailcam-wallet/signer.sock
-SocketGroup=trailcam-agw
+ListenStream=/run/@PREFIX@-wallet/signer.sock
+SocketGroup=@PREFIX@-agw
 SocketMode=0660
 RemoveOnStop=yes
 

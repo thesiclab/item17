@@ -2,10 +2,10 @@ schema = 1
 class = "wallet-subs"
 uid = 20080
 description = "Pay due wallet subscriptions once a day and log receipts"
-command = ["/usr/bin/python3", "-IB", "/usr/local/lib/trailcam-wallet/jobs/wallet_subs/pay.py"]
+command = ["/usr/bin/python3", "-IB", "/usr/local/lib/@PREFIX@-wallet/jobs/wallet_subs/pay.py"]
 
 [helpers]
-test = ["/usr/bin/python3", "-IB", "/usr/local/lib/trailcam-wallet/jobs/wallet_subs/pay.py", "--test"]
+test = ["/usr/bin/python3", "-IB", "/usr/local/lib/@PREFIX@-wallet/jobs/wallet_subs/pay.py", "--test"]
 
 [schedule]
 on_calendar = ["*-*-* 09:05:00"]
