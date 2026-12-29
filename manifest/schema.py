@@ -1060,7 +1060,8 @@ def parse(data: dict, source: str = "") -> Manifest:
         if not private_network or forward:
             raise ManifestError(f"{w}.sandbox: [agent] needs private_network = true and no forwarders")
         agent = _agent(data["agent"], w, binds_ro=binds_ro, rms=rms, publishes=publishes)
-        if agent["engine"] == "watch" and any(p.startswith("/srv/pub/") for p in binds_rw):
+        if agent["engine"] == "watch" and any(
+                _within(p, "/srv/pub") or _within("/srv/pub", p.rstrip("/")) for p in binds_rw):
             raise ManifestError(f"{w}.sandbox: watch jobs cannot write publication folders")
         if agent["engine"] == "deterministic":
             if "test" not in helpers or not on_cal:

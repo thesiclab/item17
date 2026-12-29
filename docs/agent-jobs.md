@@ -34,6 +34,7 @@ title = { in = ["Daily report", "Weekly report"] }
 An optional `[monitor]` table tells your own watcher how to check the class. Item 17 validates it but does not watch the job. Use exactly one of `success_within = "26h"` (scheduled classes: the longest time without a good run), `heartbeat_within = "15min"` or `url = "http://127.0.0.1:8090/"` (always-on `[service]` classes), or `none = "<reason>"`. `helpers = { verify = "8d" }` adds the same limit as `success_within` for a scheduled helper.
 
 For a one-shot check without a model, set `[agent]` to `engine = "watch"`, `brief` (a normalized absolute file path under `/usr/local`, the framework tree or a read-only bind) and `time_limit_sec` (at least 60 and at least 120 below `sandbox.runtime_max_sec`). Item 17 passes these settings to your command and TEST through the site-prefixed `AGENT_ENGINE`, `AGENT_BRIEF` and `AGENT_TIME_LIMIT` variables. Do not set them in `[environment]`. Watch jobs take no `model`, `notify`, raw credentials or publishing grant.
+Keep writable watch state separate from publication folders, including when the site supplies its own state paths.
 
 A site can declare two exceptions for a class in `site.toml`. `[classes.release_data_binds]` lists exact folders a class with `code_roots` may read as data. The folder must also be in `job_code_dirs`, or inside a folder that is:
 

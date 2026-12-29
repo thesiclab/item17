@@ -84,6 +84,18 @@ class Watch(unittest.TestCase):
         data["sandbox"]["bind_read_only"] = ["/srv/pub/other"]
         self.assertEqual(schema.parse(data).agent["engine"], "watch")
 
+    def test_watch_keeps_site_state_separate_from_published_data(self):
+        site = config.loads('schema = 1\n[site]\nname = "fixture"\n[classes.state_binds]\n'
+                            'sample-check = ["/srv", "/srv/pub", "/srv/state/check"]\n')
+        with config.using(site):
+            data = watch()
+            for path in ("/srv", "/srv/pub"):
+                data["sandbox"]["bind_read_write"] = [path]
+                with self.subTest(path=path), self.assertRaisesRegex(schema.ManifestError, "publication folders"):
+                    schema.parse(data)
+            data["sandbox"]["bind_read_write"] = ["/srv/state/check"]
+            self.assertEqual(schema.parse(data).bind_read_write, ["/srv/state/check"])
+
     def test_model_engines_still_require_publishing(self):
         for engine in ("claude", "codex"):
             data = watch()
