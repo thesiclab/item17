@@ -39,6 +39,23 @@ class TestAgentgatewayGen(unittest.TestCase):
                         "value": {"file": "/test/seals/reading-seal"}, "location": expected,
                     })
 
+    def test_fixed_address_and_plain_http(self):
+        def route(**changes):
+            door = doors.parse(dict(reports_door({"type": "none"}).doc, **changes))
+            [route] = gen.generate({}, doors={door.name: door})["routes"]
+            return route["backends"][0], route["policies"]["urlRewrite"]
+
+        path, name = {"path": {"prefix": "/"}}, "reports.example.invalid"
+        for port, authority in (("", name), (":8443", f"{name}:8443")):
+            with self.subTest(port=port):
+                self.assertEqual(route(upstream=f"https://{name}{port}", address="192.0.2.20"), (
+                    {"host": f"192.0.2.20{port or ':443'}", "policies": {"backendTLS": {"hostname": name}}},
+                    {**path, "authority": {"full": authority}}))
+        self.assertEqual(route(upstream=f"https://{name}"),
+                         ({"host": f"{name}:443", "policies": {"backendTLS": {}}}, path))
+        self.assertEqual(route(upstream="http://10.20.0.5:3000"), (
+            {"host": "10.20.0.5:3000"}, {**path, "authority": {"full": "10.20.0.5:3000"}}))
+
     def test_condition_names_each_row_a_caller_can_use(self):
         def condition(door, manifests):
             [route] = gen.generate(manifests, doors={door.name: door})["routes"]

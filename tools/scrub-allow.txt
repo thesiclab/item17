@@ -15,6 +15,11 @@ tests/test_newjob.py	*	149.154.160.0	a published public range (Telegram's) in an
 tests/test_newjob.py	*	100.64.0.6	sample tailnet address for the sandbox.forward test
 tests/test_newjob.py	*	100.64.0.7	sample tailnet address for the sandbox.forward test
 tests/test_newjob.py	*	100.64.0.8	sample tailnet address for the sandbox.forward test
+tests/test_doors.py	*	10.20.0.5	sample LAN address inside the test site's lan_cidrs
+tests/test_doors.py	*	10.30.0.5	sample private address outside the test site's lan_cidrs
+tests/test_doors.py	*	172.31.0.1	last private range: an address plain http may use
+tests/test_doors.py	*	172.32.0.1	just outside that private range: plain http must refuse it
+tests/test_agentgateway_gen.py	*	10.20.0.5	sample LAN address for a plain http upstream
 tests/site/testbox.toml	*	10.20.0.5	the test site's sample LAN MCP host (inside its lan_cidrs 10.20.0.0/16)
 manifest/schema.py	*	co.uk	public-suffix example in a docstring
 tools/scrub_check.py	*	*	the checker's own rule tables

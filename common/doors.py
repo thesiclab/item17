@@ -21,6 +21,8 @@ PARAM_RE = re.compile(r"[A-Za-z0-9_.~-]{1,64}")
 HOST_LABEL = re.compile(r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?")
 PATH_RE = re.compile(r"/[A-Za-z0-9._~!$&'()+,=:@/-]*")
 SOCKET_RE = re.compile(r"/run/(?:[A-Za-z0-9_-][A-Za-z0-9._-]*/)+[A-Za-z0-9_-][A-Za-z0-9._-]*\.sock")
+PLAIN_HTTP_RE = re.compile(r"http://([0-9.]+):([1-9][0-9]{0,4})")
+PRIVATE = tuple(ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
 METHODS = ("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS")
 READS = ("GET", "HEAD")
 FILE_MAX = 64 * 1024
@@ -86,6 +88,7 @@ class Door:
     doc: dict = field(repr=False, compare=False)
     enrollment_id: str | None = None
     max_body: int = MAX_BODY
+    address: str | None = None  # where the gateway connects instead of looking up the upstream's name
 
     def allowed_rows(self, job_class: str | None, selected: list[str] | None = None) -> tuple[DoorRow, ...]:
         allowed = tuple(r for r in self.rows if r.allows(job_class))
@@ -132,13 +135,41 @@ def validate_path(path: str) -> str:
     return path
 
 
+def _ipv4(value, where: str) -> ipaddress.IPv4Address:
+    try:
+        if isinstance(value, str):
+            return ipaddress.IPv4Address(value)
+    except ValueError:
+        pass
+    raise DoorError(f"{where}: expected an IPv4 address, not a name")
+
+
+def _address(value, upstream: str) -> str:
+    ip = _ipv4(value, "address")
+    if ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved or ip.packed[0] == 0:
+        raise DoorError("address: loopback, link-local, multicast and reserved addresses are not allowed")
+    host = urlsplit(upstream).hostname if upstream.startswith("https://") else None
+    try:
+        ipaddress.ip_address(host or "0.0.0.0")
+    except ValueError:
+        return value
+    raise DoorError("address: needs an https upstream with a host name")
+
+
 def _upstream(value) -> str:
     if not isinstance(value, str) or not value.isascii() or any(not 0x21 <= ord(c) <= 0x7e for c in value):
         raise DoorError("upstream: expected a fixed HTTPS origin or a socket under /run")
     if value.startswith("unix:") and SOCKET_RE.fullmatch(value[5:]) and len(value[5:]) < 108:
         return value
+    if value.startswith("http://"):
+        plain = PLAIN_HTTP_RE.fullmatch(value)
+        if not plain or int(plain[2]) > 65535 or not any(_ipv4(plain[1], "upstream") in net for net in PRIVATE):
+            raise DoorError("upstream: plain http needs http://<IPv4>:<port> with a private address "
+                            "(10.0.0.0/8, 172.16.0.0/12 or 192.168.0.0/16), not a name")
+        return value
     if not value.startswith("https://") or any(c in value[8:] for c in "/?#@%\\"):
-        raise DoorError("upstream: expected https://host[:port] or unix:/run/<dir>/<name>.sock")
+        raise DoorError("upstream: expected https://host[:port], http://<private IPv4>:<port> or "
+                        "unix:/run/<dir>/<name>.sock")
     try:
         url = urlsplit(value)
         port = url.port
@@ -219,7 +250,7 @@ def _rows_overlap(a: DoorRow, b: DoorRow) -> bool:
 def parse(doc, source: str = "door", *, installed: bool = False) -> Door:
     optional = {"test", "enrollment_id", "template"} if installed else {"test"}
     _keys(doc, {"v", "door", "service", "account", "upstream", "auth", "users", "rows"},
-          optional | {"api_mode", "max_body_bytes"}, source)
+          optional | {"address", "api_mode", "max_body_bytes"}, source)
     if "api_mode" in doc and doc["api_mode"] not in PROVIDER_MODES:
         raise DoorError(f"{source}: invalid provider API mode")
     max_body = doc.get("max_body_bytes", MAX_BODY)
@@ -240,6 +271,7 @@ def parse(doc, source: str = "door", *, installed: bool = False) -> Door:
     service = _text(doc["service"], "service")
     account = _text(doc["account"], "account")
     upstream = _upstream(doc["upstream"])
+    address = _address(doc["address"], upstream) if "address" in doc else None
     auth = _auth(doc["auth"])
     users = _users(doc["users"], "users")
     if not isinstance(doc["rows"], list) or not doc["rows"]:
@@ -296,7 +328,8 @@ def parse(doc, source: str = "door", *, installed: bool = False) -> Door:
             raise DoorError("test.expect: expected a 2xx status")
         if not any(row.tier == "free" and row.matches(test["method"], path) for row in rows):
             raise DoorError("test: must match a free read row")
-    return Door(name, service, account, upstream, auth, users, tuple(rows), test, doc, enrollment_id, max_body)
+    return Door(name, service, account, upstream, auth, users, tuple(rows), test, doc, enrollment_id, max_body,
+                address)
 
 
 def _unique_object(pairs: list[tuple]) -> dict:

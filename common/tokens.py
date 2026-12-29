@@ -298,6 +298,8 @@ def door_version(door) -> str:
                       *([] if r.pattern is None else [r.pattern]),
                       *([] if r.rules is None else [json.dumps(r.rules, sort_keys=True)]))
                      for r in door.rows)]
+    if door.address is not None:
+        policy.append(door.address)
     if door.enrollment_id is not None:
         policy.append(door.enrollment_id)
     return hashlib.sha256(json.dumps(policy, separators=(",", ":")).encode()).hexdigest()
