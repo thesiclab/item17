@@ -59,9 +59,13 @@ ACTIVE = ("reviewing", "waiting", "starting")
 RAN = ("done", "failed", "unknown")
 ACTIONS = {"script": "script-run", "undo": "script-undo"}
 NO_UNDO_RE = re.compile(r"\s*none\b\W*", re.I)   # what follows is the reason
-# systemd-run also returns 0 when it loses systemd before the end. Only this line of its own says the script exited
-# with 0. systemd 255 writes "code=exited/status=0", 256 and newer "code=exited, status=0/SUCCESS".
+# systemd-run also returns 0 or 1 when it loses systemd before the end. Only this line of its own says that the script
+# ended, and how. For exit 0 systemd 255 writes "code=exited/status=0", 256 and newer "code=exited, status=0/SUCCESS".
+ENDED_RE = re.compile(r"^ *Main processes terminated with: code=", re.M)
 EXITED_0_RE = re.compile(r"^ *Main processes terminated with: code=exited(/status=0|, status=0/SUCCESS) *$", re.M)
+
+PUNCTUATION = "‘’“”–—…"      # in ordinary English text; the reviewer's other non-ASCII characters are shown as codes
+PART_CODE_RE = re.compile(r"\\(x[0-9a-f]?|u[0-9a-f]{0,3}|U[0-9a-f]{0,7})?$")
 
 # Runs the script ($0) and gives its exit code. systemd counts an end by HUP, INT or TERM as a success, so the
 # trap turns it into a failure. dd writes each byte at once, so a stop loses nothing that was printed. Nothing here
@@ -80,7 +84,12 @@ class Refused(Exception):
 
 def one_line(text: str) -> str:
     text = " ".join("".join(c if c.isprintable() else " " for c in text).split())
-    return text if len(text) <= av.SUMMARY_CHARS else text[:av.SUMMARY_CHARS - 1] + "…"
+    return text if len(text) <= av.SUMMARY_CHARS else PART_CODE_RE.sub("", text[:av.SUMMARY_CHARS - 1]) + "…"
+
+
+def coded(text: str) -> str:
+    """The reviewer's text with each unusual character as its code, such as \\xe9."""
+    return "".join(c if c in PUNCTUATION else c.encode("ascii", "backslashreplace").decode() for c in text)
 
 
 def plain(text: str) -> bool:
@@ -297,12 +306,12 @@ class Runner:
     def _summary(self, rec: dict, step: str, b: dict) -> list[str]:
         """The desk shows only the first line, and cuts it at the end: the runner's own facts come first."""
         review, no_undo = rec["review"], NO_UNDO_RE.match(b["undo"])
-        findings, verb = review["findings"], "run" if step == "script" else "undo"
+        findings, verb = [coded(f) for f in review["findings"]], "run" if step == "script" else "undo"
         top = [f"Risk {review['risk']}, findings {len(findings)}, bundle {rec['bundle'][:12]}: "
                f"{verb} a script as root on {self.host}",
                f"The agent calls it {quoted(b['name'])}",
                f"The agent's reason: {quoted(b['why'])}",
-               f"Reviewer: {review['what']}"]
+               f"Reviewer: {coded(review['what'])}"]
         end = [f"No undo. The agent says: {quoted(b['undo'][no_undo.end():].strip())}" if no_undo else
                "Undo: yes, reviewed",
                f"Run {rec['run']}, {len(b[step].splitlines())} lines"]
@@ -354,7 +363,7 @@ class Runner:
             return self._refuse(rec, step, f"the approval was not spent: {a.get('reason')}{text}")
         r = self.systemd(self._command(code, output, folder / "state"))
         seen = {"output": tail(output), "systemd": one_line(r.stderr)}
-        if r.returncode == 0 and not EXITED_0_RE.search(r.stderr):
+        if not (ENDED_RE if r.returncode else EXITED_0_RE).search(r.stderr):
             self._set(rec, step, state="unknown", reason="systemd did not confirm the exit code", **seen)
             return
         self._set(rec, step, state="failed" if r.returncode else "done", exit=r.returncode,
