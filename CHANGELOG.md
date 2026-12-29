@@ -3,9 +3,11 @@
 ## Unreleased
 
 - The wallet add-on works under any name Item 17 is installed with: give the name to `addons/wallet/install.sh` with `--prefix`. The default is still `trailcam`. See `addons/wallet/docs/wallet.md` ([#329](https://github.com/thesiclab/item17/issues/329)).
+- The sweep after a lock up goes on after an RPC error with unusual characters, which the wallet now shows as codes, and a long RPC error no longer slows the wallet down.
 - The wallet has a fixed error text for an RPC answer it cannot read, and the sweep after a lock up tries again at the next check. It computes the hash of each transaction it sends itself.
 - The wallet uses the same error text for every RPC failure. When the RPC answers with an error, `item17-wallet` prints one error line and exits with code 2.
 - `item17-wallet setup` uses the same error text for every rehearsal failure. `addons/wallet/docs/wallet.md` says that the rehearsal needs Foundry v1.1.0 or newer.
+- While the window is open, a leftover Window item no longer rings a phone or sends a tap on a phone alert to the home page. When only the question about the batch gets no answer, the home page still lists what waits, without the batch button ([#308](https://github.com/thesiclab/item17/issues/308)).
 - The approval page's button for several requests now says how many it approves, and leaves out those that need a touch of their own. Before, one such request made the whole batch fail. A tap on a phone alert opens what waits at that moment, and no longer misses a Window item without a window request ([#308](https://github.com/thesiclab/item17/issues/308)).
 - `item17-wallet setup` starts its rehearsal fork ten blocks behind the newest one, so it no longer fails when the RPC cannot serve that block yet. When the fork does not start, setup shows why ([#312](https://github.com/thesiclab/item17/issues/312)).
 - A root service can send the exact document it wants approved with `root/ask`. The approval page shows it as plain text and offers no Approve button when its hash is not the one to be signed. See `docs/approve.md` ([#298](https://github.com/thesiclab/item17/issues/298)).
@@ -15,6 +17,7 @@
 - The script runner in `addons/scripts` runs one reviewed script as root, once, after one Touch. The first line of the approval shows the risk, the number of findings and the bundle id. It saves the first 1 MiB a script prints, and a script or undo that is stopped halfway counts as failed ([#298](https://github.com/thesiclab/item17/issues/298), [#305](https://github.com/thesiclab/item17/issues/305)).
 - The script runner records a run or undo as done or failed only when systemd confirms how it ended. Without that it records `unknown`, and the undo can still be asked for ([#298](https://github.com/thesiclab/item17/issues/298)).
 - The approval of a script shows unusual characters in the reviewer's text as codes, such as `\xe9` for `é` ([#298](https://github.com/thesiclab/item17/issues/298)).
+- The approval page indents the wrapped rows of a request's lines, so each line is easy to tell apart ([#298](https://github.com/thesiclab/item17/issues/298)).
 - `item17-native door add` and `door remove` accept `ITEM17_CONFIRMED=1` from root, as `klass add` does, so an installer that already asked can run them ([#298](https://github.com/thesiclab/item17/issues/298)).
 - A job file may forward to a Tailscale address when `[network] lan_cidrs` lists that exact address as `/32`. Other addresses in that range are still refused ([#281](https://github.com/thesiclab/item17/issues/281)).
 - The Install page uses Trailcam's normal install command. The `--with-item17` option and `trailcam item17 prepare`, which it described before, do not work with current Trailcam ([#264](https://github.com/thesiclab/item17/issues/264)).
@@ -40,12 +43,24 @@
 - Updating the host software, and undoing an update, also restart the mint, so it can read doors that use newer
   fields. The undo stops before any change and names the jobs and doors to remove first when the older version
   cannot read them ([#306](https://github.com/thesiclab/item17/issues/306)).
+- `item17-native install` stops before any change when `/srv/pub/<name>-approve` already exists, because its undo and
+  uninstall remove that folder ([#325](https://github.com/thesiclab/item17/issues/325)).
 - `item17-native install --site` accepts a site file with its own `[network]`, `[classes]`, `[jobs_store]` and
   `[operator] job_code_dirs`. A refusal names the setting. Uninstall accepts changes to these settings and to `[sas]`
   and `[credentials]`. An update, and its undo, stop before any change when that version cannot read the installed
   `site.toml`. See `docs/trailcam-native.md` ([#290](https://github.com/thesiclab/item17/issues/290)).
+- A `[classes.state_binds]` folder follows the same rule as `release_data_binds`: it cannot hold the operator's home or
+  a forbidden path. The same rule holds for each `[operator] job_code_dirs` entry, so list a folder inside the home,
+  not the home itself.
+- An update reads the installed jobs and doors with the new version first. When it cannot read one, it stops before any
+  change and names each one with the reason. The undo of an update now shows the reasons too.
+- `[classes] read_everything_hidden` accepts paths that start with `~`, like the other path settings.
+- Removing a job class deletes the groups it was installed with, also when `[classes] queue_names` changed since then.
+- After an update, uninstall checks the version file like the other installed files.
 - `item17-native install --prefix NAME` installs under a site's own name instead of `trailcam`, and the `item17`
   commands find that install. See `docs/trailcam-native.md` ([#167](https://github.com/thesiclab/item17/issues/167)).
+- The install command that `newjob` prints names the install with `--prefix`, so it also works for a site's own name
+  ([#167](https://github.com/thesiclab/item17/issues/167)).
 - A door row can have `rules` for the content of a request: its size, query fields, extra headers, JSON body and text
   that looks like a key. The gate checks them before it asks for approval and before it sends anything. Doors without
   rules work as before. See `docs/doors.md` ([#294](https://github.com/thesiclab/item17/issues/294)).

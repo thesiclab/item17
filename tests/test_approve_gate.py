@@ -111,6 +111,23 @@ class WindowAndLockUp(Base):
         self.g.requests["q20300102120001-" + done_rid[-8:]] = dict(done, state="posted", record=None)
         self.assertEqual(self.ok(self.op("pending"))["batch"], [])
 
+    def test_a_window_item_waits_only_while_the_window_is_closed(self):
+        def waiting():
+            pending = [r["request"] for r in self.ok(self.op("pending"))["pending"]]
+            self.assertEqual(pending, [c["id"] for c in self.ok(self.op("reviews"))["reviews"]])
+            return set(pending)
+
+        item = self.door(decide_msg("reports-window"))["request"]
+        touch = self.door(decide_msg("reports-create"))["request"]
+        root = self.ok(self.op("root/ask", {"action": "example-run", "args_sha256": "ab" * 32,
+                                            "summary": ["run it"]}, 0))["request"]
+        opener = self.ok(self.op("window/begin"))["request"]
+        self.assertEqual(waiting(), {item, touch, root, opener})
+        self.ok(self.approve(opener))
+        self.assertEqual(waiting(), {touch, root})       # what still needs an approval stays
+        self.ok(self.op("lock_up"))
+        self.assertEqual(waiting(), {item, touch, root})
+
     def test_a_request_begun_before_lock_up_cannot_finish_after_it(self):
         rid = self.ok(self.op("window/begin"))["request"]
         rec = canon.parse(canon.b64u_decode(self.ok(self.op("begin", {"request": rid}, 0))["record_b64u"]))

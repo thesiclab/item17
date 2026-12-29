@@ -263,9 +263,9 @@ const windowOpen = (n) => ({ ...touch(n), kind: "window-open", tier: null });
 const many = (n) => Array.from({ length: n }, (_, i) => touch(i + 1));
 const pendingOf = (waits) => ({ v: 1, ok: true, pending: waits.map(({ own, ...row }) => row),
                                 batch: waits.filter((w) => !w.own).map((w) => w.request).slice(0, 20) });
-async function openPage(waits, url) {
+async function openPage(waits, url, lost = false) {
   const [path, hash] = url.split("#");
-  const e = env({ "/api/pending": pendingOf(waits),
+  const e = env({ "/api/pending": lost ? "throw" : pendingOf(waits),
                   "/api/reviews": { v: 1, ok: true, reviews: waits.map((w) => (
                     { id: w.request, who: "gate", operation: w.title, tier: w.tier || "touch" })) },
                   "/api/begin": ({ request }) => {
@@ -304,6 +304,14 @@ for (const [waits, n, rest] of [
   const b = await openPage(waits, url);
   await b.press("Approve with your fingerprint");
   assert.equal(b.sent().length, n);
+}
+
+// home: when only the batch question is lost, the list still shows, without a batch button
+{
+  const p = await openPage([touch(1), touch(2)], "/", true);
+  assert.equal(p.labels().filter((l) => l === "Open").length, 2);
+  assert.ok(!p.labels().some((l) => l.startsWith("Approve")), p.labels());
+  assert.equal(p.e.ids.status.textContent, "");
 }
 
 // the batch page: a request that needs its own touch is named, not signed

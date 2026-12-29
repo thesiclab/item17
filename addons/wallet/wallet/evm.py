@@ -346,13 +346,18 @@ def domain_separator(name: str | None, version: str | None, chain_id: int, contr
 
 # ---------------------------------------------------------------- JSON-RPC
 def without_address(text: str, url: str) -> str:
-    """`text` with every URL, and the parts of `url` that name the host or can hold a key, taken out in any case."""
+    """`text` with every URL, and the parts of `url` that name the host or can hold a key, taken out in any case.
+    Characters outside ASCII become codes, so that any output can print it."""
     u = urllib.parse.urlsplit(url)
     parts = {u.hostname, u.username, u.password, *u.path.split("/"), *re.split("[&=]", u.query)} - {None, ""}
     parts |= {urllib.parse.unquote(s) for s in parts}
-    # one pass, the longest part first, so that a marker is never searched again
-    found = "|".join([r"\w+://\S+", *map(re.escape, sorted(parts, key=len, reverse=True))])
-    return re.sub(found, lambda m: "<address>" if "://" in m[0] else "<hidden>", text, flags=re.IGNORECASE)
+    # One pass, the longest part first, so that a marker is never searched again. A URL is looked for only where a word
+    # starts, which keeps a long word fast, and right after a part that can end inside a word.
+    url_re = r"\w+://\S+"
+    found = "|".join([rf"(?<!\w){url_re}", *(re.escape(s) + (f"(?:{url_re})?" if re.search(r"\W", s) else "")
+                                            for s in sorted(parts, key=len, reverse=True))])
+    text = re.sub(found, lambda m: "<address>" if "://" in m[0] else "<hidden>", text, flags=re.IGNORECASE)
+    return text.encode("ascii", "backslashreplace").decode()
 
 
 class RpcError(RuntimeError):
