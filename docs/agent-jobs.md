@@ -38,6 +38,25 @@ The folder stays read-only and cannot hold the job's command. It is refused when
 
 `[classes.site_managed.<class>]` names extra job file keys (`manifest_keys`, `sandbox_keys`) that your own installer handles; Item 17 then does not install, change or remove that class.
 
+A class with `read_everything` or a rotating credential runs only root-owned code from Item 17's own folder. To keep your own code for such a class, name one more folder in `site.toml`:
+
+```toml
+[classes]
+read_everything = ["backup"]
+privileged_code_dir = "/usr/local/lib/site-code"
+```
+
+The folder, its parent folders and everything in it must belong to root, with no write access for anyone else and no links. `klass add`, `newjob` and `newjob --check` check this and name the first path that fails.
+
+To hear about a failed job, name your own service in `site.toml`. Item 17 does not ship one:
+
+```toml
+[classes]
+on_failure = "site-alert@%n.service"
+```
+
+systemd starts it when a run of a job or helper fails, or when the unit that starts a job from a file or queue stops working. `@%n` passes the name of the failed unit; leave it out for a service that takes no name. A normal stop of an always-on job is then not a failure. Classes use the setting they were installed with.
+
 Only a Unix-socket adapter receives these parameters, as a base64url-encoded JSON object in `X-<prefix>-Door-Context`. Item 17 removes any caller-supplied value for this header and omits it when the parameters are empty. HTTPS upstreams never receive it.
 
 After reviewing the full manifest, install the class with `sudo /usr/local/lib/trailcam-fw/tools/item17-native klass add job.toml --operator "$(id -un)"`. To remove it, use `klass remove <class>` with the same operator option.

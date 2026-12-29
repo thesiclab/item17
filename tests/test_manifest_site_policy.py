@@ -168,6 +168,32 @@ class ManifestSitePolicy(unittest.TestCase):
         with self.assertRaisesRegex(config.SiteError, "operator.job_code_dirs"):
             load("/srv/work", 'forbidden_bind_paths = ["/srv/work/restricted"]\n')
 
+    def test_a_site_can_name_one_more_code_folder_for_privileged_classes(self):
+        profile = PROFILE.replace('read_everything = ["sample-worker"]',
+                                  'read_everything = ["sample-reader"]\nprivileged_code_dir = "/usr/local/lib/site-code"')
+        profile += '[credentials.rotating]\nfixture-secret = "sample-rotator"\n'
+
+        def parse(script, site=profile, **changes):
+            data = {"schema": 1, "class": "sample-reader", "uid": 20001, "command": ["/usr/bin/python3", "-I", script],
+                    "sandbox": {"read_everything": True, "private_network": False, "ip_address_allow": ["192.0.2.7"]}}
+            with config.using(config.loads(site)):
+                return schema.parse(data | changes)
+
+        script = "/usr/local/lib/site-code/run.py"
+        self.assertEqual(parse(script).command[2], script)
+        rotating = {"class": "sample-rotator", "sandbox": {}, "credentials": {"raw": ["fixture-secret"]}}
+        self.assertEqual(parse(script, **rotating).command[2], script)
+        self.assertEqual(parse("/usr/local/lib/i17-fw/run.py").command[2], "/usr/local/lib/i17-fw/run.py")
+        unset = profile.replace('privileged_code_dir = "/usr/local/lib/site-code"', "")
+        for bad, site in ((script, unset), ("/usr/local/lib/site-code-2/run.py", profile),
+                          ("/usr/local/lib/site-code/../other/run.py", profile), ("/usr/local/lib/site-code", profile)):
+            with self.subTest(script=bad), self.assertRaisesRegex(schema.ManifestError, "expected"):
+                parse(bad, site)
+        for folder in ("site-code", "~/code", "/", "/home", "/etc", "/usr/local/lib/../lib/code", "/usr/local/lib/code/",
+                       "//usr/local/lib/code", "/usr/local/lib/*"):
+            with self.subTest(folder=folder), self.assertRaisesRegex(config.SiteError, "classes.privileged_code_dir"):
+                config.loads(profile.replace("/usr/local/lib/site-code", folder))
+
     def test_hidden_paths_may_start_with_the_operators_home(self):
         site = config.loads(PROFILE.replace("[classes]\n", '[classes]\nread_everything_hidden = ["~/vault", "/srv/vault"]\n'))
         hidden = generate.read_everything_inaccessible(site)
