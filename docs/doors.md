@@ -24,7 +24,7 @@ This example uses a reserved domain. Replace the destination and review the rows
 - `upstream` is a fixed `https://host[:port]` origin or `unix:/run/<directory>/<name>.sock`. A caller cannot set it.
 - `auth.type` is `none`, `bearer` (the Authorization header), `header` (set `header` and optionally `prefix`), or `query` (set `param`). For authenticated doors, `credential` names a seal; it is never the credential value. OAuth, refresh, signing and lookups belong in a local adapter behind a Unix socket, not in the door file.
 - `users` can name `session` (the configured operator), `jobs` (installed classes whose manifests grant this door), `job:<class>` (a named class with a grant), or `workloads` (Kubernetes pods enrolled in `[kubernetes.workloads]`, see [agent mail](agent-mail.md#one-agent-per-kubernetes-pod)). A row can narrow that audience.
-- Every row needs a stable `<door>-…` ID, an explicit list of HTTP methods, one `path.exact`, `path.prefix` or `path.pattern`, and a `free`, `window`, or `touch` [tier](approve.md). Prefixes match whole path segments: `/reports` matches `/reports/monthly`, not `/reports-old`. In a pattern, `*` is exactly one whole segment: `{"pattern": "/api/sites/*/stats"}` matches `/api/sites/7/stats`, not `/api/sites/7/8/stats`. Rows with a method in common may not match the same path. A request with no permitted row is denied.
+- Every row needs a stable `<door>-…` ID, an explicit list of HTTP methods, one `path.exact`, `path.prefix` or `path.pattern`, and a `free`, `window`, or `touch` [tier](approve.md). Prefixes match whole path segments: `/reports` matches `/reports/monthly`, not `/reports-old`. In a pattern, `*` is exactly one whole segment: `{"pattern": "/api/sites/*/stats"}` matches `/api/sites/7/stats`, not `/api/sites/7/8/stats`. Rows with a method in common may match the same path only if no request can fit both, see [Several rows on one path](#several-rows-on-one-path). A request with no permitted row is denied.
 - A row can have `rules` that limit the content of its requests, see [Request rules](#request-rules). Without them the gate checks the method and path only, and `door add` prints `content not checked` for every such row that is not a plain read.
 - `max_body_bytes` is optional and lets this one door take larger uploads: more than 16777216 (16 MiB) and at most 52428800 (50 MiB). Without it the gate accepts request bodies up to 16 MiB, the job command `tools/gw` sends up to 4 MiB and `item17-door` sends up to 1 MiB. Only the door file can raise the limit, and response limits do not change. A body over 16 MiB needs a `Content-Length`; the gate checks the pass before reading it and holds at most two such uploads at once, for all callers together. Another one gets status 429 and can be tried again later. Each upload over 16 MiB has 60 seconds to reach the gate. A job that calls `gw.request` itself should pass a longer `timeout` than the default 30 seconds. The Kubernetes workload relay keeps its own 16 MiB limit.
 - `test` is an optional safe read for enrollment and class TEST. It describes the expected HTTP status, not an extra grant.
@@ -56,7 +56,7 @@ Every key is optional. `"rules": {}` allows no query and no body.
 | `no_secrets` | `true` refuses a query or body with text that looks like a key. Not possible with `"body": "any"` | off |
 | `query` | Named fields, or `"any"` | no query allowed |
 | `headers` | More headers to pass on, by lower-case name, each with an allowed value. Not the credential's header, `Host`, length, connection or Item 17 headers. `authorization` only with `auth.type` `none`. The Kubernetes workload relay passes on only `Content-Type` and `Accept`: a row that requires another listed header refuses workloads, and an optional one is dropped | only the usual headers pass |
-| `body` | `{"json": <allowed value>}`, or `"any"`, which checks only the size | no body allowed |
+| `body` | `{"json": <allowed value>}`, `{"mcp": {...}}` or `{"rpc": {...}}` (see [MCP and JSON-RPC](#mcp-and-json-rpc)), or `"any"`, which checks only the size | no body allowed |
 
 | Allowed value | Accepts |
 | --- | --- |
@@ -76,14 +76,48 @@ The gate also refuses content that a service could read in a second way:
 
 - JSON with the same key twice, `NaN` or `Infinity`, a number too large to hold, more than 64 levels, half a surrogate pair, a byte order mark, or anything that is not UTF-8.
 - With `more`, a field that differs from a listed one only in upper and lower case.
-- A JSON body without `Content-Type: application/json`, with a charset other than UTF-8, or with a `Content-Encoding`.
+- A JSON body without `Content-Type: application/json` (an `rpc` row also takes `application/json-rpc`), with a charset other than UTF-8, or with a `Content-Encoding`.
 - A query with the same field twice, a name without `=`, a broken `%`, `;`, `+` or a control character. Write a space as `%20` and a plus sign as `%2B`. This applies when `query` names fields or `no_secrets` is on.
 
 `no_secrets` knows common key formats and long strings of letters and digits. It is a safety net, not proof that a request holds no secret.
 
-`door add` refuses rules it does not know. MCP, JSON-RPC and GraphQL bodies, `show`, and two rows for the same method and path are not supported yet. Job files cannot narrow a door's rules yet either; a `rules` key under `[routes.<door>]` is refused.
+`door add` refuses rules it does not know. GraphQL bodies and `show` are not supported yet. Job files cannot narrow a door's rules yet either; a `rules` key under `[routes.<door>]` is refused.
 
 A version of Item 17 without request rules cannot read a door file that has them, and then no door works. Remove those doors before you go back to an older version.
+
+### MCP and JSON-RPC
+
+```json
+{"mcp": {"handshake": true, "tools": ["search", "create_report"],
+         "arguments": {"create_report": {"fields": {"title": {"text": 200}}}}}}
+{"rpc": {"methods": ["report.get", "report.create"],
+         "params": {"report.create": {"fields": {"title": {"text": 200}}}}}}
+```
+
+- `tools` and `methods` list the exact names a caller may use. Every other tool or method is refused.
+- `arguments` and `params` are optional and hold one allowed value per listed name. A name without one takes any arguments.
+- `handshake` allows the calls an MCP client makes around its tool calls: `initialize`, `notifications/initialized`, `ping`, `tools/list` and `server/discover`. `tools/list` still names every tool the service has. A row can have `handshake`, `tools` or both.
+- A request holds one call. A JSON array of calls is refused, and so is a field that JSON-RPC 2.0 does not have. An `id` is a whole number or a text of at most 128 characters.
+- An MCP row also passes on `Mcp-Session-Id` and `MCP-Protocol-Version` with up to 128 plain characters, and `Mcp-Method` and `Mcp-Name` when they say the same as the body. The caller gets the answer's `Mcp-Session-Id` back. `item17-door` does not print it; `gw.request` returns it. The Kubernetes workload relay passes on none of these headers.
+- Allow only `POST` for an MCP service. The gate does not keep sessions.
+
+### Several rows on one path
+
+Rows for the same method and path let one service have more than one tier, for example free reads and a window for changes:
+
+```json
+{"id": "reports-search", "methods": ["POST"], "path": {"exact": "/mcp"}, "tier": "free",
+ "rules": {"body": {"mcp": {"handshake": true, "tools": ["search"]}}}},
+{"id": "reports-create", "methods": ["POST"], "path": {"exact": "/mcp"}, "tier": "window",
+ "rules": {"body": {"mcp": {"tools": ["create_report"]}}}}
+```
+
+`door add` accepts them when one of these holds, and refuses them otherwise:
+
+- Both rows have an `mcp` body, or both have an `rpc` body, and no tool or method is in both. Only one of them can have `handshake`.
+- No caller can use both rows, for example `"users": ["session"]` and `"users": ["job:report-writer"]`.
+
+So at most one row fits a request, and the order of the rows does not matter.
 
 ## Install and use
 

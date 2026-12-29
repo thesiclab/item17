@@ -19,14 +19,19 @@ DEPTH = 64
 MATCH_LENGTH = 4096  # the longest text a `match` can accept
 MATCH_STEPS = 128  # the most steps a `match` may need per character, so its cost grows with the body and not faster
 KEYS = {"max_bytes", "no_secrets", "query", "headers", "body"}
-LATER_BODIES = ("mcp", "rpc", "graphql")
+# The body kinds that are JSON-RPC calls: the keys for the allowed names and for the rules of their arguments.
+CALLS = {"mcp": ("tools", "arguments"), "rpc": ("methods", "params")}
+HANDSHAKE = ("initialize", "notifications/initialized", "ping", "tools/list", "server/discover")
+MCP_SESSION = "mcp-session-id"  # the one header of an MCP answer that goes back to the caller
+MCP_HEADERS = (MCP_SESSION, "mcp-protocol-version", "mcp-method", "mcp-name")
+MCP_VALUE = re.compile(r"[!-~]{1,128}")
 VALUES = {"in": set(), "match": set(), "text": set(), "int": set(), "list": {"size"}, "fields": {"more"}, "any": set()}
 HEADER = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
 OWN_HEADERS = HOP_HEADERS | {"host", "content-length", "transfer-encoding"}
 # One part of a `match`: a character or a [set], then an optional {n} or {n,m}.
 PART = re.compile(r"(?:\[\^?(?:\\[^\w\s]|[^\\\[\]^])+\]|\\[^\w\s]|[^\\\[\](){}.*+?^$|])"
                   r"(?:\{([0-9]{1,4})(?:,([0-9]{1,4}))?\})?")
-JSON_TYPE = re.compile(r'application/json(?:[ \t]*;[ \t]*charset=(?:utf-8|"utf-8"))?', re.IGNORECASE)
+JSON_TYPE = re.compile(r'application/json(-rpc)?(?:[ \t]*;[ \t]*charset=(?:utf-8|"utf-8"))?', re.IGNORECASE)
 WHOLE = re.compile(r"0|-?[1-9][0-9]{0,18}")
 PLAIN_NAME = re.compile(r"[A-Za-z0-9_.-]{1,40}")
 
@@ -49,13 +54,16 @@ def validate(rules, auth, max_body: int) -> None:
     body = rules.get("body")
     if "body" in rules and body != "any":
         if not isinstance(body, dict) or len(body) != 1:
-            raise RuleError('body: expected "any" or {"json": <value>}')
+            raise RuleError('body: expected "any" or an object with one of json, mcp or rpc')
         kind, value = next(iter(body.items()))
-        if kind in LATER_BODIES:
+        if kind == "graphql":
             raise RuleError(f"body kind {kind} is not supported yet")
-        if kind != "json":
+        if kind in CALLS:
+            _named_calls(kind, value)
+        elif kind == "json":
+            _value(value, "body")
+        else:
             raise RuleError(f"body: unknown kind {kind!r}")
-        _value(value, "body")
     limit = max_body if body == "any" else READ_BYTES
     size = rules.get("max_bytes", DEFAULT_BYTES)
     if type(size) is not int or not 1 <= size <= limit:
@@ -77,6 +85,25 @@ def validate(rules, auth, max_body: int) -> None:
             raise RuleError(f"headers.{name}: Item 17 sets this header itself")
         if name == (auth.header or "").lower() or name == "authorization" and auth.type != "none":
             raise RuleError(f"headers.{name}: the door's credential goes there")
+
+
+def _named_calls(kind: str, body) -> None:
+    names, inner = CALLS[kind]
+    keys = {names, inner} | ({"handshake"} if kind == "mcp" else set())
+    if not isinstance(body, dict) or not body.keys() <= keys or not body.keys() & (keys - {inner}):
+        raise RuleError(f"body.{kind}: expected {', '.join(sorted(keys))}")
+    if body.get("handshake", True) is not True:
+        raise RuleError(f"body.{kind}.handshake: expected true, or leave it out")
+    listed = body.get(names, [])
+    if (not isinstance(listed, list) or names in body and not listed
+            or not all(isinstance(n, str) and 1 <= len(n) <= 200 and n.isprintable() for n in listed)
+            or len(set(listed)) != len(listed)):
+        raise RuleError(f"body.{kind}.{names}: expected a nonempty list of unique names of 1–200 characters")
+    rules = body.get(inner, {})
+    if not isinstance(rules, dict) or not rules.keys() <= set(listed):
+        raise RuleError(f"body.{kind}.{inner}: expected an object with names from {names}")
+    for name, rule in rules.items():
+        _value(rule, f"body.{kind}.{inner}.{name}", depth=1)
 
 
 def _named(fields, where: str, *, text: bool = False, depth: int = 0) -> None:
@@ -161,8 +188,60 @@ def max_bytes(rules: dict) -> int:
     return rules.get("max_bytes", DEFAULT_BYTES)
 
 
-def check(rules: dict, req: Request, headers: dict[str, str]) -> None:
-    """Raise HttpError unless the row's rules allow the request. `headers` are the ones the gate will send on."""
+def header_names(rules: dict | None) -> tuple[str, ...]:
+    """The headers a row passes on besides the usual ones."""
+    if rules is None:
+        return ()
+    return (*rules.get("headers", ()), *(MCP_HEADERS if _kind(rules) == "mcp" else ()))
+
+
+def answer_headers(rules: dict | None) -> tuple[str, ...]:
+    return (MCP_SESSION,) if rules is not None and _kind(rules) == "mcp" else ()
+
+
+def _kind(rules: dict) -> str | None:
+    body = rules.get("body")
+    return next(iter(body)) if isinstance(body, dict) else None
+
+
+def _calls(rules: dict) -> dict[tuple[str, str], dict]:
+    """Every call an mcp or rpc row allows, with the rule for its arguments."""
+    kind = _kind(rules)
+    body, (names, inner) = rules["body"][kind], CALLS[kind]
+    what = "tool" if kind == "mcp" else "method"
+    calls = {(what, name): body.get(inner, {}).get(name, {"any": True}) for name in body.get(names, ())}
+    if "handshake" in body:
+        calls.update({("method", name): {"fields": {}, "more": True} for name in HANDSHAKE})
+    return calls
+
+
+def separate(a: dict | None, b: dict | None) -> bool:
+    """Whether no request can fit the rules of both rows."""
+    if a is None or b is None or _kind(a) not in CALLS or _kind(a) != _kind(b):
+        return False
+    return _calls(a).keys().isdisjoint(_calls(b))
+
+
+def choose(rows, req: Request):
+    """The row for this request out of the ones its caller may use there, and the body if that had to be read.
+
+    doors.py accepts several such rows only when `separate` holds for each two of them.
+    """
+    if len(rows) == 1:
+        return rows[0], None
+    if len(req.body) > max(max_bytes(row.rules) for row in rows):
+        raise HttpError(413, "body too large")
+    read = _read_json(req.body)
+    call = _call(_kind(rows[0].rules), read[0])[:2]
+    for row in rows:
+        if call in _calls(row.rules):
+            return row, read
+    raise _unlisted(*call)
+
+
+def check(rules: dict, req: Request, headers: dict[str, str], read: tuple[object, str] | None = None) -> None:
+    """Raise HttpError unless the row's rules allow the request. `headers` are the ones the gate will send on, and
+    `read` is the body when `choose` read it."""
     if len(req.body) > max_bytes(rules):
         raise HttpError(413, "body too large")
     query, body, no_secrets = rules.get("query", {}), rules.get("body"), "no_secrets" in rules
@@ -181,12 +260,54 @@ def check(rules: dict, req: Request, headers: dict[str, str]) -> None:
     elif body != "any":
         if req.header_all("content-encoding"):
             raise HttpError(403, "Content-Encoding is not allowed")
-        if not JSON_TYPE.fullmatch(headers.get("content-type", "")):
+        kind = _kind(rules)
+        json_type = JSON_TYPE.fullmatch(headers.get("content-type", ""))
+        if not json_type or json_type[1] and kind != "rpc":
             raise HttpError(403, "Content-Type must be application/json in UTF-8")
-        doc, texts = _read_json(req.body)
+        doc, texts = read or _read_json(req.body)
         if no_secrets:
             _refuse_secrets(texts, "body")
-        _check_value(_ready(body["json"]), doc, "body")
+        if kind == "json":
+            _check_value(_ready(body["json"]), doc, "body")
+        else:
+            what, name, given, where = _call(kind, doc)
+            rule = _calls(rules).get((what, name))
+            if rule is None:
+                raise _unlisted(what, name)
+            _check_value(_ready(rule), given, where)
+            if kind == "mcp":
+                _check_mcp_headers(headers, doc["method"], name if what == "tool" else None)
+
+
+def _plain(name: str) -> bool:
+    """Whether a name the caller made up can be repeated in a refusal, which is logged."""
+    return PLAIN_NAME.fullmatch(name) is not None and not secret_shaped(name)
+
+
+def _unlisted(what: str, name: str) -> HttpError:
+    return HttpError(403, f"{what} {name} is not allowed" if _plain(name) else f"this {what} is not allowed")
+
+
+def _call(kind: str, doc) -> tuple[str, str, object, str]:
+    """What a JSON-RPC message calls: "tool" or "method", its name, its arguments and where they are."""
+    if isinstance(doc, list):
+        raise HttpError(403, "a batch of calls is not allowed")
+    _check_value(MESSAGE, doc, "body")
+    if "id" in doc and type(doc["id"]) is not int and not (isinstance(doc["id"], str) and len(doc["id"]) <= 128):
+        raise HttpError(403, "body.id must be a whole number or a text of at most 128 characters")
+    method, params = doc["method"], doc.get("params", {})
+    if kind == "mcp" and method == "tools/call":
+        _check_value(TOOL_CALL, params, "body.params")
+        return "tool", params["name"], params.get("arguments", {}), "body.params.arguments"
+    return "method", method, params, "body.params"
+
+
+def _check_mcp_headers(headers: dict[str, str], method: str, tool: str | None) -> None:
+    for name in MCP_HEADERS:
+        if name in headers and not MCP_VALUE.fullmatch(headers[name]):
+            raise HttpError(403, f"headers.{name} does not have an allowed value")
+    if headers.get("mcp-method", method) != method or headers.get("mcp-name", tool) != tool:
+        raise HttpError(403, "the MCP headers and the body name different calls")
 
 
 def _refuse_secrets(texts: str, where: str) -> None:
@@ -286,12 +407,17 @@ def _ready(rule: dict) -> dict:
     return rule
 
 
+OPTIONAL = {"any": True, "optional": True}
+MESSAGE = _ready({"fields": {"jsonrpc": {"in": ["2.0"]}, "method": {"text": 200}, "id": OPTIONAL, "params": OPTIONAL}})
+TOOL_CALL = _ready({"fields": {"name": {"text": 200}, "arguments": OPTIONAL,
+                               "_meta": {"fields": {}, "more": True, "optional": True}}})
+
+
 def _check_fields(rule: dict, given: dict, where: str, *, text: bool = False) -> None:
     fields, folded = rule["fields"], rule["folded"]
     for name in given:
         if name not in fields and (folded is None or name.casefold() in folded):
-            # The caller made this name up, and refusals are logged.
-            shown = f"{where}.{name}" if PLAIN_NAME.fullmatch(name) and not secret_shaped(name) else f"a field in {where}"
+            shown = f"{where}.{name}" if _plain(name) else f"a field in {where}"
             raise HttpError(403, f"{shown} is not allowed")
     for name in rule["required"]:
         if name not in given:

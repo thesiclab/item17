@@ -65,6 +65,9 @@
 - `rules` is now a reserved word under `[routes.<door>]` in a job file and is refused, because job rules are not
   supported yet. An adapter parameter with that name needs a new name before the update
   ([#294](https://github.com/thesiclab/item17/issues/294)).
+- A door row's `rules` can allow named MCP tools or JSON-RPC methods, with rules for their arguments. Rows with
+  different tiers can share one method and path when no request fits both. MCP rows pass on the session headers. See
+  `docs/doors.md` ([#294](https://github.com/thesiclab/item17/issues/294)).
 
 ## 0.4.0 (2026-12-22)
 

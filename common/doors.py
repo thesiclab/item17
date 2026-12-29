@@ -216,6 +216,13 @@ def _rows_overlap(a: DoorRow, b: DoorRow) -> bool:
     return _segments_fit(x, y)
 
 
+def _share_caller(a: DoorRow, b: DoorRow) -> bool:
+    def jobs(row):
+        return {u for u in row.users if u == "jobs" or u.startswith("job:")}
+
+    return bool(set(a.users) & set(b.users)) or any("jobs" in x.users and jobs(y) for x, y in ((a, b), (b, a)))
+
+
 def parse(doc, source: str = "door", *, installed: bool = False) -> Door:
     optional = {"test", "enrollment_id", "template"} if installed else {"test"}
     _keys(doc, {"v", "door", "service", "account", "upstream", "auth", "users", "rows"},
@@ -279,8 +286,10 @@ def parse(doc, source: str = "door", *, installed: bool = False) -> Door:
                 raise DoorError(f"{rid}.rules: {e}") from None
         row = DoorRow(rid, methods, path.get("exact"), path.get("prefix"), tier, audience, path.get("pattern"),
                       value.get("rules"))
-        if any(_rows_overlap(row, previous) for previous in rows):
-            raise DoorError(f"{rid}: overlapping method and path rows")
+        for previous in rows:
+            if (_rows_overlap(row, previous) and _share_caller(row, previous)
+                    and not request_rules.separate(row.rules, previous.rules)):
+                raise DoorError(f"{rid}: overlapping method and path rows: a request could fit {previous.id} too")
         rows.append(row)
     test = None
     if "test" in doc:

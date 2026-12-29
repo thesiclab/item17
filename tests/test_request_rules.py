@@ -168,6 +168,78 @@ class RequestRules(unittest.TestCase):
             ("application/json; charset=utf-16", 403), ("application/json, text/plain", 403)))
         self.assertEqual(status({"body": {"json": {"any": True}}}, body=b"{}", sent=[("content-encoding", "gzip")]), 403)
 
+    def test_mcp_allows_only_listed_tools_with_their_arguments(self):
+        rules = {"body": {"mcp": {"tools": ["search", "create"],
+                                  "arguments": {"create": {"fields": {"n": {"int": [1, 9]}}}}}}}
+
+        def call(params, **more):
+            return json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params, **more}).encode()
+
+        self.outcomes(lambda b: status(rules, body=b), (
+            (call({"name": "search"}), 200), (call({"name": "search", "arguments": {"any": ["thing"]}}), 200),
+            (call({"name": "create", "arguments": {"n": 5}, "_meta": {"progressToken": 1}}, id="a"), 200),
+            (call({"name": "create", "arguments": {"n": 10}}), 403), (call({"name": "create"}), 403),
+            (call({"name": "create", "arguments": {"n": 5, "x": 1}}), 403), (call({"name": "delete"}), 403),
+            (call({"name": "Search"}), 403), (call({"name": ["search"]}), 403), (call({}), 403), (call(None), 403),
+            (call({"name": "search", "tool": "delete"}), 403), (call({"name": "search"}, method="tools/list"), 403),
+            (call({"name": "search"}, method="search"), 403), (call({"name": "search"}, method="resources/read"), 403)))
+
+    def test_mcp_handshake(self):
+        def result(method, body, **more):
+            message = {"jsonrpc": "2.0", "method": method, **more}
+            return status({"body": {"mcp": body}}, body=json.dumps(message).encode())
+
+        for method in ("initialize", "notifications/initialized", "ping", "tools/list", "server/discover"):
+            with self.subTest(method=method):
+                self.assertEqual(result(method, {"handshake": True}), 200)
+                self.assertEqual(result(method, {"handshake": True}, id=1, params={"a": 1}), 200)
+                self.assertEqual(result(method, {"handshake": True}, params=[]), 403)
+                self.assertEqual(result(method, {"tools": [method]}), 403)
+        for method in ("resources/list", "tools/call", "Initialize"):
+            with self.subTest(method=method):
+                self.assertEqual(result(method, {"handshake": True}, params={"name": "ping"}), 403)
+
+    def test_rpc_allows_only_listed_methods_with_their_params(self):
+        rules = {"body": {"rpc": {"methods": ["get", "create", "tools/call"],
+                                  "params": {"create": {"fields": {"n": {"int": [1, 9]}}}}}}}
+        message = {"jsonrpc": "2.0", "id": 1, "method": "get"}
+        self.outcomes(lambda m: status(rules, body=json.dumps(m).encode()), (
+            (message, 200), ({**message, "params": [1]}, 200),
+            ({**message, "method": "create", "params": {"n": 1}}, 200),
+            ({**message, "method": "tools/call"}, 200), ({**message, "method": "create", "params": {"n": 0}}, 403),
+            ({**message, "method": "create"}, 403), ({**message, "method": "delete"}, 403)))
+        for kind, want in (("application/json-rpc", 200), ("application/json-rpc; charset=utf-8", 200),
+                           ("text/plain", 403)):
+            with self.subTest(kind=kind):
+                self.assertEqual(status(rules, body=json.dumps(message).encode(), headers={"content-type": kind}), want)
+        self.assertEqual(status({"body": {"json": {"any": True}}}, body=b"{}",
+                                headers={"content-type": "application/json-rpc"}), 403)
+
+    def test_a_call_is_one_plain_json_rpc_message(self):
+        message = {"jsonrpc": "2.0", "id": 1, "method": "ping"}
+        for rules in ({"body": {"mcp": {"handshake": True}}}, {"body": {"rpc": {"methods": ["ping"]}}}):
+            self.outcomes(lambda m: status(rules, body=json.dumps(m).encode()), (
+                (message, 200), ({**message, "id": "x" * 128}, 200), ([message], 403), ([], 403), ("ping", 403),
+                ({**message, "id": "x" * 129}, 403), ({**message, "id": True}, 403), ({**message, "id": None}, 403),
+                ({**message, "id": 1.5}, 403), ({**message, "id": {}}, 403), ({**message, "jsonrpc": "1.0"}, 403),
+                ({"method": "ping"}, 403), ({"jsonrpc": "2.0", "id": 1, "result": {}}, 403),
+                ({**message, "Method": "x"}, 403)))
+            self.assertEqual(status(rules, body=b'{"jsonrpc":"2.0","method":"x","method":"ping"}'), 400)
+
+    def test_mcp_headers_are_plain_and_agree_with_the_body(self):
+        rules = {"body": {"mcp": {"handshake": True, "tools": ["search"]}}}
+        tool = b'{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"search"}}'
+        ping = b'{"jsonrpc":"2.0","id":1,"method":"ping"}'
+        for body, headers, want in (
+            (tool, {"mcp-session-id": "x" * 128, "mcp-protocol-version": "2025-06-18"}, 200),
+            (tool, {"mcp-method": "tools/call", "mcp-name": "search"}, 200), (ping, {"mcp-method": "ping"}, 200),
+            (tool, {"mcp-session-id": "x" * 129}, 403), (tool, {"mcp-session-id": "a b"}, 403),
+            (tool, {"mcp-protocol-version": ""}, 403), (tool, {"mcp-method": "ping"}, 403),
+            (tool, {"mcp-name": "other"}, 403), (ping, {"mcp-name": "search"}, 403),
+        ):
+            with self.subTest(headers=headers):
+                self.assertEqual(status(rules, body=body, headers=JSON | headers), want)
+
     def test_refusal_names_the_field_but_not_a_name_that_could_be_a_secret(self):
         rules = {"body": {"json": {"fields": {}}}}
         for name, shown in (("note", True), ("ghp_" + "A1b2C3d4E5" * 3, False), ("two words", False)):

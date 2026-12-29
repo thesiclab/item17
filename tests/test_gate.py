@@ -350,6 +350,66 @@ class TestGate(unittest.TestCase):
         self.assertEqual(gate_request(self.gate, "POST", "", raw=head.encode())[0], 413)
         self.assertEqual(self.up.seen, [])
 
+    def share_path(self):
+        """Two tiers on one path: reports-look is free, reports-make needs a touch. A job may only look."""
+        doc = json.loads(json.dumps(self.door.doc))
+        base = {"methods": ["POST"], "path": {"exact": "/mcp"}}
+        doc["rows"] += [
+            {**base, "id": "reports-look", "tier": "free",
+             "rules": {"max_bytes": 200, "body": {"mcp": {"handshake": True, "tools": ["look"]}}}},
+            {**base, "id": "reports-make", "tier": "touch", "users": ["session"], "rules": {
+                "max_bytes": 400,
+                "body": {"mcp": {"tools": ["make"], "arguments": {"make": {"fields": {"n": {"any": True}}}}}}}}]
+        self.catalog["reports"] = doors.parse(doc)
+        self.token = self.mint.mint_for(self.job, self.job.unit)
+        return self.mint.handle_request(self.uid, {"op": "issue"})["token"]
+
+    def call(self, token, tool, arguments=None, **headers):
+        body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                           "params": {"name": tool, "arguments": arguments or {}}}).encode()
+        headers = {"Content-Type": "application/json", **{k.replace("_", "-"): v for k, v in headers.items()}}
+        return self.request(token, "/reports/mcp", "POST", body=body, headers=headers), body
+
+    def test_the_body_picks_the_row_and_its_tier(self):
+        session = self.share_path()
+        waiting = {"verdict": "needs_touch", "request": "test-approval", "link": "https://example.invalid/approve"}
+
+        def decisions(row, *args, **kwargs):
+            return {"verdict": "allow"} if row[1] == "free" else waiting
+
+        with patch.object(door_wire, "decide", side_effect=decisions) as decide:
+            (status, _, _), body = self.call(session, "look")
+            self.assertEqual((status, self.up.seen.pop()["body"]), (200, body))
+            self.assertEqual(self.call(session, "make", {"n": 1})[0][0], 423)
+            self.assertEqual([c.args[0] for c in decide.call_args_list],
+                             [("reports-look", "free"), ("reports-make", "touch")])
+            decide.reset_mock()
+            for token, tool, arguments, want in (
+                (session, "drop", {}, 403), (session, "make", {"x": 1}, 403), (session, "look", {"n": "x" * 200}, 413),
+                (session, "make", {"n": "x" * 400}, 413), (self.token, "make", {"n": 1}, 403),
+            ):
+                with self.subTest(tool=tool, want=want):
+                    self.assertEqual(self.call(token, tool, arguments)[0][0], want)
+            self.assertEqual(self.request(session, "/reports/mcp", "POST")[0], 400)
+            decide.assert_not_called()
+        self.assertEqual(self.up.seen, [])
+        self.assertEqual(self.call(self.token, "look")[0][0], 200)
+
+    def test_mcp_session_headers_pass_both_ways_only_on_mcp_rows(self):
+        self.share_path()
+        answer = {"Mcp-Session-Id": "session-2", "X-Other": "dropped"}
+        self.up.routes["/reports"] = (200, answer, b"{}")
+        (status, headers, _), _ = self.call(self.token, "look", Mcp_Session_Id="session-1",
+                                            MCP_Protocol_Version="2025-06-18", X_Other="dropped")
+        self.assertEqual((status, headers["mcp-session-id"]), (200, "session-2"))
+        self.assertNotIn("x-other", headers)
+        sent = self.up.seen.pop()["headers"]
+        self.assertEqual((sent["mcp-session-id"], sent["mcp-protocol-version"]), ("session-1", "2025-06-18"))
+        self.assertNotIn("x-other", sent)
+        _, headers, _ = self.request(path="/reports/publish", method="POST", headers={"Mcp-Session-Id": "session-1"})
+        self.assertNotIn("mcp-session-id", headers)
+        self.assertNotIn("mcp-session-id", self.up.seen.pop()["headers"])
+
     def test_blocks_unexpected_gateway_listener_before_sending_pass(self):
         self.gate.agw_uid = self.uid + 1
         self.assertEqual(self.request()[0], 502)

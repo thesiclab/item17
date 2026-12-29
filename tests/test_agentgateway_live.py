@@ -65,6 +65,15 @@ def shapes():
                                  for method, user in (("GET", "job:reporter"), ("POST", "session"))]})
 
 
+def shared():
+    """Two rows on one path: the job may use one, the session both."""
+    return doors.parse({"v": 2, "door": "shared", "service": "shared", "account": "reader", "auth": {"type": "none"},
+                        "users": ["session", "job:reporter"], "upstream": "unix:/run/fixture/shared.sock",
+                        "rows": [{"id": f"shared-{tool}", "methods": ["POST"], "path": {"exact": "/mcp"}, "tier": "free",
+                                  "users": users, "rules": {"body": {"mcp": {"tools": [tool]}}}}
+                                 for tool, users in (("look", ["session", "job:reporter"]), ("make", ["session"]))]})
+
+
 @unittest.skipUnless(BIN.is_file() and os.access(BIN, os.X_OK), "fetch the pinned agentgateway binary to run the live hop")
 class TestAgentgatewayLive(unittest.TestCase):
     @classmethod
@@ -92,7 +101,7 @@ class TestAgentgatewayLive(unittest.TestCase):
         raw = [reports_door({"type": "bearer", "credential": "bearer-seal"}),
                alternative("header", {"type": "header", "credential": "header-seal", "header": "X-Sample", "prefix": "Key "}),
                alternative("query", {"type": "query", "credential": "query-seal", "param": "key"}),
-               alternative("public", {"type": "none"}), shapes()]
+               alternative("public", {"type": "none"}), shapes(), shared()]
         cls.catalog = {door.name: replace(door, upstream=f"unix:{socket_path}") for door in raw}
         cls.catalog["header"] = doors.parse(dict(cls.catalog["header"].doc,
                                                 upstream=f"https://127.0.0.1:{tls_server.server_address[1]}"))
@@ -102,7 +111,7 @@ class TestAgentgatewayLive(unittest.TestCase):
         for seal in ("bearer", "header", "query"):
             (cls.tmp / f"{seal}-seal").write_text(f"fixture-{seal}")
         cls.job = reporter()
-        cls.job.routes["shapes"] = {}
+        cls.job.routes["shapes"] = cls.job.routes["shared"] = {}
         cls.uid = cls.job.uid = os.getuid() or cls.job.uid
         cls.manifests = {cls.job.job_class: cls.job}
         idx = ManifestIndex(cls.manifests)
@@ -228,6 +237,17 @@ class TestAgentgatewayLive(unittest.TestCase):
                     self.assertEqual(self.gateway(f"/shapes{path}", self.token)[0], 403)
                     self.assertIn(gate_request(self.gate, "GET", f"/shapes{path}", self.token)[0], (400, 404))
             self.assertEqual(self.seen, [])
+
+    def test_two_rows_on_one_path_both_reach_the_service(self):
+        session = self.mint.handle_request(self.uid, {"op": "issue"})["token"]
+        for token, tool, want in ((session, "look", 200), (session, "make", 200), (self.token, "look", 200),
+                                  (self.token, "make", 403), (session, "drop", 403)):
+            with self.subTest(tool=tool, want=want):
+                body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tool}}).encode()
+                self.assertEqual(gate_request(self.gate, "POST", "/shared/mcp", token, body=body,
+                                              headers={"Content-Type": "application/json"})[0], want)
+                self.assertEqual([seen[3] for seen in self.seen], [body] if want == 200 else [])
+                self.seen.clear()
 
     def test_gateway_refuses_old_config_after_door_change(self):
         old = self.catalog["reports"]

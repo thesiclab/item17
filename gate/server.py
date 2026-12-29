@@ -149,6 +149,8 @@ class Gate:
         self.relay_uid = relay_uid
 
     def authorize(self, req: Request, uid: int):
+        """Check everything but the content. Returns the rows this caller may use for the method and path; when there
+        are several, request_rules.choose finds the one for the request's body."""
         toks = req.header_all(paths.TOKEN_HEADER)
         if len(toks) != 1 or paths.TOKEN_HEADER in connection_headers(req.headers):
             raise HttpError(401, f"exactly one {paths.TOKEN_HEADER_NAME} required")
@@ -174,8 +176,8 @@ class Gate:
         door = self.catalog().get(name)
         if door is None:
             raise HttpError(404, "no such door")
-        row = next((r for r in door.rows if r.matches(req.method, inner)), None)
-        if row is None:
+        rows = [r for r in door.rows if r.matches(req.method, inner)]
+        if not rows:
             raise HttpError(404, "no matching door row")
         if name not in tokens.scopes(claims):
             raise HttpError(403, "door not in pass scope")
@@ -210,10 +212,10 @@ class Gate:
             current = tokens.door_context(door, cls, grant)
         except doors.DoorError:
             raise HttpError(403, "installed grant no longer admits the selected rows") from None
-        if (row.id not in signed["rows"] or row.id not in current["rows"]
-                or not tokens.same_params(signed["params"], current["params"])):
+        rows = [r for r in rows if r.id in signed["rows"] and r.id in current["rows"]]
+        if not rows or not tokens.same_params(signed["params"], current["params"]):
             raise HttpError(403, "row or parameters not granted by both pass and installed grant")
-        return claims, door, row, revision, toks[0]
+        return claims, door, rows, revision, toks[0]
 
     def _send(self, req: Request, headers: dict[str, str], token: str, sent: Callable[[], None]):
         c = http.client.HTTPConnection(*self.agw, timeout=self.timeout)
@@ -231,7 +233,7 @@ class Gate:
             raise
 
     def forward(self, conn: socket.socket, req: Request, headers: dict[str, str], token: str,
-                sent: Callable[[], None]) -> int:
+                sent: Callable[[], None], more_headers: tuple[str, ...] = ()) -> int:
         try:
             c, resp = self._send(req, headers, token, sent)
         except ListenerNotAgw:
@@ -242,7 +244,7 @@ class Gate:
             return 502
         try:
             out = [(paths.HOP_HEADER_NAME, "agentgateway")]
-            out.extend((h, v) for h in RESPONSE_HEADERS if (v := resp.getheader(h)) is not None)
+            out.extend((h, v) for h in (*RESPONSE_HEADERS, *more_headers) if (v := resp.getheader(h)) is not None)
             if (resp.getheader("content-type") or "").partition(";")[0] == "text/event-stream":
                 conn.sendall(response_head(resp.status, out))
                 sent = 0
@@ -289,8 +291,8 @@ class Gate:
             # Only an authorized call to a door that raises its limit may send a large body. authorize runs again after
             # the upload, so a grant removed meanwhile still denies it.
             nonlocal slot
-            _, door, row, _, _ = self.authorize(head, uid)
-            if size > (door.max_body if row.rules is None else request_rules.max_bytes(row.rules)):
+            _, door, rows, _, _ = self.authorize(head, uid)
+            if size > max(door.max_body if r.rules is None else request_rules.max_bytes(r.rules) for r in rows):
                 return 0
             slot = self.large.acquire(blocking=False)
             if not slot:
@@ -299,11 +301,15 @@ class Gate:
 
         try:
             req = read_request(conn, MAX_BODY, larger)
-            claims, door, row, revision, token = self.authorize(req, uid)
+            claims, door, rows, revision, token = self.authorize(req, uid)
+            try:
+                row, read = request_rules.choose(rows, req)
+            except HttpError as e:
+                raise HttpError(e.status, f"door {door.name}: {e.msg}") from None
             hop = connection_headers(req.headers)
             credential_header = (door.auth.header or "").lower()
-            listed = (row.rules or {}).get("headers", ())
-            headers = {h: v for h in (*REQUEST_HEADERS, *listed) if h not in hop and h != credential_header
+            passed = (*REQUEST_HEADERS, *request_rules.header_names(row.rules))
+            headers = {h: v for h in passed if h not in hop and h != credential_header
                        and (v := req.header(h)) is not None}
             if door.doc.get("api_mode") == "anthropic_messages":
                 headers["anthropic-version"] = (req.header("anthropic-version") if "anthropic-version" not in hop
@@ -312,7 +318,7 @@ class Gate:
                     headers["anthropic-beta"] = beta
             if row.rules is not None:
                 try:
-                    request_rules.check(row.rules, req, headers)
+                    request_rules.check(row.rules, req, headers, read)
                 except HttpError as e:
                     raise HttpError(e.status, f"door {door.name}, row {row.id}: {e.msg}") from None
             params = claims["tctx"][door.name]["params"]
@@ -336,7 +342,7 @@ class Gate:
             if verdict != "allow":
                 raise HttpError(403, "door approval denied")
             conn.settimeout(self.timeout)
-            status = self.forward(conn, req, headers, token, free_slot)
+            status = self.forward(conn, req, headers, token, free_slot, request_rules.answer_headers(row.rules))
             self.log.event("pass", uid=uid, cls=tokens.job_class(claims), row=row.id, status=status,
                            txn=claims.get("txn"))
         except HttpError as e:
