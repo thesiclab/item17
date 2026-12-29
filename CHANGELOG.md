@@ -47,6 +47,14 @@
   `[operator] job_code_dirs`. A refusal names the setting. Uninstall accepts changes to these settings and to `[sas]`
   and `[credentials]`. An update, and its undo, stop before any change when that version cannot read the installed
   `site.toml`. See `docs/trailcam-native.md` ([#290](https://github.com/thesiclab/item17/issues/290)).
+- A `[classes.state_binds]` folder follows the same rule as `release_data_binds`: it cannot hold the operator's home or
+  a forbidden path. The same rule holds for each `[operator] job_code_dirs` entry, so list a folder inside the home,
+  not the home itself.
+- An update reads the installed jobs and doors with the new version first. When it cannot read one, it stops before any
+  change and names each one with the reason. The undo of an update now shows the reasons too.
+- `[classes] read_everything_hidden` accepts paths that start with `~`, like the other path settings.
+- Removing a job class deletes the groups it was installed with, also when `[classes] queue_names` changed since then.
+- After an update, uninstall checks the version file like the other installed files.
 - `item17-native install --prefix NAME` installs under a site's own name instead of `trailcam`, and the `item17`
   commands find that install. See `docs/trailcam-native.md` ([#167](https://github.com/thesiclab/item17/issues/167)).
 - The install command that `newjob` prints names the install with `--prefix`, so it also works for a site's own name

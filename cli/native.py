@@ -720,6 +720,39 @@ info 'TEST: empty native pipe restored'
     return b
 
 
+# Lists the installed jobs and doors that the code in folder $1 cannot read, with each reason on stderr. One such file
+# stops every door. Jobs come first: a door cannot be removed while a job uses it.
+UNREADABLE = r'''
+unreadable() {
+    ITEM17_SITE="$ROOT$SITE_CONFIG" "${NATIVE_SIM_PY:-$NATIVE_PY}" -IB -c '
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from common import config, doors
+from manifest import schema
+try:
+    config.site()
+except config.SiteError as e:
+    sys.exit(str(e))
+def refused(kind, path, error):
+    print(kind, path.stem)
+    print(f"{kind} {path.stem}: {error}", file=sys.stderr)
+for path in sorted(Path(sys.argv[2]).glob("*.toml")):
+    try:
+        schema.load(path)
+    except schema.ManifestError as e:
+        refused("job", path, e)
+for path in sorted(Path(sys.argv[3]).glob("*.json")):
+    if not path.name.endswith(".probe.json"):
+        try:
+            doors.loads(path.read_bytes(), installed=True)
+        except doors.DoorError as e:
+            refused("door", path, e)
+' "$1" "$ROOT$JOBS" "$ROOT$DOORS"
+}
+'''
+
+
 def build_refresh(s, repo, root, gid, release_version):
     """Replace the host software of an installed profile in place; doors, seals, classes and settings stay."""
     state = root / native_state(s).lstrip("/")
@@ -751,10 +784,13 @@ def build_refresh(s, repo, root, gid, release_version):
     # The install undo is rewritten too, so a later uninstall also removes what this release added.
     undo = build_install(s, repo, gid, b"", site_config=None, release_version=release_version)
     b.var("INSTALL_UNDO_TEXT", undo.undo_script().replace("@TS@", match[1]))
-    b.checks += r'''
+    b.checks += UNREADABLE + r'''
 check 'active install record' test -f "$STATE/current"
 check 'install undo record' test -f "$STATE/undo-native-install-$INSTALL_TS.sh"
+unread=$(unreadable "$HERE/payload$LIB_NATIVE") || die 'could not check the site settings, jobs and doors with the new version; nothing was changed'
+[[ -z "$unread" ]] || die "the new version cannot read these jobs or doors; remove them first: ${unread//$'\n'/, } (nothing was changed)"
 '''
+    b.undo_prelude += UNREADABLE
     b.plan = [f"Refresh the Item 17 host software in $LIB_NATIVE from {old} to $NEW_VERSION.",
               "Keep doors, seals, job classes, moved keys, approvals and settings as they are.",
               "Add $UNIT_DIR/$PROVIDER_RELAY (started only when a provider door is added).",
@@ -782,9 +818,10 @@ printf '%s\n' "$NEW_VERSION" >"$ROOT$ETC/release-version"
 # The uninstall compares these records: replace only what this update wrote, the framework and the version file.
 { tr '\0' '\n' <"$STATE/paths-$INSTALL_TS" | awk -v lib="$ROOT$LIB_NATIVE" -v version="$ROOT$ETC/release-version" \
       '{ p = $0; sub(/^[^:]*:[^:]*:/, "", p); if (p != lib && p != version && index(p, lib "/") != 1) print }'
-  find "$ROOT$LIB_NATIVE" "$ROOT$ETC/release-version" -printf '%y:%m:%p\n'; } | LC_ALL=C sort | tr '\n' '\0' >"$STATE/paths-$INSTALL_TS.new"
+  printf 'f:644:%s\n' "$ROOT$ETC/release-version"
+  find "$ROOT$LIB_NATIVE" -printf '%y:%m:%p\n'; } | LC_ALL=C sort | tr '\n' '\0' >"$STATE/paths-$INSTALL_TS.new"
 mv -- "$STATE/paths-$INSTALL_TS.new" "$STATE/paths-$INSTALL_TS"
-{ awk '{print $2}' "$STATE/payload-$INSTALL_TS.sha256"; printf "$ROOT%s\n" "${NFILES[@]}"; } | LC_ALL=C sort -u \
+{ awk '{print $2}' "$STATE/payload-$INSTALL_TS.sha256"; printf "$ROOT%s\n" "${NFILES[@]}" "$ETC/release-version"; } | LC_ALL=C sort -u \
     | xargs -d '\n' sha256sum -- >"$STATE/payload-$INSTALL_TS.sha256.new"
 mv -- "$STATE/payload-$INSTALL_TS.sha256.new" "$STATE/payload-$INSTALL_TS.sha256"
 '''
@@ -800,30 +837,7 @@ SAVE="$STATE/refresh-$TS.before"
 [[ -f "$SAVE/applied" ]] || exit 0
 say "Return the Item 17 host software to the copy saved before the refresh."
 if [[ ${ITEM17_ROLLBACK:-} != 1 ]]; then
-    # One job or door file the older version cannot read stops every door, so the saved code reads each one first.
-    # Jobs come first in the list: a door cannot be removed while a job uses it.
-    unread=$(ITEM17_SITE="$ROOT$SITE_CONFIG" "${NATIVE_SIM_PY:-$NATIVE_PY}" -IB -c '
-import sys
-from pathlib import Path
-sys.path.insert(0, sys.argv[1])
-from common import config, doors
-from manifest import schema
-try:
-    config.site()
-except config.SiteError as e:
-    sys.exit(str(e))
-for path in sorted(Path(sys.argv[2]).glob("*.toml")):
-    try:
-        schema.load(path)
-    except schema.ManifestError:
-        print("job", path.stem)
-for path in sorted(Path(sys.argv[3]).glob("*.json")):
-    if not path.name.endswith(".probe.json"):
-        try:
-            doors.loads(path.read_bytes(), installed=True)
-        except doors.DoorError:
-            print("door", path.stem)
-' "$SAVE/fw" "$ROOT$JOBS" "$ROOT$DOORS") || die 'could not check the site settings, jobs and doors with the saved version; nothing was changed'
+    unread=$(unreadable "$SAVE/fw") || die 'could not check the site settings, jobs and doors with the saved version; nothing was changed'
     [[ -z "$unread" ]] || die "the saved version cannot read these jobs or doors; remove them first: ${unread//$'\n'/, } (nothing was changed)"
     confirm
 fi

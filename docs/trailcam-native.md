@@ -67,7 +67,9 @@ read_everything = ["backup"]
 
 The installer sets everything else, such as the ports; the name and prefix come from [`--prefix`](#your-own-name). It refuses a file that changes one of those, or that has a wrong value, names the setting and changes nothing.
 
-The same settings can be changed later in `/etc/<prefix>/site.toml`; the next `klass add` uses them. An update keeps the file as it is, and so does the undo of an update. Both stop before any change when their version cannot read the file.
+The same settings can be changed later in `/etc/<prefix>/site.toml`; the next `klass add` uses them. An update keeps the file as it is, and so does the undo of an update. Both stop before any change when their version cannot read the file or an installed job or door. They name each such job and door with the reason, so you can remove it with the version that is still installed.
+
+A `job_code_dirs` entry cannot be or hold the operator's home, `/`, or a path no job may bind, such as those in `forbidden_bind_paths`. List a folder inside the home instead.
 
 ## Your own name
 
