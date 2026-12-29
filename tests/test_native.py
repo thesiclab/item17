@@ -22,7 +22,9 @@ REPO = Path(__file__).resolve().parents[1]
 OPERATOR = "nobody"
 SITE = (REPO / "templates/install/trailcam-native.toml").read_text().replace("@OPERATOR@", OPERATOR).replace(
     "@PREFIX@", "trailcam").replace("[operator]", """[operator]
-job_code_dirs = ["/srv/jobs", "/home/nobody/jobs"]""") + """
+job_code_dirs = ["/srv/jobs", "/home/nobody/jobs"]
+max_connections = 16
+requests_per_minute = 120""") + """
 [network]
 ingress_cidrs = ["127.0.0.1/32", "192.0.2.10/32"]
 lan_cidrs = ["192.0.2.0/24"]

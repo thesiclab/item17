@@ -71,6 +71,8 @@ SCHEMA: dict[str, dict[str, tuple[str, Any]]] = {
         "home": ("path", "/home/operator"),
         "session_units": ("unitlist", ["session-*.scope", "tmux-spawn-*.scope"]),
         "allowed_user_units": ("unitlist", []),
+        "max_connections": ("int", 4),          # what the session may have open at the gate at once, at most 32
+        "requests_per_minute": ("int", 60),     # at most 600
         "protected_paths": ("pathlist", ["~/.claude/settings.json", "~/.claude/hooks", "~/.ssh", "~/bin"]),
         "protected_parents": ("pathlist", ["~", "~/.claude", "~/.config"]),
         "job_code_dirs": ("pathlist", ["/srv/jobs"]),
@@ -312,6 +314,9 @@ def parse(doc: dict, source: str = "site.toml") -> "Site":
         op[key] = [_expand(p, home) for p in op[key]]
     op["job_code_dirs"] = [os.path.normpath("/" + p.lstrip("/")) for p in op["job_code_dirs"]]
     out["classes"]["read_everything_hidden"] = [_expand(p, home) for p in out["classes"]["read_everything_hidden"]]
+    for key, most in (("max_connections", 32), ("requests_per_minute", 600)):
+        if not 1 <= op[key] <= most:
+            raise SiteError(f"{source}: operator.{key} must be from 1 to {most}")
     if op["host_label"] is None:
         op["host_label"] = s["name"]
     approve = out["approve"]

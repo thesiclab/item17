@@ -410,6 +410,11 @@ def caps_from_manifests(path: str) -> dict[int, tuple[int, int]]:
     return {m.uid: (m.max_connections, m.requests_per_minute) for m in load_dir(path).values()}
 
 
+def session_caps() -> dict[int, tuple[int, int]]:
+    uid, operator = _operator_uid(), config.site().data["operator"]
+    return {} if uid is None else {uid: (operator["max_connections"], operator["requests_per_minute"])}
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog=f"{paths.PREFIX}-gate")
     ap.add_argument("--socket", default=paths.GATE_SOCKET)
@@ -426,7 +431,7 @@ def main(argv=None) -> int:
     except KeyError:
         ap.error(f"missing {paths.PREFIX}-agw user")
     gate = Gate(KeysetCache(a.jwks).get, (host, int(port)), agw_uid=agw_uid,
-                caps=Caps(per_uid=caps_from_manifests(a.manifests)),
+                caps=Caps(per_uid=caps_from_manifests(a.manifests) | session_caps()),
                 catalog=lambda: doors.load_dir(a.doors_dir), index=lambda: ManifestIndex.from_dir(a.manifests))
     serve(gate, a.socket)
     return 0

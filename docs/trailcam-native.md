@@ -48,7 +48,7 @@ Uninstall uses the installed native tool, without downloading anything. Review i
 
 ## Site settings
 
-`item17-native install --site FILE` installs with your own site file. Start from `templates/install/trailcam-native.toml` with its two placeholders filled in. The file and its folders must belong to root, and no one else may be able to write to them. You can change `[network]`, `[classes]`, `[jobs_store]`, `[credentials]`, `[approve]`, `[sas]` and `job_code_dirs` in `[operator]`:
+`item17-native install --site FILE` installs with your own site file. Start from `templates/install/trailcam-native.toml` with its two placeholders filled in. The file and its folders must belong to root, and no one else may be able to write to them. You can change `[network]`, `[classes]`, `[jobs_store]`, `[credentials]`, `[approve]`, `[sas]` and `job_code_dirs`, `max_connections` and `requests_per_minute` in `[operator]`:
 
 ```toml
 [operator]
@@ -68,6 +68,8 @@ read_everything = ["backup"]
 The installer sets everything else, such as the ports; the name and prefix come from [`--prefix`](#your-own-name). It refuses a file that changes one of those, or that has a wrong value, names the setting and changes nothing.
 
 The same settings can be changed later in `/etc/<prefix>/site.toml`; the next `klass add` uses them. An update keeps the file as it is, and so does the undo of an update. Both stop before any change when their version cannot read the file or an installed job or door. They name each such job and door with the reason, so you can remove it with the version that is still installed.
+
+`max_connections` and `requests_per_minute` limit the calls of the operator's session to doors, for all its programs together. They are 4 and 60 unless you set them, and at most 32 and 600. The gate reads them when it starts: after a change, run `sudo systemctl restart <prefix>-gate`.
 
 A `job_code_dirs` entry cannot be or hold the operator's home, `/`, or a path no job may bind, such as those in `forbidden_bind_paths`. List a folder inside the home instead.
 

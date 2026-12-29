@@ -6,6 +6,7 @@ import unittest
 from unittest.mock import patch
 
 from common import config, paths
+from gate import server
 from manifest import generate, schema
 from tests import GENERIC_SITE, TESTBOX_SITE
 
@@ -41,6 +42,18 @@ class SiteConfig(unittest.TestCase):
                 self.assertEqual(paths.DOORS_DIR, "/tmp/fixture-doors")
             with config.using(GENERIC_SITE):
                 self.assertEqual(paths.DOORS_DIR, "/etc/i17/doors")
+
+    def test_session_limits_have_defaults_and_an_upper_bound(self):
+        def caps(extra=""):
+            with config.using(config.loads(minimal(extra))), patch.object(server, "_operator_uid", return_value=1000):
+                return server.Caps(per_uid=server.session_caps()).limits(1000)
+
+        self.assertEqual(caps(), server.Caps().default)
+        self.assertEqual(caps("\n[operator]\nmax_connections = 16\nrequests_per_minute = 120"), (16, 120))
+        for wrong in ("max_connections = 33", "max_connections = 0", "requests_per_minute = 601",
+                      "requests_per_minute = 0", 'max_connections = "8"'):
+            with self.subTest(wrong=wrong), self.assertRaisesRegex(config.SiteError, wrong.split()[0]):
+                config.loads(minimal(f"\n[operator]\n{wrong}"))
 
     def test_profile_rejects_unknown_and_unsafe_values(self):
         for extra in ('\n[provider]\nenabled = true', '\n[ports]\nunknown = 1234',
