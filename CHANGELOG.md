@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The wallet add-on works under any name Item 17 is installed with: give the name to `addons/wallet/install.sh` with `--prefix`. The default is still `trailcam`. See `addons/wallet/docs/wallet.md` ([#329](https://github.com/thesiclab/item17/issues/329)).
 - The wallet has a fixed error text for an RPC answer it cannot read, and the sweep after a lock up tries again at the next check. It computes the hash of each transaction it sends itself.
 - The wallet uses the same error text for every RPC failure. When the RPC answers with an error, `item17-wallet` prints one error line and exits with code 2.
 - `item17-wallet setup` uses the same error text for every rehearsal failure. `addons/wallet/docs/wallet.md` says that the rehearsal needs Foundry v1.1.0 or newer.

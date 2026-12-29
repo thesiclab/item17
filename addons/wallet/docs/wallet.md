@@ -77,6 +77,26 @@ Run these steps as root from `addons/wallet`:
    `./install.sh uninstall --operator LOGIN`. This retains the wallet configuration, signer seals and state;
    it does not revoke the signer on-chain.
 
+### When Item 17 has another name
+
+This guide uses the default name, `trailcam`. If you installed Item 17 with `--prefix example`, write `example-wallet`
+instead of `trailcam-wallet` and `example-approve` instead of `trailcam-approve` in every path and unit name here,
+and give the name to each command:
+
+- Steps 2 to 4 run from the release copy, so tell `item17-wallet` where its files are:
+
+  ```sh
+  tools/item17-wallet init --credstore /etc/credstore.encrypted/example-wallet
+
+  signer=/etc/credstore.encrypted/example-wallet/wallet-key
+  systemd-run --pipe --wait -p "LoadCredentialEncrypted=wallet-key:$signer" \
+    "$PWD/tools/item17-wallet" --conf /etc/example-wallet/wallet.toml --state /var/lib/example-wallet \
+    setup --owner 0xYOUR_LEDGER_ADDRESS
+  ```
+
+- Add `--prefix example` to every `./install.sh install` and `./install.sh uninstall`.
+- After the install, `/usr/local/lib/example-wallet/tools/item17-wallet` uses the right paths by itself.
+
 ## Using it
 
 The agent's session uses the door (`item17-door wallet METHOD /PATH`):
