@@ -583,9 +583,11 @@ class Gate:
 
     def op_push_poll(self, body: dict) -> dict:
         """For the alert sender: which requests wait (ids only) and where to ring."""
-        waiting = self.op_desk_queue(body)["waiting"]
+        self._keys(body, set())
+        now = self.now()
+        until = (self._window() or {}).get("not_after")
         with self.lock:
-            return {"v": 1, "ok": True, "waiting": waiting,
+            return {"v": 1, "ok": True, "waiting": [rid for rid, _r in self._waiting(now, until)][:WAITING_MAX],
                     "subscriptions": [{k: s[k] for k in ("id", "endpoint")} for s in self._push_subs()]}
 
     def op_lock_up(self, body: dict) -> dict:

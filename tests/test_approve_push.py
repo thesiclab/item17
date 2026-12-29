@@ -134,6 +134,35 @@ class PhoneAlerts(gate_tests.Base):
         self.turns(30)
         self.assertEqual(len(self.service.sent), 2)
 
+    def test_a_window_item_rings_only_while_the_window_is_closed(self):
+        def rings(seconds=30):
+            before = len(self.service.sent)
+            self.turns(seconds)
+            return self.service.urls()[before:]
+
+        def ask_root(digest):
+            return self.ok(self.op("root/ask", {"action": "example-run", "args_sha256": digest * 32,
+                                                "summary": ["run it"]}, 0))
+
+        a, b = endpoint("a"), endpoint("b")
+        self.ok(self.opt_in("a"))
+        self.door(gate_tests.decide_msg("reports-window"))
+        self.assertEqual(rings(), [a])
+        self.ok(self.approve(self.ok(self.op("window/begin"))["request"]))
+        self.ok(self.opt_in("b"))                               # a phone that was never told about the item
+        self.assertEqual(rings(), [])
+        self.park()
+        self.assertEqual(rings(), [a, b])
+        ask_root("cd")
+        self.assertEqual(rings(), [a, b])
+        self.ok(self.op("lock_up"))                             # the item needs an approval again: one more ring
+        self.assertEqual(rings(), [a, b])
+        self.assertEqual(rings(), [])
+        self.park(h="ef" * 32)
+        self.assertEqual(rings(), [a, b])
+        ask_root("12")
+        self.assertEqual(rings(), [a, b])
+
     def test_a_gone_or_refused_phone_does_not_stop_the_others(self):
         for name in "abcd":
             self.ok(self.opt_in(name))
