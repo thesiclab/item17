@@ -68,6 +68,8 @@
 - A door row's `rules` can allow named MCP tools or JSON-RPC methods, with rules for their arguments. Rows with
   different tiers can share one method and path when no request fits both. MCP rows pass on the session headers. See
   `docs/doors.md` ([#294](https://github.com/thesiclab/item17/issues/294)).
+- A door row's `rules` can allow named root fields of a GraphQL query or mutation. See `docs/doors.md`
+  ([#294](https://github.com/thesiclab/item17/issues/294)).
 
 ## 0.4.0 (2026-12-22)
 

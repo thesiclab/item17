@@ -9,7 +9,7 @@ import math
 import re
 from urllib.parse import unquote_to_bytes
 
-from common import paths
+from common import graphql, paths
 from common.httpmini import HOP_HEADERS, HttpError, Request
 from common.secret_shapes import secret_shaped
 
@@ -22,6 +22,7 @@ KEYS = {"max_bytes", "no_secrets", "query", "headers", "body"}
 # The body kinds that are JSON-RPC calls: the keys for the allowed names and for the rules of their arguments.
 CALLS = {"mcp": ("tools", "arguments"), "rpc": ("methods", "params")}
 HANDSHAKE = ("initialize", "notifications/initialized", "ping", "tools/list", "server/discover")
+OPERATIONS = ("query", "mutation")  # what a graphql body can allow, each with a list of root fields
 MCP_SESSION = "mcp-session-id"  # the one header of an MCP answer that goes back to the caller
 MCP_HEADERS = (MCP_SESSION, "mcp-protocol-version", "mcp-method", "mcp-name")
 MCP_VALUE = re.compile(r"[!-~]{1,128}")
@@ -54,11 +55,13 @@ def validate(rules, auth, max_body: int) -> None:
     body = rules.get("body")
     if "body" in rules and body != "any":
         if not isinstance(body, dict) or len(body) != 1:
-            raise RuleError('body: expected "any" or an object with one of json, mcp or rpc')
+            raise RuleError('body: expected "any" or an object with one of json, mcp, rpc or graphql')
         kind, value = next(iter(body.items()))
         if kind == "graphql":
-            raise RuleError(f"body kind {kind} is not supported yet")
-        if kind in CALLS:
+            _root_fields(value)
+            if rules.get("query"):
+                raise RuleError("query: not possible with a graphql body; some services take the document from there")
+        elif kind in CALLS:
             _named_calls(kind, value)
         elif kind == "json":
             _value(value, "body")
@@ -104,6 +107,15 @@ def _named_calls(kind: str, body) -> None:
         raise RuleError(f"body.{kind}.{inner}: expected an object with names from {names}")
     for name, rule in rules.items():
         _value(rule, f"body.{kind}.{inner}.{name}", depth=1)
+
+
+def _root_fields(body) -> None:
+    if not isinstance(body, dict) or len(body) != 1 or not body.keys() <= set(OPERATIONS):
+        raise RuleError("body.graphql: expected exactly one of query or mutation")
+    (kind, names), = body.items()
+    if (not isinstance(names, list) or not names or len(set(map(str, names))) != len(names)
+            or not all(isinstance(n, str) and len(n) <= 200 and graphql.NAME.fullmatch(n) for n in names)):
+        raise RuleError(f"body.graphql.{kind}: expected a nonempty list of unique field names")
 
 
 def _named(fields, where: str, *, text: bool = False, depth: int = 0) -> None:
@@ -205,8 +217,10 @@ def _kind(rules: dict) -> str | None:
 
 
 def _calls(rules: dict) -> dict[tuple[str, str], dict]:
-    """Every call an mcp or rpc row allows, with the rule for its arguments."""
+    """Every call an mcp or rpc row allows, with the rule for its arguments, or every root field of a graphql row."""
     kind = _kind(rules)
+    if kind == "graphql":
+        return {(operation, name): {"any": True} for operation, names in rules["body"][kind].items() for name in names}
     body, (names, inner) = rules["body"][kind], CALLS[kind]
     what = "tool" if kind == "mcp" else "method"
     calls = {(what, name): body.get(inner, {}).get(name, {"any": True}) for name in body.get(names, ())}
@@ -217,7 +231,7 @@ def _calls(rules: dict) -> dict[tuple[str, str], dict]:
 
 def separate(a: dict | None, b: dict | None) -> bool:
     """Whether no request can fit the rules of both rows."""
-    if a is None or b is None or _kind(a) not in CALLS or _kind(a) != _kind(b):
+    if a is None or b is None or _kind(a) not in (*CALLS, "graphql") or _kind(a) != _kind(b):
         return False
     return _calls(a).keys().isdisjoint(_calls(b))
 
@@ -232,11 +246,16 @@ def choose(rows, req: Request):
     if len(req.body) > max(max_bytes(row.rules) for row in rows):
         raise HttpError(413, "body too large")
     read = _read_json(req.body)
-    call = _call(_kind(rows[0].rules), read[0])[:2]
+    kind = _kind(rows[0].rules)
+    calls = _graphql(read[0])[0] if kind == "graphql" else {_call(kind, read[0])[:2]}
+    listed = set()
     for row in rows:
-        if call in _calls(row.rules):
+        if calls <= (allowed := _calls(row.rules).keys()):
             return row, read
-    raise _unlisted(*call)
+        listed |= allowed
+    if unlisted := calls - listed:
+        raise _unlisted(*min(unlisted))
+    raise HttpError(403, "the fields of this document belong to different rows; send them separately")
 
 
 def check(rules: dict, req: Request, headers: dict[str, str], read: tuple[object, str] | None = None) -> None:
@@ -269,6 +288,12 @@ def check(rules: dict, req: Request, headers: dict[str, str], read: tuple[object
             _refuse_secrets(texts, "body")
         if kind == "json":
             _check_value(_ready(body["json"]), doc, "body")
+        elif kind == "graphql":
+            fields, texts = _graphql(doc)
+            if no_secrets:
+                _refuse_secrets(texts, "body.query")
+            if unlisted := fields - _calls(rules).keys():
+                raise _unlisted(*min(unlisted))
         else:
             what, name, given, where = _call(kind, doc)
             rule = _calls(rules).get((what, name))
@@ -300,6 +325,20 @@ def _call(kind: str, doc) -> tuple[str, str, object, str]:
         _check_value(TOOL_CALL, params, "body.params")
         return "tool", params["name"], params.get("arguments", {}), "body.params.arguments"
     return "method", method, params, "body.params"
+
+
+def _graphql(doc) -> tuple[set[tuple[str, str]], str]:
+    """The root fields a GraphQL request runs, and the texts its document writes with escapes, one per line."""
+    _check_value(GRAPHQL, doc, "body")
+    try:
+        operation = graphql.read(doc["query"])
+    except graphql.GraphQLError as e:
+        raise HttpError(403, f"body.query {e}") from None
+    if doc.get("operationName") not in (None, operation.name):
+        raise HttpError(403, "body.operationName is not the operation in body.query")
+    if not isinstance(doc.get("variables"), (dict, type(None))):
+        raise HttpError(403, "body.variables must be an object")
+    return {(operation.kind, name) for name in operation.fields}, "\n".join(operation.texts)
 
 
 def _check_mcp_headers(headers: dict[str, str], method: str, tool: str | None) -> None:
@@ -411,6 +450,7 @@ OPTIONAL = {"any": True, "optional": True}
 MESSAGE = _ready({"fields": {"jsonrpc": {"in": ["2.0"]}, "method": {"text": 200}, "id": OPTIONAL, "params": OPTIONAL}})
 TOOL_CALL = _ready({"fields": {"name": {"text": 200}, "arguments": OPTIONAL,
                                "_meta": {"fields": {}, "more": True, "optional": True}}})
+GRAPHQL = _ready({"fields": {"query": {"text": graphql.MAX_LENGTH}, "variables": OPTIONAL, "operationName": OPTIONAL}})
 
 
 def _check_fields(rule: dict, given: dict, where: str, *, text: bool = False) -> None:

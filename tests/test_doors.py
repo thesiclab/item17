@@ -100,12 +100,8 @@ class DoorV2(unittest.TestCase):
         self.assertEqual(len(versions), 5)
 
     def test_rules_that_are_not_enforced_yet_are_refused(self):
-        for rules, message in (
-            ({"body": {"graphql": {"query": ["a"]}}}, "graphql is not supported yet"),
-            ({"show": ["a"]}, "show is not supported yet"),
-        ):
-            with self.subTest(rules=rules), self.assertRaisesRegex(doors.DoorError, message):
-                with_rules(rules)
+        with self.assertRaisesRegex(doors.DoorError, "show is not supported yet"):
+            with_rules({"show": ["a"]})
 
     def test_malformed_rules_are_refused(self):
         def field(value):

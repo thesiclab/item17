@@ -56,7 +56,7 @@ Every key is optional. `"rules": {}` allows no query and no body.
 | `no_secrets` | `true` refuses a query or body with text that looks like a key. Not possible with `"body": "any"` | off |
 | `query` | Named fields, or `"any"` | no query allowed |
 | `headers` | More headers to pass on, by lower-case name, each with an allowed value. Not the credential's header, `Host`, length, connection or Item 17 headers. `authorization` only with `auth.type` `none`. The Kubernetes workload relay passes on only `Content-Type` and `Accept`: a row that requires another listed header refuses workloads, and an optional one is dropped | only the usual headers pass |
-| `body` | `{"json": <allowed value>}`, `{"mcp": {...}}` or `{"rpc": {...}}` (see [MCP and JSON-RPC](#mcp-and-json-rpc)), or `"any"`, which checks only the size | no body allowed |
+| `body` | `{"json": <allowed value>}`, `{"mcp": {...}}` or `{"rpc": {...}}` (see [MCP and JSON-RPC](#mcp-and-json-rpc)), `{"graphql": {...}}` (see [GraphQL](#graphql)), or `"any"`, which checks only the size | no body allowed |
 
 | Allowed value | Accepts |
 | --- | --- |
@@ -81,7 +81,7 @@ The gate also refuses content that a service could read in a second way:
 
 `no_secrets` knows common key formats and long strings of letters and digits. It is a safety net, not proof that a request holds no secret.
 
-`door add` refuses rules it does not know. GraphQL bodies and `show` are not supported yet. Job files cannot narrow a door's rules yet either; a `rules` key under `[routes.<door>]` is refused.
+`door add` refuses rules it does not know. `show` is not supported yet. Job files cannot narrow a door's rules yet either; a `rules` key under `[routes.<door>]` is refused.
 
 A version of Item 17 without request rules cannot read a door file that has them, and then no door works. Remove those doors before you go back to an older version.
 
@@ -101,6 +101,20 @@ A version of Item 17 without request rules cannot read a door file that has them
 - An MCP row also passes on `Mcp-Session-Id` and `MCP-Protocol-Version` with up to 128 plain characters, and `Mcp-Method` and `Mcp-Name` when they say the same as the body. The caller gets the answer's `Mcp-Session-Id` back. `item17-door` does not print it; `gw.request` returns it. The Kubernetes workload relay passes on none of these headers.
 - Allow only `POST` for an MCP service. The gate does not keep sessions.
 
+### GraphQL
+
+```json
+{"graphql": {"query": ["issue", "viewer"]}}
+{"graphql": {"mutation": ["issueUpdate"]}}
+```
+
+- The list holds the exact root fields a caller may use, of a query or of a mutation. For both, write two rows, see [Several rows on one path](#several-rows-on-one-path). Subscriptions are refused.
+- Only root fields are checked. Arguments, variables and everything below a listed field are not, so what a caller can reach there depends on the account.
+- Every root field counts: under its own name when it has an alias, inside a fragment, and also with `@skip` or `@include`. `__schema`, `__type` and `__typename` need to be listed too.
+- The body is a JSON object with `query`, and optionally `variables` and `operationName`. Any other field, such as `extensions` for a stored query, and a JSON array of requests are refused. A row with this body cannot allow a URL `query`, because some services take the document from there.
+- A document has one operation, at most 65536 characters, 10000 parts (names, values and marks) and 40 levels.
+- The gate refuses a document that a service could read in a second way: the same argument, variable or fragment twice, a missing fragment, a control character or unusual line break, and a block string (`"""`) with a quotation mark in it. Send such text in `variables`.
+
 ### Several rows on one path
 
 Rows for the same method and path let one service have more than one tier, for example free reads and a window for changes:
@@ -115,6 +129,7 @@ Rows for the same method and path let one service have more than one tier, for e
 `door add` accepts them when one of these holds, and refuses them otherwise:
 
 - Both rows have an `mcp` body, or both have an `rpc` body, and no tool or method is in both. Only one of them can have `handshake`.
+- Both rows have a `graphql` body, and no root field of the same kind, query or mutation, is in both. A document with fields from two rows is refused; send them separately.
 - No caller can use both rows, for example `"users": ["session"]` and `"users": ["job:report-writer"]`.
 
 So at most one row fits a request, and the order of the rows does not matter.
