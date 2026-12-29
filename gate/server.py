@@ -21,7 +21,7 @@ from common import config, doors, paths, request_rules, tokens, workload  # noqa
 from common.httpmini import HttpError, Request, connection_headers, read_request, response_head, send_json  # noqa: E402
 from common.log import Log  # noqa: E402
 from common.peer import accepting_uid, peer_uid as kernel_peer_uid  # noqa: E402
-from manifest.schema import ManifestError, ManifestIndex, load_dir  # noqa: E402
+from manifest.schema import ManifestError, ManifestIndex, load_dir, narrow_rules  # noqa: E402
 
 MAX_BODY = doors.MAX_BODY
 LARGE_BODIES = 2  # requests over MAX_BODY held in memory at once, for all callers together
@@ -150,7 +150,8 @@ class Gate:
 
     def authorize(self, req: Request, uid: int):
         """Check everything but the content. Returns the rows this caller may use for the method and path; when there
-        are several, request_rules.choose finds the one for the request's body."""
+        are several, request_rules.choose finds the one for the request's body. The last value has the job's own rules
+        by row ID, read from the installed job file, so a change also counts for passes issued before it."""
         toks = req.header_all(paths.TOKEN_HEADER)
         if len(toks) != 1 or paths.TOKEN_HEADER in connection_headers(req.headers):
             raise HttpError(401, f"exactly one {paths.TOKEN_HEADER_NAME} required")
@@ -215,7 +216,7 @@ class Gate:
         rows = [r for r in rows if r.id in signed["rows"] and r.id in current["rows"]]
         if not rows or not tokens.same_params(signed["params"], current["params"]):
             raise HttpError(403, "row or parameters not granted by both pass and installed grant")
-        return claims, door, rows, revision, toks[0]
+        return claims, door, rows, revision, toks[0], grant.get("rules", {})
 
     def _send(self, req: Request, headers: dict[str, str], token: str, sent: Callable[[], None]):
         c = http.client.HTTPConnection(*self.agw, timeout=self.timeout)
@@ -291,7 +292,7 @@ class Gate:
             # Only an authorized call to a door that raises its limit may send a large body. authorize runs again after
             # the upload, so a grant removed meanwhile still denies it.
             nonlocal slot
-            _, door, rows, _, _ = self.authorize(head, uid)
+            _, door, rows, *_ = self.authorize(head, uid)
             if size > max(door.max_body if r.rules is None else request_rules.max_bytes(r.rules) for r in rows):
                 return 0
             slot = self.large.acquire(blocking=False)
@@ -301,7 +302,7 @@ class Gate:
 
         try:
             req = read_request(conn, MAX_BODY, larger)
-            claims, door, rows, revision, token = self.authorize(req, uid)
+            claims, door, rows, revision, token, job_rules = self.authorize(req, uid)
             try:
                 row, read = request_rules.choose(rows, req)
             except HttpError as e:
@@ -321,6 +322,15 @@ class Gate:
                     request_rules.check(row.rules, req, headers, read)
                 except HttpError as e:
                     raise HttpError(e.status, f"door {door.name}, row {row.id}: {e.msg}") from None
+            if row.id in job_rules:
+                try:
+                    narrowed = narrow_rules(row.rules, job_rules[row.id], door.auth, door.max_body)
+                    request_rules.check(narrowed, req, headers, read)
+                except HttpError as e:
+                    raise HttpError(e.status, f"door {door.name}, row {row.id}, job rules: {e.msg}") from None
+                except request_rules.RuleError:
+                    raise HttpError(403, f"door {door.name}, row {row.id}: the job's rules do not fit the door") \
+                        from None
             params = claims["tctx"][door.name]["params"]
             if door.upstream.startswith("unix:"):
                 # Local adapters learn who called and the authenticated parameters, never the pass itself.

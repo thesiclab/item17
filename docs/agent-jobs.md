@@ -9,7 +9,26 @@ For example, this fragment grants read access to the [reports door](doors.md):
 rows = ["reports-read"]
 ```
 
-The key after `routes.` is the door name. An empty `[routes.reports]` table grants every row that admits the class; `rows` narrows the grant to the listed permitted IDs. `rules` is reserved and refused for now. Other keys in the table are opaque parameters for that door. Item 17 carries them in the signed pass without interpreting them. Choose a read-only row for TEST; TEST must not gain permissions that the normal run lacks.
+The key after `routes.` is the door name. An empty `[routes.reports]` table grants every row that admits the class; `rows` narrows the grant to the listed permitted IDs. `rules` narrows what the requests may contain, see [Job rules](#job-rules). Other keys in the table are opaque parameters for that door. Item 17 carries them in the signed pass without interpreting them. Choose a read-only row for TEST; TEST must not gain permissions that the normal run lacks.
+
+### Job rules
+
+When a door row has [request rules](doors.md#request-rules), a job can narrow them for itself. It uses the same words, under the row's ID:
+
+```toml
+[routes.reports.rules.reports-create]
+max_bytes = 8192
+
+[routes.reports.rules.reports-create.body.json.fields]
+title = { in = ["Daily report", "Weekly report"] }
+```
+
+- A request must pass the door's rules and then the job's rules. A job can never allow more than the door.
+- What the job does not mention stays as the door says. A field the job names becomes required, unless the job also marks it `optional`.
+- `tools`, `methods`, `query` and `mutation` lists replace the door's list with a shorter one.
+- `newjob` and `klass add` refuse rules for a row the job does not have or that has no rules in the door, another kind of body, a field, tool, method or root field the door does not list, and a value that allows more than the door's.
+- Two `match` patterns are compared only by the length of the text they accept. The gate still checks both, so a pattern that is too wide allows nothing extra.
+- The gate reads the rules from the installed job file on every request, so changed rules also count for passes issued before. The rules are not in the pass. If the door changes and the job's rules no longer fit, the gate refuses that row for the job; `newjob --check` shows why.
 
 An optional `[monitor]` table tells your own watcher how to check the class. Item 17 validates it but does not watch the job. Use exactly one of `success_within = "26h"` (scheduled classes: the longest time without a good run), `heartbeat_within = "15min"` or `url = "http://127.0.0.1:8090/"` (always-on `[service]` classes), or `none = "<reason>"`. `helpers = { verify = "8d" }` adds the same limit as `success_within` for a scheduled helper.
 

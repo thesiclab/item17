@@ -1,10 +1,13 @@
+import io
 import json
 import tempfile
 import tomllib
+from contextlib import redirect_stderr
 from pathlib import Path
 import unittest
 
-from common import config, doors
+from cli import klass
+from common import config, doors, paths
 from manifest import generate, newjob, schema
 from tests.test_doors import definition
 
@@ -51,11 +54,106 @@ class Grants(unittest.TestCase):
         m = schema.parse(data)
         self.assertEqual(m.tctx()["anthropic"]["params"], data["routes"]["anthropic"])
 
-    def test_job_rules_are_refused_until_they_are_enforced(self):
+    def narrowed(self, door_rules, job_rules, row="reports-write"):
+        """Check the grant of a job with these rules for a door row with those."""
+        door = definition()
+        if door_rules is not None:
+            door["rows"][1]["rules"] = door_rules
         data = job()
-        data["routes"]["reports"]["rules"] = {}
-        with self.assertRaisesRegex(schema.ManifestError, "job rules are not supported yet"):
-            schema.parse(data)
+        data["routes"]["reports"]["rules"] = {row: job_rules}
+        m = schema.parse(data)
+        klass.check_grants(m, {"reports": doors.parse(door)}, install=True)
+        return m
+
+    def test_job_rules_stay_out_of_the_params(self):
+        m = self.narrowed({"query": "any"}, {"query": {}})
+        self.assertEqual(m.tctx()["reports"]["params"], job()["routes"]["reports"])
+        self.assertEqual(m.tctx()["reports"]["rules"], {"reports-write": {"query": {}}})
+
+    def test_job_rules_that_fit_the_door(self):
+        def field(value):
+            return {"body": {"json": {"fields": {"a": value}}}}
+
+        for door, narrower in (
+            ({}, {}), ({"max_bytes": 9}, {"max_bytes": 8}), ({"body": "any"}, {"body": "any", "max_bytes": 5}),
+            ({"body": {"json": {"any": True}}}, {"no_secrets": True}), (field({"text": 9}), {"max_bytes": 5}),
+            ({"query": "any"}, {"query": {"a": {"text": 1}}}), ({"query": {"a": {"int": [1, 9]}}}, {"query": {"a": {"in": ["9"]}}}),
+            ({"headers": {"x-a": {"text": 5}}}, {"headers": {"x-a": {"in": ["1"]}}}),
+            (field({"any": True}), field({"fields": {"b": {"text": 1}}})), (field({"text": 9}), field({"in": ["on"]})),
+            (field({"text": 9}), field({"match": "[a-z]{1,9}"})), (field({"match": "[a-z]{1,9}"}), field({"match": "[a-f]{2}"})),
+            (field({"int": [1, 9]}), field({"int": [2, 9]})), (field({"text": 9, "optional": True}), field({"text": 9})),
+            (field({"list": {"text": 9}, "size": [0, 9]}), field({"list": {"in": ["x"]}, "size": [1, 2]})),
+            ({"body": {"mcp": {"handshake": True, "tools": ["a", "b"], "arguments": {"a": {"fields": {"n": {"text": 9}}}}}}},
+             {"body": {"mcp": {"arguments": {"a": {"fields": {"n": {"text": 5}}}, "b": {"fields": {}}}}}}),
+            ({"body": {"rpc": {"methods": ["a", "b"]}}}, {"body": {"rpc": {"methods": ["a"]}}}),
+            ({"body": {"graphql": {"query": ["a", "b"]}}}, {"body": {"graphql": {"query": ["b"]}}}),
+        ):
+            with self.subTest(door=door, narrower=narrower):
+                self.narrowed(door, narrower)
+
+    def test_job_rules_that_do_not_fit_the_door_are_refused(self):
+        def field(value):
+            return {"body": {"json": {"fields": {"a": value}}}}
+
+        one = {"body": {"mcp": {"tools": ["a"], "arguments": {"a": {"fields": {"n": {"text": 9}}}}}}}
+        for door, job_rules, message in (
+            (None, {}, "the door has no rules"), ({}, [], "expected a table"), ({}, {"other": 1}, "unknown key"),
+            ({"max_bytes": 9}, {"max_bytes": 10}, "the door allows 9"), ({}, {"body": "any"}, "same kind of body"),
+            ({"body": "any"}, field({"text": 1}), "same kind of body"), (field({"text": 1}), {"body": {}}, "same kind of body"),
+            (field({"text": 1}), {"body": "any"}, "same kind of body"), (field({"text": 1}), one, "same kind of body"),
+            ({}, {"query": "any"}, "more than the door"), ({}, {"query": {"a": {"text": 1}}}, "does not list 'a'"),
+            ({}, {"headers": {"x-a": {"text": 1}}}, "does not list 'x-a'"),
+            (field({"text": 9}), {"body": {"json": {"fields": {"b": {"text": 1}}}}}, "does not list 'b'"),
+            (field({"text": 9}), field({"text": 9, "optional": True}), "the door requires"),
+            (field({"text": 9}), field({"text": 10}), "a: text allows more"), (field({"text": 9}), field({"any": True}), "any allows more"),
+            (field({"text": 2}), field({"in": ["on", "off"]}), "does not allow 'off'"),
+            (field({"int": [0, 1]}), field({"in": [True]}), "does not allow True"),
+            (field({"int": [1, 9]}), field({"int": [0, 9]}), "int allows more"),
+            (field({"match": "[a-z]{1,9}"}), field({"text": 5}), "text allows more"),
+            (field({"match": "[a-z]{2}"}), field({"match": "[a-z]{3}"}), "match allows more"),
+            (field({"list": {"text": 9}, "size": [1, 2]}), field({"list": {"text": 9}, "size": [0, 2]}), "list allows more"),
+            (field({"list": {"text": 9}, "size": [1, 2]}), field({"list": {"text": 10}, "size": [1, 2]}), "text allows more"),
+            (field({"fields": {}}), field({"fields": {}, "more": True}), "fields allows more"),
+            (one, {"body": {"mcp": {"tools": ["a", "b"]}}}, "does not list 'b'"), (one, {"body": {"mcp": {"handshake": True}}}, "handshake"),
+            (one, {"body": {"mcp": {"arguments": {"a": {"any": True}}}}}, "any allows more"),
+            (one, {"body": {"mcp": {"arguments": {"b": {"any": True}}}}}, "names from tools"),
+            ({"body": {"rpc": {"methods": ["a"]}}}, {"body": {"rpc": {"methods": ["b"]}}}, "does not list 'b'"),
+            ({"body": {"graphql": {"query": ["a"]}}}, {"body": {"graphql": {"query": ["b"]}}}, "does not list 'b'"),
+            ({"body": {"graphql": {"query": ["a"]}}}, {"body": {"graphql": {"mutation": ["a"]}}}, "does not list 'a'"),
+        ):
+            with self.subTest(door=door, job=job_rules), self.assertRaisesRegex(
+                    schema.ManifestError, f"routes.reports.rules.reports-write: .*{message}"):
+                self.narrowed(door, job_rules)
+        with self.assertRaisesRegex(schema.ManifestError, "reports-other is not a row of this job"):
+            self.narrowed({}, {}, row="reports-other")
+
+    def test_newjob_and_klass_add_refuse_job_rules_that_allow_more(self):
+        door = definition()
+        door["rows"][1]["rules"] = {"max_bytes": 9}
+        text = """schema = 1
+class = "report-writer"
+uid = 20321
+command = ["/bin/echo", "run"]
+[helpers]
+test = ["/bin/echo", "test"]
+[token.test_rows]
+reports = ["reports-read"]
+[routes.reports.rules.reports-write]
+max_bytes = 10
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp + paths.DOORS_DIR)
+            folder.mkdir(parents=True)
+            (folder / "reports.json").write_bytes(doors.dumps(doors.parse(door)))
+            file = Path(tmp, "jobs/report-writer/job.toml")
+            file.parent.mkdir(parents=True)
+            file.write_text(text)
+            message = "routes.reports.rules.reports-write: max_bytes: the door allows 9"
+            with redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(newjob.main(["report-writer", "--jobs-dir", f"{tmp}/jobs", "--root", tmp]), 1)
+            self.assertIn(message, err.getvalue())
+            with self.assertRaisesRegex(schema.ManifestError, message):
+                klass.build_install_class(config.site(), str(file), newjob.System(tmp))
 
     def test_forward_reaches_a_tailnet_address_only_when_the_site_lists_it_alone(self):
         def forward(cidrs, address, to=None):
