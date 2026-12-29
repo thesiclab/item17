@@ -79,6 +79,7 @@ On the home page, **Approve N with one fingerprint** covers the requests that ca
 
 - The push itself is empty. The push service learns that something waits, not what. The phone asks the approval page for the titles it shows.
 - The sender is its own service with its own account. It can list the IDs of waiting requests and drop a phone that is gone. It cannot approve, cancel or read a request.
+- While the window is open, a Window item does not ring, because it needs no approval. If the window closes while the item still waits, it rings again.
 - Several requests at once give one alert. A phone gets at most one every 20 seconds.
 - If the push service refuses one phone or cannot be reached, the others still get theirs, and that phone is tried again a minute later. A push that was sent but got no answer is not sent again, because it may have rung. A phone the push service reports as gone is removed.
 - It works with Chrome's push service (`fcm.googleapis.com`). The sender connects to it directly over HTTPS, not through a door: a door does not pass on the sender's own authorization or the headers a push needs.
