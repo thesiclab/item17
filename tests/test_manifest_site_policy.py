@@ -273,7 +273,7 @@ class ManifestSitePolicy(unittest.TestCase):
                 with self.subTest(render=render.__name__), self.assertRaisesRegex(schema.ManifestError, "private installer"):
                     render(m)
             with self.assertRaisesRegex(schema.ManifestError, "private installer"):
-                klass.build_install_class(self.site, file, system)
+                klass.build_add(self.site, system, jobs=[file])
             with self.assertRaisesRegex(schema.ManifestError, "private installer"):
                 klass.build_remove_class(self.site, m.job_class, system)
             with redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()) as err:
