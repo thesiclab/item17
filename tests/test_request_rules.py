@@ -1,3 +1,5 @@
+import json
+import sys
 import unittest
 
 from common import doors, request_rules
@@ -76,6 +78,12 @@ class RequestRules(unittest.TestCase):
             (b'{"a": "on"}', 200), (b'{"a": false}', 200), (b'{"a": 3}', 200), (b'{"a": 0}', 403), (b'{"a": 3.0}', 403),
             (b'{"a": "3"}', 403), (b'{"a": null}', 403), ('{"a": "\u043en"}'.encode(), 403)))
 
+    def test_value_in_keeps_one_true_and_1_0_apart(self):
+        for choice, allowed in ((1, b"1"), (True, b"true"), ("1", b'"1"'), (0, b"0"), (False, b"false")):
+            for sent in (b"1", b"1.0", b"true", b'"1"', b"0", b"0.0", b"false", b"[1]", b'{"1": 1}', b"null"):
+                with self.subTest(choice=choice, sent=sent):
+                    self.assertEqual(field({"in": [choice]}, b'{"a": %s}' % sent), 200 if sent == allowed else 403)
+
     def test_value_match_covers_the_whole_text(self):
         self.outcomes(lambda b: field({"match": "[A-Z]{2}-[0-9]{1,3}"}, b), (
             (b'{"a": "AB-12"}', 200), (b'{"a": "AB-12\\n"}', 403), (b'{"a": "xAB-12"}', 403), (b'{"a": 12}', 403)))
@@ -103,6 +111,43 @@ class RequestRules(unittest.TestCase):
     def test_more_allows_other_fields_but_no_second_spelling(self):
         self.outcomes(lambda b: status({"body": {"json": {"fields": {"id": {"int": [1, 9]}}, "more": True}}}, body=b), (
             (b'{"id": 1, "x": [2]}', 200), (b'{"id": 1, "ID": 99}', 403), (b'{"id": 99}', 403)))
+
+    def test_every_list_item_needs_its_required_fields(self):
+        item = {"fields": {"id": {"int": [1, 9]}, "kind": {"in": ["a"]}, "note": {"text": 9, "optional": True}}}
+        self.outcomes(lambda b: status({"body": {"json": {"list": item, "size": [1, 3]}}}, body=b), (
+            (b'[{"id": 1, "kind": "a"}, {"kind": "a", "note": "x", "id": 2}]', 200),
+            (b'[{"id": 1, "kind": "a"}, {"id": 2}]', 403), (b'[{"id": 1, "kind": "a"}, {}]', 403),
+            (b'[{"id": 1, "kind": "a"}, {"id": 2, "kind": "a", "note": ""}]', 403)))
+
+    def test_work_per_list_item_does_not_grow_with_the_rule(self):
+        def lines(value, item, count):
+            """How many lines of Python a check of this many items runs."""
+            rules = {"body": {"json": {"list": value, "size": [0, 100]}}}
+            req = Request("POST", "/x", "HTTP/1.1", [], json.dumps([item] * count).encode())
+            ran = 0
+
+            def trace(frame, event, arg):
+                nonlocal ran
+                ran += event == "line"
+                return trace
+
+            before = sys.gettrace()
+            sys.settrace(trace)
+            try:
+                request_rules.check(rules, req, JSON)
+            finally:
+                sys.settrace(before)
+            return ran
+
+        def fields(n):
+            return {f"f{i}": {"any": True, "optional": True} for i in range(n)}
+
+        for name, value, item in (("in", lambda n: {"in": list(range(-n, 1))}, 0),
+                                  ("fields", lambda n: {"fields": fields(n)}, {}),
+                                  ("more", lambda n: {"fields": fields(n), "more": True}, {"other": 1})):
+            with self.subTest(value=name):
+                small, large = (lines(value(n), item, 60) - lines(value(n), item, 10) for n in (2, 200))
+                self.assertEqual(small, large)
 
     def test_json_that_can_be_read_two_ways(self):
         self.outcomes(lambda b: status({"body": {"json": {"any": True}}}, body=b), (
