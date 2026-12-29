@@ -42,7 +42,7 @@ def render_installed(root="", *, leaving=()):
         problems = gen.write_checked(manifests)
         if problems:
             raise ValueError("; ".join(problems))
-    # The service validates with its own systemd-delivered credentials in ExecStartPre.
+    # The service validates with its own systemd-delivered credentials before it starts the gateway.
     folder = Path(f"{root}/etc/systemd/system/{paths.PREFIX}-agw.service.d")
     dropin = folder / "20-doors.conf"
     if names:

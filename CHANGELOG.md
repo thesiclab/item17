@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The gateway starts faster with many doors: systemd decrypts each sealed credential once per start instead of once per command. The checks before and after the start stay the same. New installs get this; an update does not replace the gateway unit yet ([#338](https://github.com/thesiclab/item17/issues/338)).
 - The wallet has a fixed error text for an RPC answer it cannot read, and the sweep after a lock up tries again at the next check. It computes the hash of each transaction it sends itself.
 - The wallet uses the same error text for every RPC failure. When the RPC answers with an error, `item17-wallet` prints one error line and exits with code 2.
 - `item17-wallet setup` uses the same error text for every rehearsal failure. `addons/wallet/docs/wallet.md` says that the rehearsal needs Foundry v1.1.0 or newer.
