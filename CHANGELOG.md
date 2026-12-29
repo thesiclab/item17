@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `addons/scripts/install.sh` installs and removes the script runner with its door and reviewer job, under any name Item 17 is installed with. See `addons/scripts/docs/scripts.md` ([#298](https://github.com/thesiclab/item17/issues/298)).
 - The approval page shows the exact script and undo of a script run, with the review, and the approval covers that text ([#298](https://github.com/thesiclab/item17/issues/298)).
 - The wallet add-on works under any name Item 17 is installed with: give the name to `addons/wallet/install.sh` with `--prefix`. The default is still `trailcam`. See `addons/wallet/docs/wallet.md` ([#329](https://github.com/thesiclab/item17/issues/329)).
 - The sweep after a lock up goes on after an RPC error with unusual characters, which the wallet now shows as codes, and a long RPC error no longer slows the wallet down.
