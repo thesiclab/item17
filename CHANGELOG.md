@@ -39,6 +39,8 @@
 - Updating the host software, and undoing an update, also restart the mint, so it can read doors that use newer
   fields. The undo stops before any change and names the jobs and doors to remove first when the older version
   cannot read them ([#306](https://github.com/thesiclab/item17/issues/306)).
+- `item17-native install` stops before any change when `/srv/pub/<name>-approve` already exists, because its undo and
+  uninstall remove that folder ([#325](https://github.com/thesiclab/item17/issues/325)).
 - `item17-native install --site` accepts a site file with its own `[network]`, `[classes]`, `[jobs_store]` and
   `[operator] job_code_dirs`. A refusal names the setting. Uninstall accepts changes to these settings and to `[sas]`
   and `[credentials]`. An update, and its undo, stop before any change when that version cannot read the installed

@@ -569,6 +569,24 @@ def parse(doc, *args, **kwargs):
         self.run_undo("undo-native-uninstall-*.sh")
         self.assertEqual((self.etc / "approve/connectors.json").read_text(), "{}")
 
+    def test_an_install_refuses_an_approve_folder_that_was_there_before(self):
+        install = ("install", "--gateway", self.gateway, "--prefix", "example")
+        circle = self.root / "srv/pub/example-approve"
+        circle.mkdir(parents=True)
+        (circle / "notes.json").write_text("{}")
+        before = self.host()
+        self.assertIn("nothing was changed", self.run_native(*install, expected=1))
+        self.assertEqual(self.host(), before)
+
+        (circle / "notes.json").unlink()
+        circle.rmdir()
+        self.run_native(*install)
+        circle.mkdir()                                             # made by the touch service when it starts
+        self.fw = self.root / "usr/local/lib/example-fw"
+        self.run_native("uninstall", "--prefix", "example", installed=True)
+        time.sleep(1)  # undo names carry a one-second timestamp
+        self.run_native(*install)
+
     def test_phone_alerts_setup_undo_and_uninstall_leave_nothing(self):
         self.run_native("install", "--gateway", self.gateway)
         self.assertIn("FAIL the approval page is set up",
