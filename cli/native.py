@@ -777,10 +777,10 @@ root_cmd systemctl daemon-reload
 root_cmd systemctl restart "$PREFIX-mint.service" "$PREFIX-agw.service" "$PREFIX-gate.service"
 root_cmd systemctl try-restart "$PREFIX-approve.service" "$PROVIDER_RELAY"
 printf '%s\n' "$NEW_VERSION" >"$ROOT$ETC/release-version"
-# The uninstall compares these records: replace only the framework's part of them.
-{ tr '\0' '\n' <"$STATE/paths-$INSTALL_TS" | awk -v lib="$ROOT$LIB_NATIVE" \
-      '{ p = $0; sub(/^[^:]*:[^:]*:/, "", p); if (p != lib && index(p, lib "/") != 1) print }'
-  find "$ROOT$LIB_NATIVE" -printf '%y:%m:%p\n'; } | LC_ALL=C sort | tr '\n' '\0' >"$STATE/paths-$INSTALL_TS.new"
+# The uninstall compares these records: replace only what this update wrote, the framework and the version file.
+{ tr '\0' '\n' <"$STATE/paths-$INSTALL_TS" | awk -v lib="$ROOT$LIB_NATIVE" -v version="$ROOT$ETC/release-version" \
+      '{ p = $0; sub(/^[^:]*:[^:]*:/, "", p); if (p != lib && p != version && index(p, lib "/") != 1) print }'
+  find "$ROOT$LIB_NATIVE" "$ROOT$ETC/release-version" -printf '%y:%m:%p\n'; } | LC_ALL=C sort | tr '\n' '\0' >"$STATE/paths-$INSTALL_TS.new"
 mv -- "$STATE/paths-$INSTALL_TS.new" "$STATE/paths-$INSTALL_TS"
 { awk '{print $2}' "$STATE/payload-$INSTALL_TS.sha256"; printf "$ROOT%s\n" "${NFILES[@]}"; } | LC_ALL=C sort -u \
     | xargs -d '\n' sha256sum -- >"$STATE/payload-$INSTALL_TS.sha256.new"
@@ -827,7 +827,11 @@ for path in sorted(Path(sys.argv[3]).glob("*.json")):
 fi
 rm -rf -- "$ROOT$LIB_NATIVE"
 cp -a -- "$SAVE/fw" "$ROOT$LIB_NATIVE"
-if [[ -f "$SAVE/release-version" ]]; then cp -a -- "$SAVE/release-version" "$ROOT$ETC/release-version"; fi
+if [[ -f "$SAVE/release-version" ]]; then
+    cp -a -- "$SAVE/release-version" "$ROOT$ETC/release-version"
+else
+    rm -f -- "$ROOT$ETC/release-version"
+fi
 for f in "paths-$INSTALL_TS" "payload-$INSTALL_TS.sha256" "undo-native-install-$INSTALL_TS.sh"; do
     cp -a -- "$SAVE/$f" "$STATE/$f"
 done
