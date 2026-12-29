@@ -359,7 +359,7 @@ def check(rules: dict, req: Request, headers: dict[str, str],
 
 
 def shows_lines(rules: dict | None) -> bool:
-    """Whether `card` can return lines for this row."""
+    """Whether `card` can return lines for a row with one exact path."""
     return rules is not None and ("show" in rules or takes_answers(rules))
 
 
@@ -368,23 +368,34 @@ def call_names(rules: dict | None) -> set[str]:
     return {name for _, name in _calls(rules)} if rules and _kind(rules) in (*CALLS, "graphql") else set()
 
 
-def card(rules: dict, given, query: str, answers: bool = False) -> list[str]:
-    """The lines an approval card shows for a row with `show`, or for an answer to a question: ASCII only, and a text
-    always in quotes with its own quotes escaped, so a value cannot look like the card's own words. What is cut or left
-    out is stated."""
-    if "show" not in rules:
-        return _hidden(0, "field", answers)
+def card(rules: dict | None, given, query: str, answers: bool = False, path: str | None = None) -> list[str]:
+    """The lines an approval card shows below the caller: ASCII only, and a text always in quotes with its own quotes
+    escaped, so a value cannot look like the card's own words. What is cut or left out is stated. `path` is the path of
+    the request when the row declares more than one."""
+    lines = [] if path is None else [_path_line(path, query)]
+    if rules is None or "show" not in rules:
+        return lines + _hidden(0, "field", answers)
     if _kind(rules) == "graphql":
-        return _argument_lines(rules["show"], *given)
-    lines = []
+        return lines + _argument_lines(rules["show"], *given)
     if isinstance(given, dict):
-        lines = [_card_line(name, given[name]) for name in rules["show"] if name in given]
-        lines += _hidden(len(given) - len(lines), "field", answers)
+        shown = [_card_line(name, given[name]) for name in rules["show"] if name in given]
+        lines += shown + _hidden(len(given) - len(shown), "field", answers)
     elif given is not None:
         lines.append("The arguments have no field names and are not shown")
-    if query:
+    if query and path is None:
         lines.append("The URL has a query, not shown")
     return lines
+
+
+def _path_line(path: str, query: str) -> str:
+    """Names of `show` have no spaces, so no field looks like this line. A path has no [ of its own."""
+    text = json.dumps("/".join(f"[not shown, it looks like {what}]" if (what := secret_shaped(part)) else part
+                               for part in path.split("/")))
+    start, end = "Path of this request: ", ", with a query, not shown" if query else ""
+    if len(start + text + end) > LINE_CHARS:
+        end = f'..." (cut, {len(path):,} characters in all){end}'
+        text = text[:LINE_CHARS - len(start) - len(end)]
+    return start + text + end
 
 
 def _hidden(count: int, what: str, answers: bool = False) -> list[str]:

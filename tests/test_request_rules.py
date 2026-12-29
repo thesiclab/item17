@@ -277,6 +277,30 @@ class RequestRules(unittest.TestCase):
         self.assertEqual(len(line), 300)
         self.assertEqual(len(self.card({n: "x" * 999 for n in "abcdefghij"}, query="x=1", show="abcdefgh")), 10)
 
+    def test_card_shows_the_path_of_a_request(self):
+        def line(path, query=""):
+            shown, = request_rules.card(None, None, query, path=path)
+            self.assertTrue(shown.isascii() and shown.isprintable() and len(shown) <= 300, shown)
+            return shown
+
+        # Longer than 40 characters in all, but no segment is.
+        long_id = "/api/v1/items/item-0001-part-0002-copy-0003/files/7"
+        for path in ("/", "/a//b", "/it's(1)", long_id):
+            with self.subTest(path=path):
+                self.assertEqual(line(path), f'Path of this request: "{path}"')
+        self.assertEqual(line("/a", "token=x"), 'Path of this request: "/a", with a query, not shown')
+        for key, what in (("ghp_" + "A1b2C3d4E5" * 4, "a GitHub token"),
+                          ("0a1b2c3d" * 6, "a long string of letters and digits")):
+            with self.subTest(what=what):
+                self.assertEqual(line(f"/x/{key}/y"), f'Path of this request: "/x/[not shown, it looks like {what}]/y"')
+        for query, end in (("", ""), ("a=1", ", with a query, not shown")):
+            shown = line("/" + "ab/" * 341, query)
+            self.assertTrue(shown.endswith(f'..." (cut, 1,024 characters in all){end}'), shown)
+            self.assertEqual(len(shown), 300)
+        rules = {"body": {"json": {"any": True}}, "show": list("abcdefgh")}
+        lines = request_rules.card(rules, {n: 1 for n in "abcdefghij"}, "a=1", path="/x")
+        self.assertEqual((len(lines), lines[1], lines[-1]), (10, "a = 1", "2 more fields, not shown"))
+
     def test_card_value_cannot_look_like_the_cards_own_words(self):
         for text in ('ok"\n1 more field, not shown', 'x" (cut, 9 characters in all)', "\u202egnihton", "a\u2028b\x7f\x00",
                      "\u201cquoted\u201d", "\u0430dmin", "\\"):

@@ -43,10 +43,12 @@ class Base(unittest.TestCase):
         self.state_path = os.path.join(self.w.root, "state.json")
         self.rows = dict(ROW_TIERS)
         self.rules = {}
+        self.exact = "/reports"
         self.g = self.gate()
 
     def catalog(self):
-        rows = [SimpleNamespace(id=name, tier=tier, methods=("POST",), path="/reports", rules=self.rules.get(name))
+        rows = [SimpleNamespace(id=name, tier=tier, methods=("POST",), path="/reports", exact=self.exact,
+                                rules=self.rules.get(name))
                 for name, tier in self.rows.items()]
         return {"reports": SimpleNamespace(rows=rows, tier_rows=lambda: [
             {"id": r.id, "area": "door reports", "action": r.id, "what": "POST /reports", "tier": r.tier,
@@ -597,6 +599,13 @@ class Reviews(Base):
         line = "answers to a question from the service, not shown"
         rid = self.door({**decide_msg("reports-create"), "calls": ["make"], "shown": [line]})["request"]
         self.assertEqual(self.summary(rid), ["POST /reports: make", "session:operator", line])
+
+    def test_card_shows_the_requests_path_for_a_row_with_more_than_one(self):
+        line = 'Path of this request: "/reports/7"'
+        ask = {**decide_msg("reports-create"), "shown": [line]}
+        self.refused("bad_shape", self.door(ask))
+        self.exact = None
+        self.assertEqual(self.summary(self.door(ask)["request"]), ["POST /reports", "session:operator", line])
 
     def test_card_refuses_words_the_row_does_not_allow(self):
         call = {"body": {"mcp": {"tools": ["make"]}}}

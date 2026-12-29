@@ -85,6 +85,8 @@
   ([#294](https://github.com/thesiclab/item17/issues/294)).
 - An MCP row can set `"answers": true` to let callers answer a question the service asks about a listed tool, such as a
   confirmation. See `docs/doors.md` ([#294](https://github.com/thesiclab/item17/issues/294)).
+- The approval card shows the exact path of a request when the door row declares a prefix or a pattern. See
+  `docs/doors.md` ([#294](https://github.com/thesiclab/item17/issues/294)).
 
 ## 0.4.0 (2026-12-22)
 

@@ -136,6 +136,7 @@ code = "async () => { ..." (cut, 2,310 characters in all)
 1 more field, not shown
 ```
 
+- A row with a `prefix` or `pattern` path also shows the exact path of each request, with or without `rules`: `Path of this request: "/reports/7/publish"`. It says when the URL has a query, but does not show it. A path segment that looks like a key is not shown. The desk touch and the lists show only the first line of a card, with the declared path.
 - `show` names top-level fields of a `json` body, of a tool's `arguments` or of a method's `params`. It does not work with an `"any"` body.
 - For a `graphql` body it names arguments of the listed root fields, also inside an input object: `"show": ["reportUpdate.id", "reportUpdate.input.title"]`. The card shows the value that is really used, with variables and their defaults filled in. When a document calls more than one root field, the card says how many, numbers the values, and shows at most 7 of them.
 - A text is always in quotes. A quotation mark, a line break and every character outside ASCII appear as a code, such as `\"`, `\n` or `\u00e9`, so a value cannot look like the card's own words.

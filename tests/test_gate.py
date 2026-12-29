@@ -519,6 +519,24 @@ class TestGate(unittest.TestCase):
         self.assertEqual([card for _, card in asked],
                          [{"calls": ["make"]}, {"calls": ["make"], "shown": ['n = "Week 3"']}, {}])
 
+    def test_card_gets_the_path_only_when_the_row_declares_more_than_one(self):
+        doc = json.loads(json.dumps(self.door.doc))
+        doc["rows"] = [{"id": f"reports-{i}", "methods": ["POST"], "path": path, "tier": tier, **more}
+                       for i, (path, tier, more) in enumerate((
+                           ({"prefix": "/"}, "window", {}), ({"prefix": "/a", "contains": ["secret"]}, "touch", {}),
+                           ({"pattern": "/sites/*/stats"}, "touch", {"rules": {"query": "any"}}),
+                           ({"exact": "/one"}, "touch", {})))]
+        doc["users"] = ["session"]
+        self.catalog["reports"] = doors.parse(doc)
+        session = self.mint.handle_request(self.uid, {"op": "issue"})["token"]
+        asked = self.approvals()
+        for path in ("/a/7", "/a/secret?x=1", "/sites/7/stats?x=1", "/one?x=1"):
+            self.assertEqual(self.request(session, "/reports" + path, "POST")[0], 423)
+        self.assertEqual([card for _, card in asked], [
+            {"shown": ['Path of this request: "/a/7"']},
+            {"shown": ['Path of this request: "/a/secret", with a query, not shown']},
+            {"shown": ['Path of this request: "/sites/7/stats", with a query, not shown']}, {}])
+
     def test_mcp_session_headers_pass_both_ways_only_on_mcp_rows(self):
         self.share_path()
         answer = {"Mcp-Session-Id": "session-2", "X-Other": "dropped"}
