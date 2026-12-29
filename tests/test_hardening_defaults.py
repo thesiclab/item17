@@ -24,6 +24,27 @@ class Sandboxing(unittest.TestCase):
         self.assertIn("TemporaryFileSystem=/run:ro", unit)
         self.assertNotIn("/run/systemd/resolve", unit)
 
+    def test_only_the_service_requires_its_ingress_directory(self):
+        data = job(service={"heartbeat_sec": 60, "ingress": {"web": "127.0.0.1:8090"}})
+        data["helpers"]["verify"] = [*data["command"], "--verify"]
+        m = schema.parse(data)
+        files = generate.files_for(m)
+        directory = "/run/tbx-job-report-reader"
+        for name in m.units:
+            with self.subTest(unit=name):
+                lines = files[f"/etc/systemd/system/{name}"].splitlines()
+                self.assertIn("TemporaryFileSystem=/run:ro", lines)
+                self.assertIn("PrivateNetwork=yes", lines)
+                noexec = next(line for line in lines if line.startswith("NoExecPaths="))
+                self.assertIn("-" + directory, noexec.removeprefix("NoExecPaths=").split())
+                binds = [line for line in lines if line.startswith("BindPaths=")]
+                if name == m.unit:
+                    self.assertIn("RuntimeDirectory=tbx-job-report-reader", lines)
+                    self.assertEqual(binds, ["BindPaths=" + directory])
+                else:
+                    self.assertNotIn("RuntimeDirectory=tbx-job-report-reader", lines)
+                    self.assertEqual(binds, ["BindPaths=-" + directory])
+
     def test_host_network_class_keeps_only_reviewed_addresses(self):
         m = schema.parse(job(sandbox={"private_network": False, "ip_address_allow": ["192.0.2.18/32"]}))
         unit = generate.service(m)

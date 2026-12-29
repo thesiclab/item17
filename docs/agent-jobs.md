@@ -93,4 +93,6 @@ The run has one plan, one question, one saved undo and one restart of the servic
 
 Inside the job, `gw reports GET /reports` sends `GET /reports` through the `reports` door. The pass identifies the class, unit, and UID and names only its granted doors. Gate validates the peer and pass, checks the current installed class grant and door policy, and applies the row's approval tier. The gateway independently checks the pass, door scope, and allowed subject before attaching the credential. The pass never reaches the upstream, and the job does not receive the service credential.
 
+For a `[service]` with `ingress`, systemd creates the socket directory when the main service starts. TEST runs before the first start, so it must work without that directory. Helpers can use the directory when it exists. The rest of the host's `/run` stays hidden except for the job's allowed mounts.
+
 A `[sandbox.forward.<name>]` table gives a job one fixed upstream outside the doors: `to = "192.0.2.20:443"` with `allow = ["192.0.2.20"]`. An address (not a host name) must be in `[network] lan_cidrs` in `site.toml`. A Tailscale address (100.64.0.0/10) must be listed there by itself, as `<address>/32`; a wider range does not admit it.
