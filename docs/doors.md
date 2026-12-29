@@ -27,7 +27,8 @@ This example uses a reserved domain. Replace the destination and review the rows
 - `users` can name `session` (the configured operator), `jobs` (installed classes whose manifests grant this door), `job:<class>` (a named class with a grant), or `workloads` (Kubernetes pods enrolled in `[kubernetes.workloads]`, see [agent mail](agent-mail.md#one-agent-per-kubernetes-pod)). A row can narrow that audience.
 - Every row needs a stable `<door>-…` ID, an explicit list of HTTP methods, one `path.exact`, `path.prefix` or `path.pattern`, and a `free`, `window`, or `touch` [tier](approve.md). Prefixes match whole path segments: `/reports` matches `/reports/monthly`, not `/reports-old`. In a pattern, `*` is exactly one whole segment: `{"pattern": "/api/sites/*/stats"}` matches `/api/sites/7/stats`, not `/api/sites/7/8/stats`. Rows with a method in common may match the same path only in the cases under [Several rows on one path](#several-rows-on-one-path). A request with no permitted row is denied.
 - A row can have `rules` that limit the content of its requests, see [Request rules](#request-rules). Without them the gate checks the method and path only, and `door add` prints `content not checked` for every such row that is not a plain read.
-- `max_body_bytes` is optional and lets this one door take larger uploads: more than 16777216 (16 MiB) and at most 52428800 (50 MiB). Without it the gate accepts request bodies up to 16 MiB, the job command `tools/gw` sends up to 4 MiB and `item17-door` sends up to 1 MiB. Only the door file can raise the limit, and response limits do not change. A body over 16 MiB needs a `Content-Length`; the gate checks the pass before reading it and holds at most two such uploads at once, for all callers together. Another one gets status 429 and can be tried again later. Each upload over 16 MiB has 60 seconds to reach the gate. A job that calls `gw.request` itself should pass a longer `timeout` than the default 30 seconds. The Kubernetes workload relay keeps its own 16 MiB limit.
+- `max_body_bytes` is optional and lets this one door take larger uploads: more than 16777216 (16 MiB) and at most 52428800 (50 MiB). Without it the gate accepts request bodies up to 16 MiB, the job command `tools/gw` sends up to 4 MiB and `item17-door` sends up to 1 MiB. Only the door file can raise the limit. A body over 16 MiB needs a `Content-Length`; the gate checks the pass before reading it and holds at most two such uploads at once, for all callers together. Another one gets status 429 and can be tried again later. Each upload over 16 MiB has 60 seconds to reach the gate. A job that calls `gw.request` itself should pass a longer `timeout` than the default 30 seconds. The Kubernetes workload relay follows the same limit and passes a body over 16 MiB on in pieces.
+- `max_answer_bytes` is optional and lets this one door return larger answers: more than 16777216 (16 MiB) and at most 536870912 (512 MiB). The gate passes them on in pieces of up to 64 KiB, so several at once do not fill its memory. An answer that turns out larger on the way is cut off, and the caller sees an incomplete transfer. Event streams keep their limit of 64 MiB, and `gw` and `gw.request` still take answers up to 4 MiB.
 - `test` is an optional safe read for enrollment and class TEST. It describes the expected HTTP status, not an extra grant.
 
 ## Plain http
@@ -62,7 +63,7 @@ Every key is optional. `"rules": {}` allows no query and no body.
 | `max_bytes` | Largest body: at most 8388608 (8 MiB), or the door's own upload limit with `"body": "any"` | 1048576 (1 MiB) |
 | `no_secrets` | `true` refuses a query or body with text that looks like a key. Not possible with `"body": "any"` | off |
 | `query` | Named fields, or `"any"` | no query allowed |
-| `headers` | More headers to pass on, by lower-case name, each with an allowed value. Not the credential's header, `Host`, length, connection or Item 17 headers. `authorization` only with `auth.type` `none`. The Kubernetes workload relay passes on only `Content-Type` and `Accept`: a row that requires another listed header refuses workloads, and an optional one is dropped | only the usual headers pass |
+| `headers` | More headers to pass on, by lower-case name, each with an allowed value. Not the credential's header, `Host`, length, connection or Item 17 headers. `authorization` only with `auth.type` `none`. The Kubernetes workload relay passes on only `Content-Type`, `Accept`, `Anthropic-Version`, `Anthropic-Beta`, `Git-Protocol` and `Content-Encoding`: a row that requires another listed header refuses workloads, and an optional one is dropped | only the usual headers pass |
 | `body` | `{"json": <allowed value>}`, `{"mcp": {...}}` or `{"rpc": {...}}` (see [MCP and JSON-RPC](#mcp-and-json-rpc)), `{"graphql": {...}}` (see [GraphQL](#graphql)), or `"any"`, which checks only the size | no body allowed |
 | `show` | 1 to 8 field names whose values the approval card shows, see [The approval card](#the-approval-card) | the card shows no values |
 
@@ -179,6 +180,29 @@ The last case allows free reads with exceptions. `contains` narrows a `prefix` t
 - The stricter row's own `rules` apply to the request, not the free row's.
 - `door add` shows the words and which rows a stricter row goes before.
 - New paths of the service that hold none of the words are free. List every read you know to be sensitive, and use a list of allowed paths instead where that is possible.
+
+## Git over HTTP
+
+A door can carry `git fetch` and `git push` when its rows list the two headers Git uses and the door raises the limits it needs:
+
+```json
+"max_body_bytes": 52428800,
+"max_answer_bytes": 536870912,
+"rows": [
+  {"id": "code-refs", "methods": ["GET"], "path": {"exact": "/team/project.git/info/refs"}, "tier": "free",
+   "rules": {"query": {"service": {"in": ["git-upload-pack", "git-receive-pack"]}},
+             "headers": {"git-protocol": {"text": 100, "optional": true}}}},
+  {"id": "code-fetch", "methods": ["POST"], "path": {"exact": "/team/project.git/git-upload-pack"}, "tier": "free",
+   "rules": {"body": "any", "headers": {"git-protocol": {"text": 100, "optional": true},
+                                        "content-encoding": {"in": ["gzip"], "optional": true}}}},
+  {"id": "code-push", "methods": ["POST"], "path": {"exact": "/team/project.git/git-receive-pack"}, "tier": "window",
+   "rules": {"body": "any", "max_bytes": 52428800,
+             "headers": {"git-protocol": {"text": 100, "optional": true},
+                         "content-encoding": {"in": ["gzip"], "optional": true}}}}
+]
+```
+
+The gate does not read a push, so it cannot tell branches apart. Set `git config http.postBuffer 52428800` in the clone: Git otherwise sends a push over 1 MiB without a `Content-Length`, which the workload relay refuses and the gate takes only up to 16 MiB.
 
 ## Install and use
 

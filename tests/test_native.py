@@ -22,7 +22,9 @@ REPO = Path(__file__).resolve().parents[1]
 OPERATOR = "nobody"
 SITE = (REPO / "templates/install/trailcam-native.toml").read_text().replace("@OPERATOR@", OPERATOR).replace(
     "@PREFIX@", "trailcam").replace("[operator]", """[operator]
-job_code_dirs = ["/srv/jobs", "/home/nobody/jobs"]""") + """
+job_code_dirs = ["/srv/jobs", "/home/nobody/jobs"]
+max_connections = 16
+requests_per_minute = 120""") + """
 [network]
 ingress_cidrs = ["127.0.0.1/32", "192.0.2.10/32"]
 lan_cidrs = ["192.0.2.0/24"]
@@ -494,6 +496,30 @@ def parse(doc, *args, **kwargs):
         self.assertIn("changed: ports.agw", self.run_native("uninstall", expected=1, installed=True))
         self.assertTrue(self.fw.exists())
         site.write_text(good)
+        self.run_native("uninstall", installed=True)
+        self.assertFalse(self.etc.exists())
+
+    def test_kubernetes_settings_are_accepted_at_install_and_uninstall(self):
+        kubernetes = """
+[kubernetes]
+api = "https://192.0.2.10:6443"
+issuer = "https://kubernetes.default.svc"
+audience = "example"
+ca_file = "/etc/trailcam/kubernetes/ca.crt"
+reviewer_file = "/etc/trailcam/kubernetes/reviewer"
+
+[kubernetes.workloads.alice]
+namespace = "agents"
+service_account = "agent-alice"
+uid = "0f6c5c2e-1d0b-4f5e-9a7e-3b1f2a9d8c11"
+"""
+        site = self.etc / "site.toml"
+        self.install_with_site(SITE + kubernetes)
+        self.assertEqual(site.read_text(), SITE + kubernetes)
+        self.run_native("uninstall", installed=True)
+        self.assertFalse(self.etc.exists())
+        self.run_native("install", "--gateway", self.gateway)
+        site.write_text(site.read_text() + kubernetes)
         self.run_native("uninstall", installed=True)
         self.assertFalse(self.etc.exists())
 

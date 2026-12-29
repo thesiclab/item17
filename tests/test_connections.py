@@ -126,7 +126,9 @@ class ConnectionsTests(unittest.TestCase):
             return out.getvalue()
 
         self.assertIn("up to 50000000 bytes", plan(max_body_bytes=50_000_000))
+        self.assertIn("Answers: up to 50000000 bytes", plan(max_answer_bytes=50_000_000))
         self.assertNotIn("Uploads", plan())
+        self.assertNotIn("Answers", plan())
 
     def test_relay_only_mints_for_operator_approved_provider_paths(self):
         template = provider_template()

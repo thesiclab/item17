@@ -56,38 +56,39 @@ class ListenerNotAgw(Exception):
 
 
 class Caps:
-    """Per-uid concurrent connections and requests/minute (token bucket)."""
+    """Concurrent connections and requests/minute (token bucket) per caller: a uid, or the name of a workload."""
 
     def __init__(self, default_conns=4, default_rpm=60, per_uid: dict[int, tuple[int, int]] | None = None,
-                 clock: Callable[[], float] = time.monotonic):
+                 clock: Callable[[], float] = time.monotonic, workloads: tuple[int, int] | None = None):
         self.default = (default_conns, default_rpm)
+        self.workloads = workloads or self.default
         self.per_uid = per_uid or {}
         self.clock = clock
-        self.active: dict[int, int] = {}
-        self.buckets: dict[int, tuple[float, float]] = {}
+        self.active: dict[int | str, int] = {}
+        self.buckets: dict[int | str, tuple[float, float]] = {}
         self.lock = threading.Lock()
 
-    def limits(self, uid):
-        return self.per_uid.get(uid, self.default)
+    def limits(self, caller):
+        return self.workloads if isinstance(caller, str) else self.per_uid.get(caller, self.default)
 
-    def acquire(self, uid: int) -> str | None:
-        conns, rpm = self.limits(uid)
+    def acquire(self, caller: int | str) -> str | None:
+        conns, rpm = self.limits(caller)
         now = self.clock()
         with self.lock:
-            if self.active.get(uid, 0) >= conns:
-                return "too many connections for this uid"
-            tokens_, last = self.buckets.get(uid, (float(rpm), now))
+            if self.active.get(caller, 0) >= conns:
+                return "too many connections for this caller"
+            tokens_, last = self.buckets.get(caller, (float(rpm), now))
             tokens_ = min(float(rpm), tokens_ + (now - last) * rpm / 60.0)
             if tokens_ < 1.0:
-                self.buckets[uid] = (tokens_, now)
-                return "rate limit for this uid"
-            self.buckets[uid] = (tokens_ - 1.0, now)
-            self.active[uid] = self.active.get(uid, 0) + 1
+                self.buckets[caller] = (tokens_, now)
+                return "rate limit for this caller"
+            self.buckets[caller] = (tokens_ - 1.0, now)
+            self.active[caller] = self.active.get(caller, 0) + 1
             return None
 
-    def release(self, uid: int) -> None:
+    def release(self, caller: int | str) -> None:
         with self.lock:
-            self.active[uid] = max(0, self.active.get(uid, 0) - 1)
+            self.active[caller] = max(0, self.active.get(caller, 0) - 1)
 
 
 class KeysetCache:
@@ -151,10 +152,7 @@ class Gate:
         self.operator_uid = operator_uid
         self.relay_uid = relay_uid
 
-    def authorize(self, req: Request, uid: int):
-        """Check everything but the content. Returns the rows this caller may use for the method and path; when there
-        are several, request_rules.choose finds the one for the request's body. The last value has the job's own rules
-        by row ID, read from the installed job file, so a change also counts for passes issued before it."""
+    def _claims(self, req: Request, uid: int) -> tuple[dict, list[str]]:
         toks = req.header_all(paths.TOKEN_HEADER)
         if len(toks) != 1 or paths.TOKEN_HEADER in connection_headers(req.headers):
             raise HttpError(401, f"exactly one {paths.TOKEN_HEADER_NAME} required")
@@ -164,7 +162,13 @@ class Gate:
             raise HttpError(401, f"token: {e}") from None
         if claims["uid"] != uid:
             raise HttpError(403, "caller uid does not own this pass")
+        return claims, toks
 
+    def authorize(self, req: Request, uid: int):
+        """Check everything but the content. Returns the rows this caller may use for the method and path; when there
+        are several, request_rules.choose finds the one for the request's body. The last value has the job's own rules
+        by row ID, read from the installed job file, so a change also counts for passes issued before it."""
+        claims, toks = self._claims(req, uid)
         if any(not 0x21 <= ord(c) <= 0x7e or c == "#" for c in req.target):
             raise HttpError(400, "invalid request target")
         if not req.path.startswith("/"):
@@ -237,7 +241,7 @@ class Gate:
             raise
 
     def forward(self, conn: socket.socket, req: Request, headers: dict[str, str], token: str,
-                sent: Callable[[], None], more_headers: tuple[str, ...] = ()) -> int:
+                sent: Callable[[], None], max_answer: int = MAX_BODY, more_headers: tuple[str, ...] = ()) -> int:
         try:
             c, resp = self._send(req, headers, token, sent)
         except ListenerNotAgw:
@@ -257,6 +261,8 @@ class Gate:
                     if sent > MAX_STREAM:
                         return 502
                     conn.sendall(chunk)
+            elif max_answer > MAX_BODY:
+                return self._stream(conn, resp, out, max_answer)
             else:
                 body = resp.read(MAX_BODY + 1)
                 if len(body) > MAX_BODY:
@@ -271,6 +277,27 @@ class Gate:
         finally:
             c.close()
 
+    def _stream(self, conn: socket.socket, resp: http.client.HTTPResponse, out: list, limit: int) -> int:
+        """Pass on an answer of up to `limit` bytes, holding one piece at a time. One that is cut off ends before its
+        Content-Length or its last chunk, so the caller can tell."""
+        size = resp.length
+        if size is not None and size > limit:
+            send_json(conn, 502, {"error": "upstream response too large", "hop": "gate"})
+            return 502
+        out.append(("Transfer-Encoding", "chunked") if size is None else ("Content-Length", str(size)))
+        conn.sendall(response_head(resp.status, out))
+        sent = 0
+        while chunk := resp.read1(65536):
+            sent += len(chunk)
+            if sent > limit:
+                return 502
+            conn.sendall(chunk if size is not None else b"%x\r\n%s\r\n" % (len(chunk), chunk))
+        if size is None:
+            conn.sendall(b"0\r\n\r\n")
+        elif sent < size:
+            return 502
+        return resp.status
+
     def handle(self, conn: socket.socket) -> None:
         conn.settimeout(30)
         try:
@@ -278,7 +305,10 @@ class Gate:
         except OSError:
             return
         caps = self.mail_caps if _is_mail(conn) else self.caps
-        why = caps.acquire(uid)
+        # Every workload arrives with the relay's uid, so those calls are counted by the name in the pass (admit below).
+        relayed = uid == self.relay_uid()
+        counted = None if relayed else uid
+        why = None if relayed else caps.acquire(uid)
         if why:
             send_json(conn, 429, {"error": why, "hop": "gate"})
             _finish(conn)
@@ -290,6 +320,14 @@ class Gate:
             if slot:
                 slot = False
                 self.large.release()
+
+        def admit(head: Request) -> None:
+            nonlocal counted
+            claims, _ = self._claims(head, uid)
+            caller = tokens.job_class(claims) if claims["req_wl"] == workload.UNIT else uid
+            if why := caps.acquire(caller):
+                raise HttpError(429, why)
+            counted = caller
 
         def larger(head: Request, size: int) -> float:
             # Only an authorized call to a door that raises its limit may send a large body. authorize runs again after
@@ -304,7 +342,7 @@ class Gate:
             return LARGE_SECONDS
 
         try:
-            req = read_request(conn, MAX_BODY, larger)
+            req = read_request(conn, MAX_BODY, larger, admit if relayed else None)
             claims, door, rows, revision, token, job_rules = self.authorize(req, uid)
             try:
                 row, read = request_rules.choose(rows, req)
@@ -360,14 +398,15 @@ class Gate:
             if verdict != "allow":
                 raise HttpError(403, "door approval denied")
             conn.settimeout(self.timeout)
-            status = self.forward(conn, req, headers, token, free_slot, request_rules.answer_headers(row.rules))
+            status = self.forward(conn, req, headers, token, free_slot, door.max_answer,
+                                  request_rules.answer_headers(row.rules))
             self.log.event("pass", uid=uid, cls=tokens.job_class(claims), row=row.id, status=status,
                            txn=claims.get("txn"))
         except HttpError as e:
             self.log.event("refuse", uid=uid, status=e.status, reason=e.msg)
             send_json(conn, e.status, {"error": e.msg, "hop": "gate"})
             refused = True
-        except (ValueError, ManifestError) as e:
+        except (ValueError, ManifestError, config.SiteError) as e:
             self.log.event("invalid-policy", err=type(e).__name__)
             send_json(conn, 503, {"error": "invalid installed policy", "hop": "gate"})
             refused = True
@@ -381,7 +420,8 @@ class Gate:
             free_slot()
             if refused:
                 _finish(conn)
-            caps.release(uid)
+            if counted is not None:
+                caps.release(counted)
 
 
 def _is_mail(conn: socket.socket) -> bool:
@@ -434,6 +474,16 @@ def caps_from_manifests(path: str) -> dict[int, tuple[int, int]]:
     return {m.uid: (m.max_connections, m.requests_per_minute) for m in load_dir(path).values()}
 
 
+def session_caps() -> dict[int, tuple[int, int]]:
+    uid, operator = _operator_uid(), config.site().data["operator"]
+    return {} if uid is None else {uid: (operator["max_connections"], operator["requests_per_minute"])}
+
+
+def workload_caps() -> tuple[int, int]:
+    kubernetes = config.site().data["kubernetes"]
+    return kubernetes["max_connections"], kubernetes["requests_per_minute"]
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog=f"{paths.PREFIX}-gate")
     ap.add_argument("--socket", default=paths.GATE_SOCKET)
@@ -450,7 +500,7 @@ def main(argv=None) -> int:
     except KeyError:
         ap.error(f"missing {paths.PREFIX}-agw user")
     gate = Gate(KeysetCache(a.jwks).get, (host, int(port)), agw_uid=agw_uid,
-                caps=Caps(per_uid=caps_from_manifests(a.manifests)),
+                caps=Caps(per_uid=caps_from_manifests(a.manifests) | session_caps(), workloads=workload_caps()),
                 catalog=lambda: doors.load_dir(a.doors_dir), index=lambda: ManifestIndex.from_dir(a.manifests))
     serve(gate, a.socket)
     return 0

@@ -72,6 +72,8 @@ SCHEMA: dict[str, dict[str, tuple[str, Any]]] = {
         "home": ("path", "/home/operator"),
         "session_units": ("unitlist", ["session-*.scope", "tmux-spawn-*.scope"]),
         "allowed_user_units": ("unitlist", []),
+        "max_connections": ("int", 4),          # what the session may have open at the gate at once, at most 32
+        "requests_per_minute": ("int", 60),     # at most 600
         "protected_paths": ("pathlist", ["~/.claude/settings.json", "~/.claude/hooks", "~/.ssh", "~/bin"]),
         "protected_parents": ("pathlist", ["~", "~/.claude", "~/.config"]),
         "job_code_dirs": ("pathlist", ["/srv/jobs"]),
@@ -151,6 +153,8 @@ SCHEMA: dict[str, dict[str, tuple[str, Any]]] = {
         "listen": ("str", ""),                  # ip:port the relay serves pods on (TLS)
         "tls_cert": ("path", ""),
         "tls_key": ("path", ""),
+        "max_connections": ("int", 4),          # for each workload by itself, with the same bounds as in [operator]
+        "requests_per_minute": ("int", 60),
         "workloads": ("table", {}),             # name -> {namespace, service_account, uid}
     },
 }
@@ -319,6 +323,10 @@ def parse(doc: dict, source: str = "site.toml") -> "Site":
         op[key] = [_expand(p, home) for p in op[key]]
     op["job_code_dirs"] = [os.path.normpath("/" + p.lstrip("/")) for p in op["job_code_dirs"]]
     out["classes"]["read_everything_hidden"] = [_expand(p, home) for p in out["classes"]["read_everything_hidden"]]
+    for key, most in (("max_connections", 32), ("requests_per_minute", 600)):
+        for section in ("operator", "kubernetes"):
+            if not 1 <= out[section][key] <= most:
+                raise SiteError(f"{source}: {section}.{key} must be from 1 to {most}")
     if op["host_label"] is None:
         op["host_label"] = s["name"]
     approve = out["approve"]
@@ -546,6 +554,11 @@ def site() -> Site:
         if s is None:
             s = _cache[path] = load(path)
         return s
+
+
+def read_site() -> Site:
+    """The site config as the file is now, for settings that apply without a restart."""
+    return load(locate()) if _override is None else _override
 
 
 def use(s: "Site | str | None") -> None:

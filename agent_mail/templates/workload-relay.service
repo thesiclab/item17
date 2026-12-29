@@ -8,7 +8,7 @@ Requires=@PREFIX@-mint.service @PREFIX@-gate.service
 [Service]
 User=@PREFIX@-workload-relay
 Group=@PREFIX@-workload-relay
-ExecStart=/usr/bin/python3 -ISB @FW_LIB@/bridge/workload.py
+ExecStart=/usr/bin/python3 -IB @FW_LIB@/bridge/workload.py
 Restart=on-failure
 RestartSec=5
 NoNewPrivileges=yes

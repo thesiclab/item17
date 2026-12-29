@@ -30,6 +30,7 @@ READS = ("GET", "HEAD")
 FILE_MAX = 64 * 1024
 MAX_BODY = 16 * 1024 * 1024        # the largest request body the gate takes for a door without max_body_bytes
 MAX_BODY_CEILING = 50 * 1024 * 1024  # the most a door file can raise it to
+MAX_ANSWER_CEILING = 512 * 1024 * 1024  # the most max_answer_bytes can raise an answer to; MAX_BODY without it
 LARGE_TIMEOUT = 600  # seconds a client waits on a large upload, as long as the gate does
 SESSION_UNIT = "session"
 
@@ -110,6 +111,7 @@ class Door:
     enrollment_id: str | None = None
     max_body: int = MAX_BODY
     address: str | None = None  # where the gateway connects instead of looking up the upstream's name
+    max_answer: int = MAX_BODY
 
     def rows_for(self, method: str, path: str) -> list[DoorRow]:
         """The rows that decide a request. A caller who may not use them is refused: a looser row that also fits must
@@ -289,12 +291,15 @@ def _share_caller(a: DoorRow, b: DoorRow) -> bool:
 def parse(doc, source: str = "door", *, installed: bool = False) -> Door:
     optional = {"test", "enrollment_id", "template"} if installed else {"test"}
     _keys(doc, {"v", "door", "service", "account", "upstream", "auth", "users", "rows"},
-          optional | {"address", "api_mode", "max_body_bytes"}, source)
+          optional | {"address", "api_mode", "max_answer_bytes", "max_body_bytes"}, source)
     if "api_mode" in doc and doc["api_mode"] not in PROVIDER_MODES:
         raise DoorError(f"{source}: invalid provider API mode")
     max_body = doc.get("max_body_bytes", MAX_BODY)
     if "max_body_bytes" in doc and (type(max_body) is not int or not MAX_BODY < max_body <= MAX_BODY_CEILING):
         raise DoorError(f"{source}: max_body_bytes must be over {MAX_BODY} and at most {MAX_BODY_CEILING}")
+    max_answer = doc.get("max_answer_bytes", MAX_BODY)
+    if "max_answer_bytes" in doc and (type(max_answer) is not int or not MAX_BODY < max_answer <= MAX_ANSWER_CEILING):
+        raise DoorError(f"{source}: max_answer_bytes must be over {MAX_BODY} and at most {MAX_ANSWER_CEILING}")
     enrollment_id = doc.get("enrollment_id")
     if "enrollment_id" in doc and (
         not isinstance(enrollment_id, str) or not re.fullmatch(r"[0-9a-f]{32}", enrollment_id)
@@ -377,7 +382,7 @@ def parse(doc, source: str = "door", *, installed: bool = False) -> Door:
         if type(test["expect"]) is not int or not 200 <= test["expect"] <= 299:
             raise DoorError("test.expect: expected a 2xx status")
     door = Door(name, service, account, upstream, auth, users, tuple(rows), test, doc, enrollment_id, max_body,
-                address)
+                address, max_answer)
     if test and not any(row.tier == "free" for row in door.rows_for(test["method"], path)):
         raise DoorError("test: must match a free read row, and no stricter one")
     return door

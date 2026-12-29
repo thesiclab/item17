@@ -52,7 +52,7 @@ class FakeUpstream:
                 self.end_headers()
                 self.wfile.write(data)
 
-            do_GET = do_POST = do_HEAD = _do
+            do_GET = do_POST = do_PUT = do_DELETE = do_HEAD = _do
 
         self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), H)
         self.port = self.httpd.server_address[1]

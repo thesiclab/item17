@@ -196,11 +196,11 @@ class Mint:
     def issue_workload(self, caller_uid: int, req: dict) -> dict:
         """{"op": "workload", "token": <projected token>} from the workload relay's uid: TokenReview, then a pass
         for the enrolled workload name, never refreshed (the relay asks again for every request)."""
+        if caller_uid <= 0 or self.uid_of(config.site().v("kubernetes", "relay_user")) != caller_uid:
+            raise Refused("caller is not the workload relay")
         cluster = workload.cluster()
         if cluster is None or set(req) != {"op", "token"}:
             raise Refused("bad workload request")
-        if caller_uid <= 0 or self.uid_of(config.site().v("kubernetes", "relay_user")) != caller_uid:
-            raise Refused("caller is not the workload relay")
         now = int(self.clock())
         try:
             found, pod, exp = workload.identify(cluster, req["token"], now)
@@ -291,7 +291,7 @@ class Mint:
             except ValueError:
                 raise Refused("bad json")
             resp = self.handle_request(uid, req)
-        except (Refused, tokens.TokenError, ValueError, ManifestError) as e:
+        except (Refused, tokens.TokenError, ValueError, ManifestError, config.SiteError) as e:
             self.log.event("refuse", socket="refresh", reason=str(e))
             resp = {"error": str(e)}
         except OSError:
@@ -304,16 +304,16 @@ class Mint:
 
 class RefreshAdmission:
     """Bounds the refresh socket's worker threads: at most `total` open requests, at most `per_uid` of them from one uid
-    (the socket is 0666; a request holds its worker for up to the 5 s read timeout)."""
+    (the socket is 0666; a request holds its worker for up to the 5 s read timeout). `shares` gives a uid its own limit."""
 
-    def __init__(self, total: int = 64, per_uid: int = 8):
-        self.total, self.per_uid = total, per_uid
+    def __init__(self, total: int = 64, per_uid: int = 8, shares: dict[int, int] | None = None):
+        self.total, self.per_uid, self.shares = total, per_uid, shares or {}
         self._open: dict[int, int] = {}
         self._lock = threading.Lock()
 
     def take(self, uid: int) -> bool:
         with self._lock:
-            if sum(self._open.values()) >= self.total or self._open.get(uid, 0) >= self.per_uid:
+            if sum(self._open.values()) >= self.total or self._open.get(uid, 0) >= self.shares.get(uid, self.per_uid):
                 return False
             self._open[uid] = self._open.get(uid, 0) + 1
             return True
@@ -365,7 +365,9 @@ def serve(mint: Mint, mint_path: str, refresh_path: str, stop: threading.Event |
                     except OSError:
                         pass
 
-    admit = admit or RefreshAdmission()
+    if admit is None:
+        relay = mint.uid_of(config.site().v("kubernetes", "relay_user"))  # one uid for all pods
+        admit = RefreshAdmission(shares={} if relay is None else {relay: workload.MINT_REQUESTS})
 
     def loop_refresh():
         while not stop.is_set():
@@ -392,8 +394,8 @@ def serve(mint: Mint, mint_path: str, refresh_path: str, stop: threading.Event |
                 try:
                     mint.serve_request_conn(c, peer_uid=u)
                 finally:
+                    admit.give(u)  # before the close, which tells the workload relay that its slot is free
                     c.close()
-                    admit.give(u)
             try:
                 threading.Thread(target=run, daemon=True).start()
             except RuntimeError:     # no thread could be started: drop this one connection, keep the loop

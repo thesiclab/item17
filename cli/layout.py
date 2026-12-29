@@ -11,7 +11,8 @@ NAME = rf"(?!(?:job|pub|q)$){config.PREFIX_RE.pattern}"
 LIB_ROOT = "/usr/local/lib"
 SITE_TEMPLATE = "templates/install/trailcam-native.toml"
 # What a site may set: whole sections, or one key of a section. The installer owns every other setting.
-SITE_SETTINGS = frozenset({"approve", "sas", "credentials", "network", "classes", "jobs_store", "operator.job_code_dirs"})
+SITE_SETTINGS = frozenset({"approve", "sas", "credentials", "network", "classes", "jobs_store", "kubernetes",
+                           "operator.job_code_dirs", "operator.max_connections", "operator.requests_per_minute"})
 
 
 def check_name(name):
