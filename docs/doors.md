@@ -21,13 +21,20 @@ A door connects allowed callers to one fixed service. Its root-owned policy file
 
 This example uses a reserved domain. Replace the destination and review the rows for your own service before installation.
 
-- `upstream` is a fixed `https://host[:port]` origin or `unix:/run/<directory>/<name>.sock`. A caller cannot set it.
+- `upstream` is a fixed `https://host[:port]` origin, `unix:/run/<directory>/<name>.sock`, or [plain http to a private address](#plain-http). A caller cannot set it.
+- `address` is optional and gives an `https` upstream with a host name a fixed IPv4 address, for example `"address": "192.0.2.20"`. The gateway connects there without looking the name up. The certificate must still be for the name in `upstream`, and the service gets that name as `Host`. Loopback, link-local, multicast and reserved addresses are refused. It needs no entry in `lan_cidrs`.
 - `auth.type` is `none`, `bearer` (the Authorization header), `header` (set `header` and optionally `prefix`), or `query` (set `param`). For authenticated doors, `credential` names a seal; it is never the credential value. OAuth, refresh, signing and lookups belong in a local adapter behind a Unix socket, not in the door file.
 - `users` can name `session` (the configured operator), `jobs` (installed classes whose manifests grant this door), `job:<class>` (a named class with a grant), or `workloads` (Kubernetes pods enrolled in `[kubernetes.workloads]`, see [agent mail](agent-mail.md#one-agent-per-kubernetes-pod)). A row can narrow that audience.
 - Every row needs a stable `<door>-…` ID, an explicit list of HTTP methods, one `path.exact`, `path.prefix` or `path.pattern`, and a `free`, `window`, or `touch` [tier](approve.md). Prefixes match whole path segments: `/reports` matches `/reports/monthly`, not `/reports-old`. In a pattern, `*` is exactly one whole segment: `{"pattern": "/api/sites/*/stats"}` matches `/api/sites/7/stats`, not `/api/sites/7/8/stats`. Rows with a method in common may match the same path only if no request can fit both, see [Several rows on one path](#several-rows-on-one-path). A request with no permitted row is denied.
 - A row can have `rules` that limit the content of its requests, see [Request rules](#request-rules). Without them the gate checks the method and path only, and `door add` prints `content not checked` for every such row that is not a plain read.
 - `max_body_bytes` is optional and lets this one door take larger uploads: more than 16777216 (16 MiB) and at most 52428800 (50 MiB). Without it the gate accepts request bodies up to 16 MiB, the job command `tools/gw` sends up to 4 MiB and `item17-door` sends up to 1 MiB. Only the door file can raise the limit, and response limits do not change. A body over 16 MiB needs a `Content-Length`; the gate checks the pass before reading it and holds at most two such uploads at once, for all callers together. Another one gets status 429 and can be tried again later. Each upload over 16 MiB has 60 seconds to reach the gate. A job that calls `gw.request` itself should pass a longer `timeout` than the default 30 seconds. The Kubernetes workload relay keeps its own 16 MiB limit.
 - `test` is an optional safe read for enrollment and class TEST. It describes the expected HTTP status, not an extra grant.
+
+## Plain http
+
+`"upstream": "http://<address>:3000"` works only with a private IPv4 address (in `10.0.0.0/8`, `172.16.0.0/12` or `192.168.0.0/16`) and a port, never with a name. The address must also be in `[network] lan_cidrs` in [`site.toml`](trailcam-native.md#site-settings), or `door add` refuses the door. For a service on the same host, use a Unix socket.
+
+Requests, answers and the credential then cross the network unencrypted, and `door add` says so in its plan. `door add` checks the list when it installs the door. Taking an address off the list later does not close an installed door; remove the door for that.
 
 ## Request rules
 
@@ -84,7 +91,7 @@ The gate also refuses content that a service could read in a second way:
 
 `door add` refuses rules it does not know. A job file can narrow a door's rules for that job, see [Job rules](agent-jobs.md#job-rules).
 
-A version of Item 17 without request rules cannot read a door file that has them, and then no door works. Remove those doors before you go back to an older version.
+A version of Item 17 without request rules, `address` or plain http cannot read a door file that uses them, and then no door works. Remove those doors before you go back to an older version.
 
 ### MCP and JSON-RPC
 

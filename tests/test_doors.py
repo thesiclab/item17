@@ -224,7 +224,7 @@ class DoorV2(unittest.TestCase):
             with self.subTest(name=name), self.assertRaisesRegex(doors.DoorError, "headers"):
                 listed(name, **changes)
 
-    def test_add_plan_shows_rules_and_rows_without_them(self):
+    def test_add_plan_shows_rules_address_and_plain_http(self):
         def plan(door):
             with redirect_stdout(StringIO()) as out:
                 door_cli.Pipeline(door_cli.Host(config.site(), "/nonexistent"), "/records").plan(door, False)
@@ -234,6 +234,11 @@ class DoorV2(unittest.TestCase):
         checked = plan(with_rules({"query": "any"}))
         self.assertNotIn("content not checked", checked)
         self.assertIn('{"query": "any"}', checked)
+        usual = plan(doors.parse(definition()))
+        self.assertNotIn("Address:", usual)
+        self.assertNotIn("unencrypted", usual)
+        self.assertIn("connect to 192.0.2.20,", plan(doors.parse(dict(definition(), address="192.0.2.20"))))
+        self.assertIn("unencrypted", plan(doors.parse(dict(definition(), upstream="http://10.20.0.5:3000"))))
 
     def test_credential_shapes(self):
         for auth, expected in (
@@ -270,6 +275,38 @@ class DoorV2(unittest.TestCase):
         ):
             with self.subTest(delta=delta), self.assertRaises(doors.DoorError):
                 doors.parse(dict(definition(), **delta))
+
+    def test_plain_http_goes_only_to_a_private_address_with_a_port(self):
+        for upstream in ("http://10.20.0.5:3000", "http://172.31.0.1:65535"):
+            with self.subTest(upstream=upstream):
+                self.assertEqual(doors.parse(dict(definition(), upstream=upstream)).upstream, upstream)
+        for host in ("reports.example.invalid:80", "192.0.2.20:80", "172.32.0.1:80", "127.0.0.1:80", "169.254.1.1:80",
+                     "0.0.0.0:80", "10.20.0.5", "10.20.0.5:0", "10.20.0.5:65536", "10.20.0.5:80/a",
+                     "10.20.5:80", "10.20.0.05:80", "a@10.20.0.5:80"):
+            with self.subTest(host=host), self.assertRaisesRegex(doors.DoorError, "plain http|IPv4"):
+                doors.parse(dict(definition(), upstream=f"http://{host}"))
+
+    def test_add_refuses_plain_http_to_an_address_the_site_does_not_list(self):
+        pipeline = door_cli.Pipeline(door_cli.Host(config.site(), "/nonexistent"), "/records")
+        pipeline.check_add(doors.parse(dict(definition(), upstream="http://10.20.0.5:3000")))
+        with self.assertRaisesRegex(ValueError, "10.30.0.5 .*lan_cidrs"):
+            pipeline.check_add(doors.parse(dict(definition(), upstream="http://10.30.0.5:3000")))
+
+    def test_address_is_a_fixed_ip_for_a_named_https_upstream(self):
+        door = doors.parse(dict(definition(), address="192.0.2.20"))
+        self.assertEqual((door.address, door.upstream), ("192.0.2.20", definition()["upstream"]))
+        for address in ("reports.example.invalid", "192.0.2.20:443", "192.0.2.0/24", "", None, 7, "127.0.0.1", "0.0.0.0",
+                        "169.254.1.1", "224.0.0.1", "255.255.255.255", "::1"):
+            with self.subTest(address=address), self.assertRaisesRegex(doors.DoorError, "^address: "):
+                doors.parse(dict(definition(), address=address))
+        for upstream in ("https://192.0.2.20", "https://[2001:db8::1]", "http://10.20.0.5:80", "unix:/run/example/local.sock"):
+            with self.subTest(upstream=upstream), self.assertRaisesRegex(doors.DoorError, "address: needs an https"):
+                doors.parse(dict(definition(), address="192.0.2.20", upstream=upstream))
+
+    def test_address_changes_the_version(self):
+        versions = {tokens.door_version(doors.parse(dict(definition(), **extra)))
+                    for extra in ({}, {"address": "192.0.2.20"}, {"address": "192.0.2.21"})}
+        self.assertEqual(len(versions), 3)
 
     def test_only_a_bounded_whole_number_raises_the_body_limit(self):
         self.assertEqual(doors.parse(definition()).max_body, 16 * 1024 * 1024)

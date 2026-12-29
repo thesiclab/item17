@@ -82,17 +82,18 @@ class TestAgentgatewayLive(unittest.TestCase):
         # The temporary path keeps this fixture isolated and works without writes to /run.
         socket_path = cls.tmp / "upstream.sock"
         upstream = cls.enterClassContext(socketserver.ThreadingUnixStreamServer(str(socket_path), Upstream))
+        plain_server = cls.enterClassContext(ThreadingHTTPServer(("127.0.0.1", 0), Upstream))
         tls_server = cls.enterClassContext(ThreadingHTTPServer(("127.0.0.1", 0), Upstream))
         cert, private = cls.tmp / "loopback.crt", cls.tmp / "loopback.key"
         subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
-                        "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1",
+                        "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1,DNS:named.example.invalid",
                         "-addext", "basicConstraints=critical,CA:FALSE",
                         "-keyout", str(private), "-out", str(cert)], capture_output=True, check=True, timeout=3)
         tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         tls.load_cert_chain(cert, private)
         tls_server.socket = tls.wrap_socket(tls_server.socket, server_side=True)
         cls.seen = []
-        for server in (upstream, tls_server):
+        for server in (upstream, plain_server, tls_server):
             server.seen = cls.seen
             worker = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
             worker.start()
@@ -105,6 +106,14 @@ class TestAgentgatewayLive(unittest.TestCase):
         cls.catalog = {door.name: replace(door, upstream=f"unix:{socket_path}") for door in raw}
         cls.catalog["header"] = doors.parse(dict(cls.catalog["header"].doc,
                                                 upstream=f"https://127.0.0.1:{tls_server.server_address[1]}"))
+        # Door files refuse loopback, so the fixture sets it after parsing.
+        cls.tls_port = tls_server.server_address[1]
+        cls.plain = f"127.0.0.1:{plain_server.server_address[1]}"
+        none = {"type": "none"}
+        cls.catalog["plain"] = replace(alternative("plain", none), upstream=f"http://{cls.plain}")
+        for name in ("named", "misnamed"):
+            cls.catalog[name] = replace(alternative(name, none), address="127.0.0.1",
+                                        upstream=f"https://{name}.example.invalid:{cls.tls_port}")
         cls.key = signer()
         jwks = cls.tmp / "jwks.json"
         tokens.write_jwks(str(jwks), [cls.key.key.public_key()])
@@ -121,9 +130,10 @@ class TestAgentgatewayLive(unittest.TestCase):
         cls.address = ("127.0.0.1", cls.port)
         cfg = gen.generate(cls.manifests, doors=cls.catalog, port=cls.port, jwks_path=str(jwks), creds_dir=str(cls.tmp),
                            readiness=f"unix:{cls.tmp / 'ready.sock'}")
-        header_route = next(route for route in cfg["routes"] if route["name"] == "header")
         # Trust the ephemeral fixture certificate only in this test config.
-        header_route["backends"][0]["policies"]["backendTLS"]["root"] = str(cert)
+        for route in cfg["routes"]:
+            if route["name"] in ("header", "named", "misnamed"):
+                route["backends"][0]["policies"]["backendTLS"]["root"] = str(cert)
         yaml = cls.tmp / "agw.yaml"
         yaml.write_text(gen.render(cfg))
         log = cls.enterClassContext((cls.tmp / "agw.log").open("wb"))
@@ -278,6 +288,18 @@ class TestAgentgatewayLive(unittest.TestCase):
         self.assertNotIn("authorization", self.seen[-1][2])
         for _, _, headers, _ in self.seen:
             self.assertNotIn(paths.TOKEN_HEADER, headers)
+
+    def test_fixed_address_keeps_the_name_for_tls_and_host(self):
+        session = self.mint.handle_request(self.uid, {"op": "issue"})["token"]
+        self.assertEqual(self.gateway("/named/read", session), (200, b"ok"))
+        self.assertEqual(self.seen.pop()[2]["host"], f"named.example.invalid:{self.tls_port}")
+        self.assertEqual(self.gateway("/misnamed/read", session)[0], 503)
+        self.assertEqual(self.seen, [])
+
+    def test_plain_http_upstream(self):
+        session = self.mint.handle_request(self.uid, {"op": "issue"})["token"]
+        self.assertEqual(self.gateway("/plain/read", session), (200, b"ok"))
+        self.assertEqual(self.seen[0][2]["host"], self.plain)
 
     def test_raised_door_carries_a_50_mb_upload_to_a_socket_upstream(self):
         old = self.catalog["reports"]

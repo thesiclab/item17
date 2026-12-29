@@ -28,7 +28,11 @@ def _backend(door: catalog.Door, creds_dir: str) -> dict:
     if not host.startswith("unix:"):
         origin = urlsplit(host)
         host = f"{origin.netloc}:443" if origin.port is None else origin.netloc
-        policies["backendTLS"] = {}
+        if door.address:
+            host = f"{door.address}:{origin.port or 443}"
+        if origin.scheme == "https":
+            # At a fixed address the certificate must still be for the upstream's name.
+            policies["backendTLS"] = {"hostname": origin.hostname} if door.address else {}
     if auth.type != "none":
         if auth.type == "query":
             location = {"queryParameter": {"name": auth.param}}
@@ -106,6 +110,10 @@ def generate(manifests: dict[str, Manifest], *, doors: dict[str, catalog.Door] |
         if auth_header:
             remove.append(auth_header)
         backend = _backend(door, creds_dir)
+        rewrite = {"path": {"prefix": "/"}}
+        if door.address or door.upstream.startswith("http:"):
+            # The gateway sets Host by itself only when it looks up a name.
+            rewrite["authority"] = {"full": urlsplit(door.upstream).netloc}
         subjects = _job_audience(door, manifests, units_by_class)
         version = tokens.door_version(door)
         key = json.dumps(name)
@@ -130,7 +138,7 @@ def generate(manifests: dict[str, Manifest], *, doors: dict[str, catalog.Door] |
         routes.append({"name": name, "gateways": prefix, "matches": [{"path": {"pathPrefix": f"/{name}"}}],
                        "policies": {"jwtAuth": jwt, "authorization": {"rules": [{"require": condition}]},
                                     "requestHeaderModifier": {"remove": remove},
-                                    "urlRewrite": {"path": {"prefix": "/"}}},
+                                    "urlRewrite": rewrite},
                        "backends": [backend]})
     return {"config": {"adminAddr": "off", "statsAddr": "off", "enableIpv6": False,
                        "readinessAddr": paths.AGW_READY if readiness is None else readiness,
