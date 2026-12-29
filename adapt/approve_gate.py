@@ -945,7 +945,8 @@ class Gate:
         if calls and not (isinstance(calls, list) and all(isinstance(c, str) for c in calls)
                           and set(calls) <= request_rules.call_names(row.rules)):
             raise Bad("bad_shape", "calls")
-        if shown and not (isinstance(shown, list) and len(shown) <= av.SUMMARY_LINES - 2 and "show" in (row.rules or {})
+        if shown and not (isinstance(shown, list) and len(shown) <= av.SUMMARY_LINES - 2
+                          and (row.exact is None or request_rules.shows_lines(row.rules))
                           and all(av._printable(x, 1, av.SUMMARY_CHARS) and x.isascii() for x in shown)):
             raise Bad("bad_shape", "shown")
         actions = [action]
@@ -985,7 +986,8 @@ class Gate:
                              or (r["state"] == "done" and self._touch_live(rid, r, now)))):
                     break
             else:
-                # Display the declared row path, never an untrusted URL or its query, and only the fields the row shows.
+                # The title has the declared row path. The gate's lines have the request's own path, never its
+                # query, and the fields the row shows.
                 method = (summary or "").partition(" ")[0]
                 methods = method if method in row.methods else ", ".join(row.methods)
                 called = f": {call_text(calls)}" if calls else ""

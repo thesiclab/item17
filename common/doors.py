@@ -21,6 +21,8 @@ PARAM_RE = re.compile(r"[A-Za-z0-9_.~-]{1,64}")
 HOST_LABEL = re.compile(r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?")
 PATH_RE = re.compile(r"/[A-Za-z0-9._~!$&'()+,=:@/-]*")
 SOCKET_RE = re.compile(r"/run/(?:[A-Za-z0-9_-][A-Za-z0-9._-]*/)+[A-Za-z0-9_-][A-Za-z0-9._-]*\.sock")
+WORD_RE = re.compile(r"[A-Za-z0-9._~!$&'()+,=:@/-]{1,64}")  # the characters of PATH_RE
+WORDS_MAX = 50
 PLAIN_HTTP_RE = re.compile(r"http://([0-9.]+):([1-9][0-9]{0,4})")
 PRIVATE = tuple(ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
 METHODS = ("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS")
@@ -55,6 +57,7 @@ class DoorRow:
     users: tuple[str, ...]
     pattern: str | None = None
     rules: dict | None = None  # as written in the file; common/request_rules.py checks requests against it
+    contains: tuple[str, ...] | None = None  # with prefix: only paths with one of these words, in lower case
 
     @property
     def path(self) -> str:
@@ -65,7 +68,25 @@ class DoorRow:
             return False
         if self.pattern is not None:
             return _segments_fit(self.pattern.split("/"), path.split("/"))
-        return path == self.exact if self.exact is not None else _within(path, self.prefix)
+        if self.exact is not None:
+            return path == self.exact
+        return _within(path, self.prefix) and (self.contains is None or self.has_word(path))
+
+    def has_word(self, path: str) -> bool:
+        path = path.lower()
+        return any(word in path for word in self.contains)
+
+    def overrides(self, other: DoorRow) -> bool:
+        """Whether this row, and not `other`, decides every request that fits both: its tier is stricter, and `other`
+        is a prefix row that keeps some paths. Rows whose body lists names are left out: there the body picks the
+        row."""
+        if other.prefix is None or (self.prefix is not None and _within(other.prefix, self.prefix)
+                                    and (self.contains is None or self.has_word(other.prefix))):
+            return False
+        jobs = "jobs" in self.users
+        return (tiers.rank(self.tier) > tiers.rank(other.tier)
+                and all(u in self.users or jobs and u.startswith("job:") for u in other.users)
+                and not any(request_rules.lists_names(r.rules) for r in (self, other)))
 
     def allows(self, job_class: str | None) -> bool:
         if job_class is None:
@@ -89,6 +110,15 @@ class Door:
     enrollment_id: str | None = None
     max_body: int = MAX_BODY
     address: str | None = None  # where the gateway connects instead of looking up the upstream's name
+
+    def rows_for(self, method: str, path: str) -> list[DoorRow]:
+        """The rows that decide a request. A caller who may not use them is refused: a looser row that also fits must
+        not be used instead."""
+        rows = [r for r in self.rows if r.matches(method, path)]
+        return [r for r in rows if not any(s.overrides(r) for s in rows)]
+
+    def overridden(self, row: DoorRow) -> list[DoorRow]:
+        return [r for r in self.rows if row.overrides(r) and _rows_overlap(row, r)]
 
     def allowed_rows(self, job_class: str | None, selected: list[str] | None = None) -> tuple[DoorRow, ...]:
         allowed = tuple(r for r in self.rows if r.allows(job_class))
@@ -244,7 +274,9 @@ def _rows_overlap(a: DoorRow, b: DoorRow) -> bool:
         y = y[:len(x)]
     if b.prefix is not None:
         x = x[:len(y)]
-    return _segments_fit(x, y)
+    # Against a prefix or a pattern a word is taken to be possible.
+    return _segments_fit(x, y) and all(r.contains is None or s.exact is None or r.has_word(s.exact)
+                                       for r, s in ((a, b), (b, a)))
 
 
 def _share_caller(a: DoorRow, b: DoorRow) -> bool:
@@ -293,9 +325,10 @@ def parse(doc, source: str = "door", *, installed: bool = False) -> Door:
         ids.add(rid)
         methods = _sequence(value["methods"], METHODS.__contains__, f"{rid}.methods")
         path = value["path"]
-        if not isinstance(path, dict) or set(path) not in ({"exact"}, {"prefix"}, {"pattern"}):
-            raise DoorError(f"{rid}.path: expected exactly one of exact, prefix or pattern")
-        match, target = next(iter(path.items()))
+        if not isinstance(path, dict) or set(path) not in ({"exact"}, {"prefix"}, {"pattern"}, {"prefix", "contains"}):
+            raise DoorError(f"{rid}.path: expected exactly one of exact, prefix or pattern; contains needs prefix")
+        match = next(k for k in path if k != "contains")
+        target = path[match]
         if match == "pattern":
             segments = target.split("/") if isinstance(target, str) else []
             if "*" not in segments or any("*" in s and s != "*" for s in segments):
@@ -308,6 +341,13 @@ def parse(doc, source: str = "door", *, installed: bool = False) -> Door:
         tier = value["tier"]
         if tier not in tiers.TIERS:
             raise DoorError(f"{rid}.tier: expected free, window or touch")
+        contains = None
+        if "contains" in path:
+            if tier == "free":
+                raise DoorError(f"{rid}.path.contains: only for a window or touch row")
+            contains = tuple(w.lower() for w in _sequence(path["contains"], WORD_RE.fullmatch, f"{rid}.path.contains"))
+            if len(contains) > WORDS_MAX:
+                raise DoorError(f"{rid}.path.contains: at most {WORDS_MAX} words")
         audience = _users(value["users"], f"{rid}.users") if "users" in value else users
         if any(u not in users and not (u.startswith("job:") and "jobs" in users) for u in audience):
             raise DoorError(f"{rid}.users: must narrow the door's users")
@@ -317,9 +357,10 @@ def parse(doc, source: str = "door", *, installed: bool = False) -> Door:
             except request_rules.RuleError as e:
                 raise DoorError(f"{rid}.rules: {e}") from None
         row = DoorRow(rid, methods, path.get("exact"), path.get("prefix"), tier, audience, path.get("pattern"),
-                      value.get("rules"))
+                      value.get("rules"), contains)
         for previous in rows:
             if (_rows_overlap(row, previous) and _share_caller(row, previous)
+                    and not (row.overrides(previous) or previous.overrides(row))
                     and not request_rules.separate(row.rules, previous.rules)):
                 raise DoorError(f"{rid}: overlapping method and path rows: a request could fit {previous.id} too")
         rows.append(row)
@@ -335,10 +376,11 @@ def parse(doc, source: str = "door", *, installed: bool = False) -> Door:
         path = validate_path(target.partition("?")[0])
         if type(test["expect"]) is not int or not 200 <= test["expect"] <= 299:
             raise DoorError("test.expect: expected a 2xx status")
-        if not any(row.tier == "free" and row.matches(test["method"], path) for row in rows):
-            raise DoorError("test: must match a free read row")
-    return Door(name, service, account, upstream, auth, users, tuple(rows), test, doc, enrollment_id, max_body,
+    door = Door(name, service, account, upstream, auth, users, tuple(rows), test, doc, enrollment_id, max_body,
                 address)
+    if test and not any(row.tier == "free" for row in door.rows_for(test["method"], path)):
+        raise DoorError("test: must match a free read row, and no stricter one")
+    return door
 
 
 def _unique_object(pairs: list[tuple]) -> dict:

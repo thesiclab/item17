@@ -296,7 +296,8 @@ def door_version(door) -> str:
               sorted((r.id, sorted(r.methods), r.exact, r.prefix, r.tier, None if r.users is None else sorted(r.users),
                       # Only when set, so other doors keep their version. A pattern starts with /, rules with {.
                       *([] if r.pattern is None else [r.pattern]),
-                      *([] if r.rules is None else [json.dumps(r.rules, sort_keys=True)]))
+                      *([] if r.rules is None else [json.dumps(r.rules, sort_keys=True)]),
+                      *([] if r.contains is None else [sorted(r.contains)]))
                      for r in door.rows)]
     if door.address is not None:
         policy.append(door.address)

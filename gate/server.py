@@ -180,7 +180,7 @@ class Gate:
         door = self.catalog().get(name)
         if door is None:
             raise HttpError(404, "no such door")
-        rows = [r for r in door.rows if r.matches(req.method, inner)]
+        rows = door.rows_for(req.method, inner)
         if not rows:
             raise HttpError(404, "no matching door row")
         if name not in tokens.scopes(claims):
@@ -320,10 +320,10 @@ class Gate:
                                                 else None) or "2023-06-01"
                 if "anthropic-beta" not in hop and (beta := req.header("anthropic-beta")) is not None:
                     headers["anthropic-beta"] = beta
-            card = {}
+            card, calls, given, answers = {}, [], None, False
             if row.rules is not None:
                 try:
-                    calls, given = request_rules.check(row.rules, req, headers, read)
+                    calls, given, answers = request_rules.check(row.rules, req, headers, read)
                 except HttpError as e:
                     raise HttpError(e.status, f"door {door.name}, row {row.id}: {e.msg}") from None
             if row.id in job_rules:
@@ -335,8 +335,9 @@ class Gate:
                 except request_rules.RuleError:
                     raise HttpError(403, f"door {door.name}, row {row.id}: the job's rules do not fit the door") \
                         from None
-            if row.rules is not None and row.tier != "free":
-                shown = request_rules.card(row.rules, given, req.query)
+            if row.tier != "free":
+                path = req.path.removeprefix(f"/{door.name}") if row.exact is None else None
+                shown = request_rules.card(row.rules, given, req.query, answers, path)
                 card = {key: value for key, value in (("calls", calls), ("shown", shown)) if value}
             params = claims["tctx"][door.name]["params"]
             if door.upstream.startswith("unix:"):

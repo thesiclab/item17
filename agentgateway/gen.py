@@ -58,7 +58,11 @@ def _row_path(name: str, row: catalog.DoorRow) -> str:
     same = f"request.path == {json.dumps(path)}"
     if row.exact is not None:
         return same
-    return f'({same} || request.path.startsWith({json.dumps(path.rstrip("/") + "/")}))'
+    within = f'({same} || request.path.startsWith({json.dumps(path.rstrip("/") + "/")}))'
+    if row.contains is None:
+        return within
+    regex = f"^/{name}.*(?i:{'|'.join(re.escape(w) for w in row.contains)})"  # only behind the door's name
+    return f'({within} && request.path.matches({json.dumps(regex)}))'
 
 
 def _job_audience(door: catalog.Door, manifests: dict[str, Manifest], units_by_class: dict[str, list[str]]) -> dict:
@@ -131,7 +135,9 @@ def generate(manifests: dict[str, Manifest], *, doors: dict[str, catalog.Door] |
                 allowed = [*allowed, f'(jwt.sub.startsWith({json.dumps(tokens.sub_prefix() + workload.PREFIX)}) && '
                            f'jwt.req_wl == {json.dumps(workload.UNIT)} && jwt.uid > 0)']
             if allowed:
-                rows.append(f'(request.method in {json.dumps(row.methods)} && {_row_path(name, row)} && '
+                stricter = "".join(f'!(request.method in {json.dumps(s.methods)} && {_row_path(name, s)}) && '
+                                   for s in door.rows if row in door.overridden(s))
+                rows.append(f'(request.method in {json.dumps(row.methods)} && {_row_path(name, row)} && {stricter}'
                             f'({" || ".join(allowed)}) && {json.dumps(row.id)} in jwt.tctx[{key}].rows)')
         condition = (f'{VALID_PATH} && jwt.scope.matches({scope}) && jwt.drev[{key}] == {json.dumps(version)} && '
                      f'({" || ".join(rows)})') if rows else "false"

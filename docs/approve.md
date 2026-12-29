@@ -12,7 +12,7 @@ A pending request has not been sent upstream. Review the operation and caller be
 
 An MCP or JSON-RPC client gives the same call a new `id` when it sends it again. For a door row with an `mcp` or `rpc` body the approval therefore does not cover the `id`, and for `mcp` also not `_meta` and `Mcp-Session-Id`. These can differ in the request that uses the approval, and the card does not show them. The tool or method and every argument stay covered, with their exact text. A signed Deny covers the same.
 
-The card shows the row, the method and declared path, and the caller. It also shows the tool, method or GraphQL fields, and the values a row names with [`show`](doors.md#the-approval-card).
+The card shows the row, the method and declared path, and the caller. When the row declares a prefix or a pattern, it also shows the exact path of the request. It also shows the tool, method or GraphQL fields, and the values a row names with [`show`](doors.md#the-approval-card).
 
 A root service can ask for a Touch of its own on the approval socket. Only uid 0 may call these two operations:
 

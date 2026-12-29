@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from common import doors, paths
+from common import doors, paths, request_rules
 from install import native_runtime
 from manifest import schema
 
@@ -159,8 +159,14 @@ class Pipeline:
             unchecked = row.rules is None and not set(row.methods) <= set(doors.READS)
             print(f"  {row.id}: {', '.join(row.methods)} {row.path} [{row.tier}]" +
                   (" (content not checked)" if unchecked else ""))
+            if row.contains is not None:
+                print(f"    only paths with one of: {', '.join(row.contains)}")
+            if looser := door.overridden(row):
+                print(f"    goes before {', '.join(r.id for r in looser)}: a request that fits both needs {row.tier}")
             if row.rules is not None:
                 print(f"    rules: {json.dumps(row.rules)}")
+                if request_rules.takes_answers(row.rules):
+                    print("    callers may answer questions of the service about these tools")
         if "max_body_bytes" in door.doc:
             print(f"Uploads: up to {door.max_body} bytes per request (the usual limit is {doors.MAX_BODY}).")
         if new_seal:

@@ -32,6 +32,7 @@ class Read(unittest.TestCase):
                 self.assertEqual(graphql.read(text)[:3], want)
 
     def test_documents_that_are_not_one_clear_operation(self):
+        self.refused("query Q($a: I = $b) {a}", "query Q($a: I = {b: [$c]}) {a}")
         self.refused("", "{", "{}", "{a", "{a}}", "{a:}", "{a()}", "{a(x: )}", "{a(x: 01)}", "query Q() {a}", "a", "{a} {b}",
                      "query A {a} query B {b}", "subscription {a}", "type T {a: ID}", "fragment F on Q {a}",
                      "fragment on on Q {a} {a}", "{...F}", "{... F on Q {a}}", '{a(s: "\\x")}', '{a(s: "x\n")}', '{a(s: "\\u12")}')
@@ -93,6 +94,80 @@ class Rules(unittest.TestCase):
         self.assertEqual(self.status({"query": '{issue(id: "\\u0061")}'}, rules), 200)
         for text in (key, key.replace("_", "\\u005f")):
             self.assertEqual(self.status({"query": f'{{issue(id: "{text}")}}'}, rules), 403)
+
+    def card(self, text, *show, **variables):
+        rules = {"body": {"graphql": {"mutation": ["update", "comment", "drop"]}}, "show": list(show)}
+        request_rules.validate(rules, doors.DoorAuth("none"), doors.MAX_BODY)
+        body = json.dumps({"query": text, "variables": variables}).encode()
+        given = request_rules.check(rules, Request("POST", "/graphql", "HTTP/1.1", [*JSON.items()], body), JSON)[1]
+        lines = request_rules.card(rules, given, "")
+        self.assertLessEqual(len(lines), 10)
+        for line in lines:
+            self.assertTrue(line.isascii() and line.isprintable() and len(line) <= 300, line)
+        return lines
+
+    def test_card_shows_the_arguments_that_are_really_used(self):
+        both = ("update.id", "update.input.title")
+        for text, variables, want in (
+            ('mutation {update(id: "A-1", input: {title: "T"})}', {},
+             ['update.id = "A-1"', 'update.input.title = "T"']),
+            ("mutation($i: ID, $t: S) {update(id: $i, input: {title: $t, size: 2})}", {"i": "A-1", "t": "T"},
+             ['update.id = "A-1"', 'update.input.title = "T"', "1 more value, not shown"]),
+            ("mutation($i: ID, $n: In) {update(input: $n, id: $i)}", {"i": "A-1", "n": {"title": "T", "a": 1, "b": 2}},
+             ['update.id = "A-1"', 'update.input.title = "T"', "2 more values, not shown"]),
+            # A default counts only when the variable is not given; null is given.
+            ('mutation($i: ID = "A-1", $t: S = "D") {update(id: $i, input: {title: $t})}', {"t": None},
+             ['update.id = "A-1"', "update.input.title = null"]),
+            # The name of a variable or an alias says nothing about its use.
+            ("mutation($id: ID, $x: ID) {id: update(id: $x, note: $id)}", {"id": "A-1", "x": "A-2"},
+             ['update.id = "A-2"', "1 more value, not shown"]),
+            ("mutation($i: ID) {update(id: $i)}", {}, ["update.id = (its variable is not given)"]),
+            ("mutation($n: In) {update(input: $n)}", {"n": [{"title": "T"}]}, ["1 more value, not shown"]),
+            ("mutation {drop(id: 1)}", {}, ["1 more value, not shown"]), ("mutation {drop}", {}, []),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(self.card(text, *both, **variables), want)
+
+    def test_card_values_of_each_kind(self):
+        for value, want in (("2", "2"), ("-1.50", '"-1.50"'), ("1e999", '"1e999"'), ("9" * 30, f'"{"9" * 30}"'),
+                            ("true", "true"), ("null", "null"), ("URGENT", '"URGENT"'), ('"a\\u0022b"', '"a\\"b"'),
+                            ('"""a\n b"""', '"a\\n b"'), ("[1 $v]", '[1, "\\u00e9"]'),
+                            ("{a: {b: $v}}", '{"a": {"b": "\\u00e9"}}'),
+                            ("[$none {a: $none, b: 1}]", '[null, {"b": 1}]')):
+            with self.subTest(value=value):
+                self.assertEqual(self.card(f"mutation($v: S) {{update(id: {value})}}", "update.id", v="\u00e9"),
+                                 [f"update.id = {want}"])
+        self.assertIn("looks like a GitHub token", *self.card("mutation($v: S) {update(id: [$v])}", "update.id",
+                                                              v="ghp_" + "A1b2C3d4E5" * 4))
+
+    def test_card_counts_every_call_in_the_document(self):
+        text = 'mutation {update(id: "A-1") ...F} fragment F on M {x: update(id: "A-2", n: 1) comment(on: 3)}'
+        self.assertEqual(self.card(text, "comment.on", "update.id"),
+                         ["3 calls in this document", "3. comment.on = 3", '1. update.id = "A-1"',
+                          '2. update.id = "A-2"', "1 more value, not shown"])
+        many = " ".join(f"a{i}: update(id: {i})" for i in range(40))
+        lines = self.card(f"mutation {{{many}}}", "update.id")
+        self.assertEqual((lines[0], lines[1], lines[-1], len(lines)),
+                         ("40 calls in this document", "1. update.id = 0", "33 more values, not shown", 9))
+
+    def test_card_does_not_write_out_a_variable_that_is_used_many_times(self):
+        text = "mutation($a: S) {update(id: [" + "$a " * 4000 + "])}"
+        self.assertEqual(self.card(text, "update.id", a="x" * 100_000), ["update.id = (not shown, it is too long)"])
+        self.assertIn("(cut, ", *self.card(text, "update.id", a="x"))
+        text = "mutation($a: S) {update(id: $a)}"
+        self.assertIn("(cut, 100,000 characters", *self.card(text, "update.id", a="x" * 100_000))
+
+    def test_show_names_arguments_of_listed_fields(self):
+        def validate(*show):
+            request_rules.validate({"body": {"graphql": {"mutation": ["update"]}}, "show": list(show)},
+                                   doors.DoorAuth("none"), doors.MAX_BODY)
+
+        validate("update.id", "update.input.title", "update.inputs")
+        for show in ([], ["update"], ["drop.id"], ["update."], [".id"], ["update.a b"], ["update.\u00e9"], [1],
+                     ["update.id", "update.id"], ["update.input", "update.input.title"], ["update." + "a" * 100],
+                     [f"update.a{i}" for i in range(9)]):
+            with self.subTest(show=show), self.assertRaisesRegex(request_rules.RuleError, "^show: "):
+                validate(*show)
 
     def test_door_file(self):
         def validate(value, **rules):

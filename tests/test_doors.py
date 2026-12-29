@@ -134,12 +134,14 @@ class DoorV2(unittest.TestCase):
             field({"list": {"text": 1, "optional": True}, "size": [0, 1]}), field({"fields": {}, "more": 1}),
             *({"body": {"mcp": body}} for body in (
                 None, {}, {"tools": []}, {"tools": "a"}, {"tools": ["a", "a"]}, {"tools": [1]}, {"tools": [["a"]]},
-                {"handshake": False}, {"methods": ["a"]}, {"arguments": {}}, {"tools": ["a"], "arguments": []},
+                {"handshake": False}, {"answers": True}, {"tools": ["a"], "answers": False},
+                {"handshake": True, "answers": True},
+                {"methods": ["a"]}, {"arguments": {}}, {"tools": ["a"], "arguments": []},
                 {"tools": ["a"], "arguments": {"b": {"any": True}}}, {"tools": ["a"], "arguments": {"a": {}}},
                 {"tools": ["a"], "arguments": {"a": {"any": True, "optional": True}}})),
             *({"body": {"rpc": body}} for body in (
                 {}, {"methods": []}, {"tools": ["a"]}, {"methods": ["a"], "handshake": True},
-                {"methods": ["a"], "params": {"b": {"any": True}}})),
+                {"methods": ["a"], "params": {"b": {"any": True}}}, {"methods": ["a"], "answers": True})),
         ):
             with self.subTest(rules=rules), self.assertRaisesRegex(doors.DoorError, "reports-write.rules"):
                 with_rules(rules)
@@ -178,6 +180,81 @@ class DoorV2(unittest.TestCase):
         for users in ((["jobs"], ["job:one"]), (["job:one"], ["jobs"]), (["session", "job:one"], ["job:one"])):
             with self.subTest(users=users), self.assertRaisesRegex(doors.DoorError, "overlapping"):
                 shared(None, None, users)
+
+    def tiered(self, *rows, users=("session", "jobs", "workloads"), **changes):
+        doc = {**definition(), "users": list(users), **changes}
+        if "test" not in changes:
+            del doc["test"]
+        doc["rows"] = [{"id": f"reports-{i}", "methods": ["GET"], "path": path, "tier": tier, **more}
+                       for i, (path, tier, more) in enumerate(rows)]
+        return doors.parse(doc)
+
+    def test_a_stricter_row_decides_what_it_shares_with_a_looser_one(self):
+        rows = [({"prefix": "/"}, "free", {}),
+                ({"prefix": "/", "contains": ["Secret", "/keys", "a/export"]}, "window", {}),
+                ({"exact": "/members/"}, "window", {}), ({"pattern": "/sites/*/owner"}, "touch", {})]
+        for order in (rows, rows[::-1]):
+            door = self.tiered(*order)
+            for path, tier in (
+                ("/", "free"), ("/members", "free"), ("/members/7", "free"), ("/monkeys", "free"),
+                ("/a/b/export", "free"),
+                ("/members/", "window"), ("/secret", "window"), ("/x/mySECRETs/y", "window"), ("/keys", "window"),
+                ("/x/Keysets", "window"), ("/data/export", "window"), ("/sites/7/owner", "touch"),
+                ("/sites/secret/owner", "touch"), ("/sites/secret", "window"),
+            ):
+                with self.subTest(path=path, first=order[0][1]):
+                    self.assertEqual([row.tier for row in door.rows_for("GET", path)], [tier])
+        self.assertEqual(door.rows_for("POST", "/secret"), [])
+
+    def test_a_stricter_row_must_hold_for_every_caller_of_the_looser_one(self):
+        free, words = {"prefix": "/"}, {"prefix": "/", "contains": ["secret"]}
+        for loose, strict, accepted in (
+            (["session"], ["session"], True), (["session"], ["session", "jobs"], True), (["job:one"], ["jobs"], True),
+            (["session", "jobs"], ["session"], False), (["jobs"], ["job:one"], False),
+            (["session", "workloads"], ["session", "jobs"], False),
+        ):
+            rows = [(free, "free", {"users": loose}), (words, "window", {"users": strict})]
+            for order in (rows, rows[::-1]):
+                with self.subTest(loose=loose, strict=strict):
+                    if accepted:
+                        self.tiered(*order)
+                    else:
+                        with self.assertRaisesRegex(doors.DoorError, "overlapping"):
+                            self.tiered(*order)
+        mcp = {"rules": {"body": {"mcp": {"tools": ["a"]}}}}
+        part = {"prefix": "/a"}
+        for rows in ([(free, "window", {}), (words, "window", {})], [(free, "free", {}), (words, "window", mcp)],
+                     [(free, "free", mcp), (words, "window", {})],
+                     # The looser row would never apply.
+                     [(part, "free", {}), (part, "window", {})], [(part, "free", {}), (free, "window", {})],
+                     [({"exact": "/a"}, "free", {}), (free, "window", {})],
+                     [({"prefix": "/secret"}, "free", {}), (words, "window", {})]):
+            with self.subTest(rows=rows), self.assertRaisesRegex(doors.DoorError, "overlapping"):
+                self.tiered(*rows)
+
+    def test_contains_is_only_for_a_stricter_prefix_row(self):
+        words = {"prefix": "/", "contains": ["secret"]}
+        self.assertEqual(self.tiered((words, "touch", {})).rows[0].contains, ("secret",))
+        with self.assertRaisesRegex(doors.DoorError, "only for a window or touch row"):
+            self.tiered((words, "free", {}))
+        for path in ({"contains": ["a"]}, {"exact": "/a", "contains": ["a"]}, {"pattern": "/*", "contains": ["a"]},
+                     *({"prefix": "/", "contains": value} for value in (
+                         [], "a", None, [""], [1], ["a", "a"], ["a b"], ["a%"], ["\u00e9"], ["x" * 65],
+                         [f"w{i}" for i in range(51)]))):
+            with self.subTest(path=path), self.assertRaisesRegex(doors.DoorError, "path"):
+                self.tiered((path, "window", {}))
+
+    def test_contains_changes_the_version_and_a_test_cannot_need_approval(self):
+        def door(*words, **changes):
+            return self.tiered(({"prefix": "/"}, "free", {}),
+                               ({"prefix": "/x", **({"contains": list(words)} if words else {})}, "window", {}),
+                               **changes)
+
+        self.assertEqual(len({tokens.door_version(d) for d in (door(), door("a"), door("b"), door("a", "b"))}), 4)
+        self.assertEqual(tokens.door_version(door("a", "b")), tokens.door_version(door("b", "a")))
+        door("secret", test={"method": "GET", "path": "/x/ok?q=secret", "expect": 200})
+        with self.assertRaisesRegex(doors.DoorError, "no stricter one"):
+            door("secret", test={"method": "GET", "path": "/x/secret", "expect": 200})
 
     def test_match_takes_only_the_small_pattern_language(self):
         def match(pattern):
@@ -234,6 +311,13 @@ class DoorV2(unittest.TestCase):
         checked = plan(with_rules({"query": "any"}))
         self.assertNotIn("content not checked", checked)
         self.assertIn('{"query": "any"}', checked)
+        question = "may answer questions of the service"
+        self.assertIn(question, plan(with_rules({"body": {"mcp": {"tools": ["a"], "answers": True}}})))
+        self.assertNotIn(question, plan(with_rules({"body": {"mcp": {"tools": ["a"]}}})))
+        words = plan(self.tiered(({"prefix": "/"}, "free", {}),
+                                 ({"prefix": "/", "contains": ["secret", "/keys"]}, "window", {})))
+        self.assertIn("only paths with one of: secret, /keys", words)
+        self.assertIn("goes before reports-0: a request that fits both needs window", words)
         usual = plan(doors.parse(definition()))
         self.assertNotIn("Address:", usual)
         self.assertNotIn("unencrypted", usual)
