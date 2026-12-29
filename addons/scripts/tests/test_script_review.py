@@ -137,8 +137,11 @@ class ExampleJob(unittest.TestCase):
     def test_example_passes_the_format_check_and_its_settings_match_its_grants(self):
         site = config.parse({"schema": 1, "site": {"name": "example", "prefix": "trailcam"},
                              "operator": {"user": "operator"}, "ports": {"agw": 16100}})
+        example = (ADDON / "examples/classes/script-review/job.toml").read_text()
+        filled = Path(self.enterContext(tempfile.TemporaryDirectory()), "job.toml")
+        filled.write_text(example.replace("@PREFIX@", "trailcam"))
         with config.using(site):
-            job = schema.load(str(ADDON / "examples/classes/script-review/job.toml"))
+            job = schema.load(str(filled), named=False)
             door = doors.parse({
                 "v": 2, "door": "anthropic", "service": "Models", "account": "example",
                 "upstream": "https://models.example.com", "users": ["job:script-review"],

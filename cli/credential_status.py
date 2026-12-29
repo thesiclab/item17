@@ -25,8 +25,11 @@ safe_parent() {
     done
 }
 no_unit() {
+    [[ $(systemctl show -p LoadState --value -- "$1") == not-found ]] || return 1
+    no_override "$1"
+}
+no_override() {
     local u="$1" ext="${1##*.}" name d dirs
-    [[ $(systemctl show -p LoadState --value -- "$u") == not-found ]] || return 1
     dirs=$(systemd-analyze unit-paths) || return 1
     while IFS= read -r d; do
         absent "$d/$u.d" || return 1

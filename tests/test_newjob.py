@@ -190,6 +190,72 @@ max_bytes = 10
         with self.assertRaisesRegex(schema.ManifestError, "fallback timer"):
             schema.parse(data)
 
+    def test_a_failed_job_starts_the_unit_the_site_names(self):
+        data = job() | {"after_run": "tidy", "io": {"consumes_queue": True}, "schedule": {"queue_trigger": "take"}}
+        data["helpers"].update(tidy=["/bin/echo", "tidy"], take=["/bin/echo", "take"])
+        watching = job() | {"schedule": {"path_changed": ["/srv/pub/notes/today.json"], "on_calendar": ["daily"]}}
+        always_on = job() | {"service": {"heartbeat_sec": 60}}
+
+        def units(unit=None):
+            setting = f'[classes]\non_failure = "{unit}"\n' if unit is not None else ""
+            with config.using(config.loads(f'schema = 1\n[site]\nname = "example"\n{setting}')):
+                m, service = schema.parse(data), schema.parse(always_on)
+                paths = generate.queue_path_unit(m) + generate.path_unit(schema.parse(watching))
+                return (generate.service(m), generate.service(m, "take"), paths, generate.service(service),
+                        "\n".join(generate.unit_properties(service)))
+
+        main, helper, path_units, service, shell = units("site-alert@%n.service")
+        self.assertIn("\nOnFailure=site-alert@%n.service i17-job-report-writer-tidy.service\n", main)
+        for text in (helper, service):
+            self.assertIn("\nOnFailure=site-alert@%n.service\n", text)
+        self.assertEqual(path_units.count("\nOnFailure=site-alert@%n.service\n"), 2)
+        self.assertIn("\nSuccessExitStatus=143\n", service)      # a normal stop of an always-on job
+        for text in (main, helper, shell):
+            self.assertNotIn("SuccessExitStatus", text)
+
+        main, helper, path_units, service, shell = units()
+        self.assertIn("\nOnFailure=i17-job-report-writer-tidy.service\n", main)
+        for text in (helper, path_units, service):
+            self.assertNotIn("OnFailure", text)
+        self.assertNotIn("SuccessExitStatus", service)
+
+        for bad in ("site-alert", "site-alert@%i.service", "a.service b.service", "a.service\\nExecStart=/bin/true"):
+            with self.subTest(unit=bad), self.assertRaisesRegex(config.SiteError, "classes.on_failure"):
+                units(bad)
+
+    def test_check_reports_a_code_folder_that_others_can_change(self):
+        site = """schema = 1
+[site]
+name = "example"
+[classes]
+read_everything = ["report-reader"]
+privileged_code_dir = "/usr/local/lib/site-code"
+"""
+        manifest = """schema = 1
+class = "report-reader"
+uid = 20321
+command = ["/usr/local/lib/site-code/run"]
+[sandbox]
+read_everything = true
+private_network = false
+ip_address_allow = ["192.0.2.7"]
+"""
+        with tempfile.TemporaryDirectory() as tmp, config.using(config.loads(site)):
+            system = newjob.System(tmp)
+            code = Path(system.p("/usr/local/lib/site-code"))
+            jobs = Path(system.p("/etc/i17/jobs"))
+            for folder in (code, jobs):
+                folder.mkdir(parents=True)
+            (code / "run").write_text("")
+            (jobs / "report-reader.toml").write_text(manifest)
+            code.chmod(0o755)
+            (code / "run").chmod(0o755)
+            self.assertNotIn("must be a", "\n".join(newjob.check(system)))
+            for path in (code / "run", code.parent):       # a parent folder counts too
+                path.chmod(0o775)
+                self.assertIn(f"{path}: must be a", "\n".join(newjob.check(system)))
+                path.chmod(0o755)
+
     def test_monitor_is_read_as_seconds_for_a_watcher(self):
         scheduled = job() | {"schedule": {"on_calendar": ["daily"], "helpers": {"verify": {"on_calendar": ["weekly"]}}}}
         scheduled["helpers"]["verify"] = ["/bin/echo", "verify"]

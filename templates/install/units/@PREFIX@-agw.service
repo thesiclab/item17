@@ -1,26 +1,24 @@
 # agentgateway, pinned binary via the 'current' symlink (side-by-side upgrades).
-# Before start require the nft rules, and after start confirm a non-gate user cannot connect.
+# Before start require the nft rules, and after start confirm a non-gate user cannot connect (@PREFIX@-agw-check).
 # The generated door drop-in loads only the immutable named gateway seals that installed doors use.
 [Unit]
 Description=@PREFIX_TITLE@ agentgateway (JWT, CEL, rate limits, credential injection)
-After=network-online.target @PREFIX@-nft.service @PREFIX@-mint.service
+After=network-online.target @PREFIX@-nft.service @PREFIX@-mint.service @PREFIX@-agw-check.socket
 Wants=network-online.target
-Requires=@PREFIX@-nft.service
+Requires=@PREFIX@-nft.service @PREFIX@-agw-check.socket
 # Stopping or restarting @PREFIX@-nft (which deletes the table on stop) takes agentgateway down with it.
 BindsTo=@PREFIX@-nft.service
 PartOf=@PREFIX@-nft.service
 
 [Service]
-Type=simple
+Type=notify
+NotifyAccess=all
 User=@PREFIX@-agw
 Group=@PREFIX@-agw
 RuntimeDirectory=@PREFIX@-agw
 RuntimeDirectoryMode=0750
-ExecStartPre=+@FW_LIB@/install/agw-negtest.sh pre
-ExecStartPre=/usr/local/lib/@PREFIX@-agw/current/agentgateway --validate-only -f @ETC@/agentgateway/config.yaml
-ExecStart=/usr/local/lib/@PREFIX@-agw/current/agentgateway -f @ETC@/agentgateway/config.yaml
-ExecStartPost=+@FW_LIB@/install/agw-negtest.sh post
-# credentials are decrypted before each command (pre, validate, main): seconds each with several TPM2 credentials
+# Keep this the only command: systemd decrypts all credentials again for each one, and a TPM2 takes seconds for each.
+ExecStart=@PY@ -IB @FW_LIB@/agentgateway/launch.py /run/@PREFIX@-agw-check.sock /usr/local/lib/@PREFIX@-agw/current/agentgateway @ETC@/agentgateway/config.yaml
 TimeoutStartSec=300
 Restart=on-failure
 RestartSec=5
