@@ -19,11 +19,11 @@ from contextlib import closing
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from common import config, paths  # noqa: E402
+from common import config, doors, paths  # noqa: E402
 
-MAX_BODY = 16 * 1024 * 1024
+MAX_BODY = doors.MAX_BODY
 # The gate drops the ones the door does not take.
-REQUEST_HEADERS = ("Content-Type", "Accept", "Anthropic-Version", "Anthropic-Beta")
+REQUEST_HEADERS = ("Content-Type", "Accept", "Anthropic-Version", "Anthropic-Beta", "Git-Protocol", "Content-Encoding")
 
 
 class UnixConnection(http.client.HTTPConnection):
@@ -71,15 +71,29 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def pieces(self, left: int):
+        while left:
+            chunk = self.rfile.read1(min(left, 65536))
+            if not chunk:
+                raise ConnectionError("the pod closed the connection during its upload")
+            left -= len(chunk)
+            yield chunk
+
     def forward(self):
         self.close_connection = True
         scheme, _, proof = (self.headers.get("Authorization") or "").partition(" ")
         length = self.headers.get("Content-Length", "0")
         if scheme.lower() != "bearer" or not proof:
             return self.refuse(401, "the pod's projected service account token is required")
-        if self.headers.get("Transfer-Encoding") or not length.isdigit() or int(length) > MAX_BODY:
-            return self.refuse(400, "a request body needs a Content-Length up to 16 MiB")
-        body = self.rfile.read(int(length))
+        size = int(length) if length.isdigit() and not self.headers.get("Transfer-Encoding") else None
+        limit = MAX_BODY
+        if size is not None and size > MAX_BODY:
+            limit = doors.body_limit(self.path[1:].partition("/")[0], MAX_BODY)
+        if size is None or size > limit:
+            return self.refuse(400, f"a request body needs a Content-Length up to {limit} bytes")
+        # A larger body is never held here: it goes on piece by piece once the mint knows the pod, and the gate checks
+        # the pass before reading it.
+        body = self.rfile.read(size) if size <= MAX_BODY else self.pieces(size)
         try:
             token = workload_pass(self.server.mint, proof)
         except (OSError, ValueError):
@@ -88,6 +102,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.refuse(401, "Item 17 refused this workload")
         headers = {h: v for h in REQUEST_HEADERS if (v := self.headers.get(h)) is not None}
         headers[paths.TOKEN_HEADER_NAME] = token
+        if size > MAX_BODY:
+            headers["Content-Length"] = str(size)
         upstream = UnixConnection(self.server.gate, timeout=600)
         try:
             upstream.request(self.command, self.path, body or None, headers)
@@ -100,9 +116,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
             for name in ("Content-Type", "Content-Length", "Retry-After"):
                 if (value := response.getheader(name)) is not None:
                     self.send_header(name, value)
+            if response.chunked:  # an answer the gate cuts off has no last chunk, here and at the pod
+                self.send_header("Transfer-Encoding", "chunked")
             self.end_headers()
             while chunk := response.read1(65536):
-                self.wfile.write(chunk)
+                self.wfile.write(b"%x\r\n%s\r\n" % (len(chunk), chunk) if response.chunked else chunk)
+            if response.chunked:
+                self.wfile.write(b"0\r\n\r\n")
 
     do_GET = do_POST = do_PUT = do_DELETE = forward  # the gate checks the method against the door's rows
 

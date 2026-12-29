@@ -1,9 +1,11 @@
 import base64
+import http.client
 import json
 import os
 import socket
 import threading
 import time
+import tracemalloc
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import Mock, patch
@@ -349,6 +351,74 @@ class TestGate(unittest.TestCase):
         # Refused on the head alone: the body is never sent.
         self.assertEqual(gate_request(self.gate, "POST", "", raw=head.encode())[0], 413)
         self.assertEqual(self.up.seen, [])
+
+    def answer(self, size, *, length):
+        """Let the upstream answer `size` bytes from one small block, with or without a Content-Length."""
+        def respond(h, _):
+            h.send_response(200)
+            h.send_header(*(("Content-Length", str(size)) if length else ("Transfer-Encoding", "chunked")))
+            h.end_headers()
+            block, left = b"y" * 65536, size
+            try:
+                while left:
+                    part = block[:left]
+                    h.wfile.write(part if length else b"%x\r\n%s\r\n" % (len(part), part))
+                    left -= len(part)
+                if not length:
+                    h.wfile.write(b"0\r\n\r\n")
+            except OSError:
+                h.close_connection = True  # the gate stopped reading
+        self.up.routes["/reports/reports"] = respond
+
+    def fetch(self):
+        """(status, bytes received) of one answer, read piece by piece; raises when it was cut off."""
+        client, peer = socket.socketpair()
+
+        def handle():
+            with peer:
+                self.gate.handle(peer)
+
+        worker = threading.Thread(target=handle, daemon=True)
+        worker.start()
+        self.addCleanup(worker.join, 2)
+        with client:
+            client.settimeout(10)
+            client.sendall(f"GET /reports/reports HTTP/1.1\r\n{paths.TOKEN_HEADER_NAME}: {self.token}\r\n\r\n".encode())
+            response = http.client.HTTPResponse(client)
+            response.begin()
+            size, got = response.length, 0
+            while chunk := response.read1(65536):
+                got += len(chunk)
+            if size is not None and got < size:
+                raise http.client.IncompleteRead(b"")
+            return response.status, got
+
+    def test_larger_answer_passes_only_where_the_door_file_allows_it(self):
+        size = doors.MAX_BODY + 1
+        for length in (True, False):
+            with self.subTest(length=length):
+                self.catalog["reports"] = self.door
+                self.answer(size, length=length)
+                self.assertEqual(self.fetch()[0], 502)
+                self.catalog["reports"] = doors.parse(dict(self.door.doc, max_answer_bytes=size))
+                self.assertEqual(self.fetch(), (200, size))
+                self.answer(size + 1, length=length)
+                if length:
+                    self.assertEqual(self.fetch()[0], 502)
+                else:  # its size shows only on the way, so it is cut off where the caller can tell
+                    with self.assertRaises(http.client.IncompleteRead):
+                        self.fetch()
+
+    def test_larger_answers_at_once_are_not_held_in_memory(self):
+        size = 2 * doors.MAX_BODY
+        self.catalog["reports"] = doors.parse(dict(self.door.doc, max_answer_bytes=size))
+        self.answer(size, length=True)
+        tracemalloc.start()
+        self.addCleanup(tracemalloc.stop)
+        with ThreadPoolExecutor(4) as pool:
+            answers = [f.result() for f in [pool.submit(self.fetch) for _ in range(4)]]
+        self.assertEqual(answers, [(200, size)] * 4)
+        self.assertLess(tracemalloc.get_traced_memory()[1], 4 * 1024 * 1024)
 
     def test_blocks_unexpected_gateway_listener_before_sending_pass(self):
         self.gate.agw_uid = self.uid + 1

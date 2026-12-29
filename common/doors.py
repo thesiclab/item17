@@ -26,6 +26,7 @@ READS = ("GET", "HEAD")
 FILE_MAX = 64 * 1024
 MAX_BODY = 16 * 1024 * 1024        # the largest request body the gate takes for a door without max_body_bytes
 MAX_BODY_CEILING = 50 * 1024 * 1024  # the most a door file can raise it to
+MAX_ANSWER_CEILING = 512 * 1024 * 1024  # the most max_answer_bytes can raise an answer to; MAX_BODY without it
 LARGE_TIMEOUT = 600  # seconds a client waits on a large upload, as long as the gate does
 SESSION_UNIT = "session"
 
@@ -86,6 +87,7 @@ class Door:
     doc: dict = field(repr=False, compare=False)
     enrollment_id: str | None = None
     max_body: int = MAX_BODY
+    max_answer: int = MAX_BODY
 
     def allowed_rows(self, job_class: str | None, selected: list[str] | None = None) -> tuple[DoorRow, ...]:
         allowed = tuple(r for r in self.rows if r.allows(job_class))
@@ -219,12 +221,15 @@ def _rows_overlap(a: DoorRow, b: DoorRow) -> bool:
 def parse(doc, source: str = "door", *, installed: bool = False) -> Door:
     optional = {"test", "enrollment_id", "template"} if installed else {"test"}
     _keys(doc, {"v", "door", "service", "account", "upstream", "auth", "users", "rows"},
-          optional | {"api_mode", "max_body_bytes"}, source)
+          optional | {"api_mode", "max_answer_bytes", "max_body_bytes"}, source)
     if "api_mode" in doc and doc["api_mode"] not in PROVIDER_MODES:
         raise DoorError(f"{source}: invalid provider API mode")
     max_body = doc.get("max_body_bytes", MAX_BODY)
     if "max_body_bytes" in doc and (type(max_body) is not int or not MAX_BODY < max_body <= MAX_BODY_CEILING):
         raise DoorError(f"{source}: max_body_bytes must be over {MAX_BODY} and at most {MAX_BODY_CEILING}")
+    max_answer = doc.get("max_answer_bytes", MAX_BODY)
+    if "max_answer_bytes" in doc and (type(max_answer) is not int or not MAX_BODY < max_answer <= MAX_ANSWER_CEILING):
+        raise DoorError(f"{source}: max_answer_bytes must be over {MAX_BODY} and at most {MAX_ANSWER_CEILING}")
     enrollment_id = doc.get("enrollment_id")
     if "enrollment_id" in doc and (
         not isinstance(enrollment_id, str) or not re.fullmatch(r"[0-9a-f]{32}", enrollment_id)
@@ -296,7 +301,8 @@ def parse(doc, source: str = "door", *, installed: bool = False) -> Door:
             raise DoorError("test.expect: expected a 2xx status")
         if not any(row.tier == "free" and row.matches(test["method"], path) for row in rows):
             raise DoorError("test: must match a free read row")
-    return Door(name, service, account, upstream, auth, users, tuple(rows), test, doc, enrollment_id, max_body)
+    return Door(name, service, account, upstream, auth, users, tuple(rows), test, doc, enrollment_id, max_body,
+                max_answer=max_answer)
 
 
 def _unique_object(pairs: list[tuple]) -> dict:

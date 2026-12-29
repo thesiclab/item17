@@ -98,6 +98,8 @@ class Pipeline:
                 print(f"    rules: {json.dumps(row.rules)}")
         if "max_body_bytes" in door.doc:
             print(f"Uploads: up to {door.max_body} bytes per request (the usual limit is {doors.MAX_BODY}).")
+        if "max_answer_bytes" in door.doc:
+            print(f"Answers: up to {door.max_answer} bytes (the usual limit is {doors.MAX_BODY}).")
         if new_seal:
             print(f"Seal the credential as {door.auth.credential}; render and reload the gateway.")
         elif door.auth.credential:

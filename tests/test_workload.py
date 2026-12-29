@@ -4,6 +4,7 @@ import http.client
 import json
 import os
 import secrets
+import socket
 import ssl
 import subprocess
 import threading
@@ -249,6 +250,31 @@ class WorkloadIdentityTest(unittest.TestCase):
                     self.assertEqual(up.seen, [])
                     self.assertEqual(self.pod(method, "/stock/items/7")[0], 200)
                     self.assertEqual(up.seen.pop()["method"], method)
+
+    def test_a_larger_push_and_answer_and_the_git_headers_pass_the_relay_for_a_door_that_asks(self):
+        size = doors.MAX_BODY + 1
+        git = {"text": 100, "optional": True}
+        rows = [{"id": "code-push", "methods": ["POST"], "path": {"prefix": "/push"}, "tier": "free",
+                 "rules": {"body": "any", "max_bytes": size, "headers": {"git-protocol": git, "content-encoding": git}}}]
+        self.catalog |= {"code": pod_door("code", rows=rows, max_body_bytes=size, max_answer_bytes=size),
+                         "stock": pod_door("stock")}
+        sent = {"Git-Protocol": "version=2", "Content-Encoding": "gzip"}
+        with FakeUpstream({"/code/push": (200, {}, b"y" * size)}) as up, \
+                patch.object(doors, "load", side_effect=lambda path, **_: self.catalog[path.stem]):
+            self.start_relay(up)
+            status, answer = self.pod("POST", "/code/push", b"x" * size, sent)
+            self.assertEqual((status, len(answer)), (200, size))
+            seen = up.seen.pop()
+            self.assertEqual((len(seen["body"]), seen["headers"].get("git-protocol"),
+                              seen["headers"].get("content-encoding")), (size, "version=2", "gzip"))
+            self.assertEqual(self.pod("POST", "/stock/items", b"{}", sent)[0], 200)
+            self.assertFalse({"git-protocol", "content-encoding"} & set(up.seen.pop()["headers"]))
+            head = (f"POST /stock/items HTTP/1.1\r\nAuthorization: Bearer {self.cluster.token('agent-alice')}\r\n"
+                    f"Content-Length: {size}\r\n\r\n")
+            with socket.create_connection(self.address, timeout=5) as client, client.makefile("rb") as answer:
+                client.sendall(head.encode())  # refused on the head alone: the body is never sent
+                self.assertIn(b" 400 ", answer.readline())
+        self.assertEqual(up.seen, [])
 
 
 if __name__ == "__main__":

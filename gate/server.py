@@ -234,7 +234,7 @@ class Gate:
             raise
 
     def forward(self, conn: socket.socket, req: Request, headers: dict[str, str], token: str,
-                sent: Callable[[], None]) -> int:
+                sent: Callable[[], None], max_answer: int = MAX_BODY) -> int:
         try:
             c, resp = self._send(req, headers, token, sent)
         except ListenerNotAgw:
@@ -254,6 +254,8 @@ class Gate:
                     if sent > MAX_STREAM:
                         return 502
                     conn.sendall(chunk)
+            elif max_answer > MAX_BODY:
+                return self._stream(conn, resp, out, max_answer)
             else:
                 body = resp.read(MAX_BODY + 1)
                 if len(body) > MAX_BODY:
@@ -267,6 +269,27 @@ class Gate:
             return 502
         finally:
             c.close()
+
+    def _stream(self, conn: socket.socket, resp: http.client.HTTPResponse, out: list, limit: int) -> int:
+        """Pass on an answer of up to `limit` bytes, holding one piece at a time. One that is cut off ends before its
+        Content-Length or its last chunk, so the caller can tell."""
+        size = resp.length
+        if size is not None and size > limit:
+            send_json(conn, 502, {"error": "upstream response too large", "hop": "gate"})
+            return 502
+        out.append(("Transfer-Encoding", "chunked") if size is None else ("Content-Length", str(size)))
+        conn.sendall(response_head(resp.status, out))
+        sent = 0
+        while chunk := resp.read1(65536):
+            sent += len(chunk)
+            if sent > limit:
+                return 502
+            conn.sendall(chunk if size is not None else b"%x\r\n%s\r\n" % (len(chunk), chunk))
+        if size is None:
+            conn.sendall(b"0\r\n\r\n")
+        elif sent < size:
+            return 502
+        return resp.status
 
     def handle(self, conn: socket.socket) -> None:
         conn.settimeout(30)
@@ -350,7 +373,7 @@ class Gate:
             if verdict != "allow":
                 raise HttpError(403, "door approval denied")
             conn.settimeout(self.timeout)
-            status = self.forward(conn, req, headers, token, free_slot)
+            status = self.forward(conn, req, headers, token, free_slot, door.max_answer)
             self.log.event("pass", uid=uid, cls=tokens.job_class(claims), row=row.id, status=status,
                            txn=claims.get("txn"))
         except HttpError as e:
