@@ -108,13 +108,15 @@ class FakeCluster:
                                    "authentication.kubernetes.io/pod-name": [k8s["pod"]["name"]]}}}
 
     def site(self, tmp: Path, workloads: dict[str, str], **extra) -> config.Site:
+        return config.loads(self.site_text(tmp, workloads, **extra))
+
+    def site_text(self, tmp: Path, workloads: dict[str, str], **extra) -> str:
         """The test site with these workloads (name -> service account) enrolled under their current UIDs."""
         rows = "".join(f'[kubernetes.workloads.{name}]\nnamespace = "{NAMESPACE}"\nservice_account = "{sa}"\n'
                        f'uid = "{self.accounts[sa]}"\n' for name, sa in workloads.items())
         more = "".join(f'{k} = "{v}"\n' for k, v in extra.items())
-        return config.loads(Path(TESTBOX_SITE).read_text() + f'\n[kubernetes]\napi = "{self.api}"\nissuer = "{ISSUER}"\n'
-                            f'audience = "{AUDIENCE}"\nca_file = "{self.cert}"\nreviewer_file = "{tmp / "reviewer"}"\n'
-                            + more + rows)
+        return (Path(TESTBOX_SITE).read_text() + f'\n[kubernetes]\napi = "{self.api}"\nissuer = "{ISSUER}"\n'
+                f'audience = "{AUDIENCE}"\nca_file = "{self.cert}"\nreviewer_file = "{tmp / "reviewer"}"\n' + more + rows)
 
 
 def mail_door(prefix="tbx"):
@@ -194,6 +196,36 @@ class WorkloadIdentityTest(unittest.TestCase):
             with config.using(self.cluster.site(self.tmp, {"bob": "agent-bob"})):   # alice removed from enrollment
                 self.assertEqual(gate_request(gate, "POST", "/agent-mail/v1/agents", token, body=b"{}")[0], 403)
         self.assertEqual(len(up.seen), 1)
+
+    def test_a_change_of_the_enrolled_workloads_needs_no_restart(self):
+        file = self.tmp / "site.toml"
+        both = {"alice": "agent-alice", "bob": "agent-bob"}
+
+        def call(token):
+            return gate_request(gate, "POST", "/agent-mail/v1/agents", token, body=b"{}")[0]
+
+        def ask_mint(account):
+            client, peer = socket.socketpair()
+            with client, peer:
+                client.sendall(json.dumps({"op": "workload", "token": self.cluster.token(account)}).encode() + b"\n")
+                self.mint.serve_request_conn(peer, peer_uid=self.relay)
+                return json.loads(client.recv(65536))
+
+        file.write_text(self.cluster.site_text(self.tmp, both))
+        with FakeUpstream() as up, patch.dict(os.environ, {config.ENV: str(file)}), config.using(None):
+            gate = self.gate(up)
+            alice, bob = (self.issue(self.cluster.token(both[name]))["token"] for name in both)
+            self.assertEqual((call(alice), call(bob)), (200, 200))
+            file.write_text(self.cluster.site_text(self.tmp, {"bob": "agent-bob"}))
+            self.assertEqual((call(alice), call(bob)), (403, 200))
+            self.assertIn("not enrolled", ask_mint("agent-alice")["error"])
+            self.assertIn("token", ask_mint("agent-bob"))
+            file.write_text("[kubernetes")  # half-written: refused with an answer, until the file is whole again
+            self.assertEqual(call(bob), 503)
+            self.assertIn("error", ask_mint("agent-bob"))
+            file.write_text(self.cluster.site_text(self.tmp, both))
+            self.assertEqual((call(alice), call(bob)), (200, 200))
+        self.assertEqual(len(up.seen), 5)
 
     def gate(self, up, **options):
         return Gate(self.signer.keyset, ("127.0.0.1", up.port), catalog=lambda: self.catalog, log=quiet_log(),

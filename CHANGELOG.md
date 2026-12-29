@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Changes to `[kubernetes.workloads]` in `site.toml` apply to the next request, without a restart ([#292](https://github.com/thesiclab/item17/issues/292)).
 - The workload relay for Kubernetes pods starts as installed; its service could not load the system's `jwt` package ([#292](https://github.com/thesiclab/item17/issues/292)).
 - A door file can set `max_answer_bytes` for answers up to 512 MiB, which the gate passes on in pieces instead of holding them. The workload relay carries larger uploads for a door with `max_body_bytes`, and the headers Git needs for a door that lists them. See Git over HTTP in `docs/doors.md` ([#291](https://github.com/thesiclab/item17/issues/291)).
 - The gate counts each Kubernetes workload by itself, so a busy pod no longer uses up the limits of the others. `max_connections` (4, at most 32) and `requests_per_minute` (60, at most 600) in `[kubernetes]` set the limits of every workload. The workload relay also carries PUT and DELETE, and passes `Anthropic-Version` and `Anthropic-Beta` to a door with `api_mode` `anthropic_messages` ([#292](https://github.com/thesiclab/item17/issues/292)).

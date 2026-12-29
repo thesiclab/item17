@@ -88,7 +88,7 @@ To enroll workloads, as the operator of the cluster and of the Item 17 computer:
 4. In each pod, project a token with the same audience into the sidecar only, and point Hermes at the sidecar (see
    the plugin's `adapter/README.md`).
 
-To add or remove a workload later, edit `[kubernetes.workloads]`; the mint and the gate read it on every request. A
+To add or remove a workload later, edit `[kubernetes.workloads]`; the mint and the gate read it on every request, so no restart is needed. A
 service account that is deleted and made again gets a new UID and is refused until you enroll the new UID.
 
 ## Limits

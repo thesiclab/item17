@@ -60,8 +60,9 @@ class Cluster:
 
 
 def cluster(site: config.Site | None = None) -> Cluster | None:
-    """The site's cluster trust and enrolled workloads, or None when [kubernetes] is not set up."""
-    k = (site or config.site()).data["kubernetes"]
+    """The site's cluster trust and enrolled workloads, read from the file each time, or None when [kubernetes] is not
+    set up."""
+    k = (site or config.read_site()).data["kubernetes"]
     if not k["api"]:
         return None
     origin = urlsplit(k["api"])

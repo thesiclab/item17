@@ -196,11 +196,11 @@ class Mint:
     def issue_workload(self, caller_uid: int, req: dict) -> dict:
         """{"op": "workload", "token": <projected token>} from the workload relay's uid: TokenReview, then a pass
         for the enrolled workload name, never refreshed (the relay asks again for every request)."""
+        if caller_uid <= 0 or self.uid_of(config.site().v("kubernetes", "relay_user")) != caller_uid:
+            raise Refused("caller is not the workload relay")
         cluster = workload.cluster()
         if cluster is None or set(req) != {"op", "token"}:
             raise Refused("bad workload request")
-        if caller_uid <= 0 or self.uid_of(config.site().v("kubernetes", "relay_user")) != caller_uid:
-            raise Refused("caller is not the workload relay")
         now = int(self.clock())
         try:
             found, pod, exp = workload.identify(cluster, req["token"], now)
@@ -291,7 +291,7 @@ class Mint:
             except ValueError:
                 raise Refused("bad json")
             resp = self.handle_request(uid, req)
-        except (Refused, tokens.TokenError, ValueError, ManifestError) as e:
+        except (Refused, tokens.TokenError, ValueError, ManifestError, config.SiteError) as e:
             self.log.event("refuse", socket="refresh", reason=str(e))
             resp = {"error": str(e)}
         except OSError:

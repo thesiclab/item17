@@ -405,7 +405,7 @@ class Gate:
             self.log.event("refuse", uid=uid, status=e.status, reason=e.msg)
             send_json(conn, e.status, {"error": e.msg, "hop": "gate"})
             refused = True
-        except (ValueError, ManifestError) as e:
+        except (ValueError, ManifestError, config.SiteError) as e:
             self.log.event("invalid-policy", err=type(e).__name__)
             send_json(conn, 503, {"error": "invalid installed policy", "hop": "gate"})
             refused = True

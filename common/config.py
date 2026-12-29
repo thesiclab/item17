@@ -544,6 +544,11 @@ def site() -> Site:
         return s
 
 
+def read_site() -> Site:
+    """The site config as the file is now, for settings that apply without a restart."""
+    return load(locate()) if _override is None else _override
+
+
 def use(s: "Site | str | None") -> None:
     """Tests: use this Site (or the site.toml at this path) for every later site() call; None clears it."""
     global _override
