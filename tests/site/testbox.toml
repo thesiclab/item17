@@ -7,7 +7,7 @@ timezone = "UTC"
 
 [operator]
 user = "operator"
-job_code_dirs = ["/srv/jobs", "/home/operator"]
+job_code_dirs = ["/srv/jobs", "/home/operator/jobs"]
 
 [ports]
 agw = 15100

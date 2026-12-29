@@ -310,8 +310,7 @@ def parse(doc: dict, source: str = "site.toml") -> "Site":
         raise SiteError(f"{source}: operator.home must be a normalized absolute directory below /")
     for key in ("protected_paths", "protected_parents", "job_code_dirs", "secret_paths", "forbidden_bind_paths"):
         op[key] = [_expand(p, home) for p in op[key]]
-    if not all(p.strip("/") for p in op["job_code_dirs"]):
-        raise SiteError(f"{source}: operator.job_code_dirs: each entry must be a folder below /")
+    op["job_code_dirs"] = [os.path.normpath("/" + p.lstrip("/")) for p in op["job_code_dirs"]]
     out["classes"]["read_everything_hidden"] = [_expand(p, home) for p in out["classes"]["read_everything_hidden"]]
     if op["host_label"] is None:
         op["host_label"] = s["name"]
@@ -329,6 +328,9 @@ def parse(doc: dict, source: str = "site.toml") -> "Site":
     if out["ports"]["agw"] == out["gateway"]["bridge_port"]:
         raise SiteError(f"{source}: gateway and bridge cannot share a port")
     site = Site(out, source)
+    for folder in op["job_code_dirs"]:
+        if site.holds_protected(folder):
+            raise SiteError(f"{source}: operator.job_code_dirs: {folder} holds the operator's home or a path no job may bind")
     from common import workload
     workload.cluster(site)
     return site
@@ -397,6 +399,18 @@ class Site:
     @property
     def python(self) -> str:
         return self.data["python"]["bin"]
+
+    @property
+    def forbidden_binds(self) -> tuple[str, ...]:
+        """Paths no job may bind, nor anything inside them."""
+        return (*self.data["operator"]["forbidden_bind_paths"], "/etc/credstore", "/etc/credstore.encrypted",
+                f"/var/lib/{self.prefix}-mint", "/var/lib/systemd", "/root", "/proc", "/sys", "/dev",
+                f"/run/{self.prefix}-mint")
+
+    def holds_protected(self, folder: str) -> bool:
+        """This normalized folder is or holds the operator's home or a path no job may bind."""
+        return any(p == folder or p.startswith(folder.rstrip("/") + "/")
+                   for p in (self.operator_home, *self.forbidden_binds))
 
     def port(self, name: str) -> int:
         return self.data["ports"][name]

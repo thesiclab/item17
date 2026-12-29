@@ -335,6 +335,28 @@ def parse(doc, *args, **kwargs):
     def host(self):
         return {p: (p.lstat().st_mtime_ns, p.read_bytes() if p.is_file() else None) for p in self.root.rglob("*")}
 
+    def test_update_stops_while_the_new_version_cannot_read_a_job(self):
+        self.run_native("install", "--gateway", self.gateway, "--release-version", "v0.3.0")
+        with (self.fw / "manifest/schema.py").open("a") as f:     # a version that still knows the key "retired"
+            f.write('''
+_parse = parse
+def parse(doc, *args, **kwargs):
+    return _parse({k: v for k, v in doc.items() if k != "retired"}, *args, **kwargs)
+''')
+        self.run_native("door", "add", self.definition, installed=True)
+        self.job.write_text(self.job.read_text().replace("enabled = false", "enabled = false\nretired = true"))
+        self.run_native("klass", "add", self.job, installed=True)
+
+        before = self.host()
+        out = self.run_native("refresh", "--release-version", "v0.3.1", expected=1)
+        self.assertRegex(out, "job report-writer: .*retired")
+        self.assertIn("remove them first: job report-writer (nothing was changed)", out)
+        self.assertEqual(self.host(), before)
+
+        self.run_native("klass", "remove", "report-writer", installed=True)
+        self.run_native("refresh", "--release-version", "v0.3.1")
+        self.assertEqual((self.etc / "release-version").read_text(), "v0.3.1\n")
+
     def test_refresh_undo_stops_while_a_job_needs_the_newer_version(self):
         self.run_native("install", "--gateway", self.gateway, "--release-version", "v0.3.0")
         self.age_installed_software()

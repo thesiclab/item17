@@ -17,13 +17,13 @@ PROFILE = '''schema = 1
 name = "fixture"
 [operator]
 job_code_dirs = ["/srv/jobs"]
-forbidden_bind_paths = ["/srv/jobs/restricted"]
+forbidden_bind_paths = ["/srv/private/restricted"]
 [jobs_store]
 enabled = true
 [classes]
 read_everything = ["sample-worker"]
 [classes.release_data_binds]
-sample-reader = ["/srv/jobs/records/", "/srv/jobs/restricted", "/srv/pub", "/usr/local/lib/i17-jobs/run",
+sample-reader = ["/srv/jobs/records/", "/srv/private/restricted", "/srv/pub", "/usr/local/lib/i17-jobs/run",
                  "/usr/local/lib/i17-jobs-private/sample-reader"]
 [classes.site_managed.sample-worker]
 manifest_keys = ["installer_metadata"]
@@ -85,7 +85,6 @@ class ManifestSitePolicy(unittest.TestCase):
         # A parent that passes general sandbox validation is still too broad.
         profile = PROFILE.replace("[classes.release_data_binds]", '[classes.state_binds]\nsample-reader = ["/srv/jobs"]\n'
                                   "[classes.release_data_binds]")
-        profile = profile.replace('forbidden_bind_paths = ["/srv/jobs/restricted"]', "forbidden_bind_paths = []")
         with config.using(config.loads(profile)):
             data = reader()
             data["sandbox"]["bind_read_only"] = ["/srv/jobs"]
@@ -114,26 +113,24 @@ class ManifestSitePolicy(unittest.TestCase):
                 (legacy, legacy + "/data", {}, "is outside"),
                 (legacy, legacy, {"code_roots": []}, "is outside"),
                 (legacy, legacy, {"bind_read_only": [], "bind_read_write": [legacy]}, "is outside"),
-                (legacy, legacy, {"bind_read_write": [legacy]}, "must not be writable"),
-                ("/home/operator", "/home/operator", {}, "holds the operator's home"),
-                ("/home", "/home", {}, "holds the operator's home"),
-                ("/srv/jobs", "/srv/jobs", {}, "a path no job may bind")):
+                (legacy, legacy, {"bind_read_write": [legacy]}, "must not be writable")):
             with self.subTest(folder=folder, listed=listed, changes=changes), \
                     self.assertRaisesRegex(schema.ManifestError, error):
                 parse(folder, listed, **changes)
 
-    def test_a_listed_subfolder_cannot_hold_the_home_or_a_forbidden_path(self):
-        for code_dir, listed, forbidden in (("/srv/jobs", "/srv/jobs/records", "/srv/jobs/records/restricted"),
-                                            ("/home", "/home/operator", "/srv/jobs/restricted")):
-            profile = PROFILE.replace('job_code_dirs = ["/srv/jobs"]', f'job_code_dirs = ["{code_dir}"]')
-            profile = profile.replace('forbidden_bind_paths = ["/srv/jobs/restricted"]',
+    def test_a_listed_folder_cannot_hold_a_forbidden_path(self):
+        data = reader()
+        data["sandbox"]["bind_read_only"] = ["/srv/pub/records"]
+        for forbidden, refused in (("/srv/pub/other", False), ("/srv/pub/records/restricted", True)):
+            profile = PROFILE.replace('forbidden_bind_paths = ["/srv/private/restricted"]',
                                       f'forbidden_bind_paths = ["{forbidden}"]')
-            profile = profile.replace('sample-reader = ["/srv/jobs/records/",', f'sample-reader = ["{listed}",')
-            data = reader()
-            data["sandbox"]["bind_read_only"] = [listed]
-            with self.subTest(listed=listed), config.using(config.loads(profile)), \
-                    self.assertRaisesRegex(schema.ManifestError, "holds the operator's home or a path no job may bind"):
-                schema.parse(data)
+            profile = profile.replace('sample-reader = ["/srv/jobs/records/",', 'sample-reader = ["/srv/pub/records",')
+            with self.subTest(forbidden=forbidden), config.using(config.loads(profile)):
+                if refused:
+                    with self.assertRaisesRegex(schema.ManifestError, "a path no job may bind"):
+                        schema.parse(data)
+                else:
+                    self.assertEqual(schema.parse(data).bind_read_only, ["/srv/pub/records"])
 
     def test_a_state_folder_cannot_hold_the_home_or_a_forbidden_path(self):
         def parse(folder):
@@ -155,10 +152,21 @@ class ManifestSitePolicy(unittest.TestCase):
         with self.assertRaisesRegex(schema.ManifestError, "is not normalized"):
             parse("//etc")
 
-    def test_a_job_code_folder_is_below_the_root_folder(self):
-        for folder in ("", "/", "//"):
+    def test_a_job_code_folder_cannot_hold_the_home_or_a_forbidden_path(self):
+        def load(folder, forbidden=""):
+            profile = PROFILE.replace('job_code_dirs = ["/srv/jobs"]', f'job_code_dirs = ["/srv/jobs", "{folder}"]')
+            # Without a value of its own the site has the default forbidden paths.
+            return config.loads(profile.replace('forbidden_bind_paths = ["/srv/private/restricted"]\n', forbidden))
+
+        for folder in ("/home/operator/jobs", "~/jobs", "/srv/work", "/var/lib/sample"):
+            with self.subTest(folder=folder):
+                load(folder)
+        for folder in ("", "/", "//", "/etc", "//etc", "/etc/", "/srv/../etc", "/run", "/var", "/var/lib", "/home",
+                       "/home/operator", "~"):
             with self.subTest(folder=folder), self.assertRaisesRegex(config.SiteError, "operator.job_code_dirs"):
-                config.loads(PROFILE.replace('job_code_dirs = ["/srv/jobs"]', f'job_code_dirs = ["/srv/jobs", "{folder}"]'))
+                load(folder)
+        with self.assertRaisesRegex(config.SiteError, "operator.job_code_dirs"):
+            load("/srv/work", 'forbidden_bind_paths = ["/srv/work/restricted"]\n')
 
     def test_hidden_paths_may_start_with_the_operators_home(self):
         site = config.loads(PROFILE.replace("[classes]\n", '[classes]\nread_everything_hidden = ["~/vault", "/srv/vault"]\n'))
@@ -178,7 +186,7 @@ class ManifestSitePolicy(unittest.TestCase):
                 schema.parse(data)
 
     def test_release_data_bind_cannot_bypass_other_checks(self):
-        for bind, error in (("/srv/jobs/restricted", "may never be bound"),
+        for bind, error in (("/srv/private/restricted", "may never be bound"),
                             ("/srv/pub", "is outside"),
                             (paths.JOBS_RUN, "release store is bound by the generator"),
                             (paths.JOBS_PRIVATE_STORE + "/sample-reader", "release store is bound by the generator")):
@@ -203,7 +211,8 @@ class ManifestSitePolicy(unittest.TestCase):
         data = reader()
         data["sandbox"]["bind_read_only"] = ["/home/operator/shared"]
         data["command"] = ["/usr/bin/python3", "/home/operator/shared/tool.py"]
-        profile = PROFILE.replace('job_code_dirs = ["/srv/jobs"]', 'job_code_dirs = ["/srv/jobs", "/home/operator"]')
+        profile = PROFILE.replace("[classes.release_data_binds]", '[classes.state_binds]\n'
+                                  'sample-reader = ["/home/operator/shared"]\n[classes.release_data_binds]')
         with config.using(config.loads(profile)):
             with self.assertRaisesRegex(schema.ManifestError, "cannot run code from the operator's home"):
                 schema.parse(data)

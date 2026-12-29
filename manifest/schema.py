@@ -29,9 +29,7 @@ _SITE_VALUES = {
     "AGENT_HOME": lambda s: s.operator_home.rstrip("/"),
     # Queues consumed by the operator's own user units, not by a job class.
     "AGENT_QUEUES": lambda s: (s.operator,),
-    "FORBIDDEN_BIND_PREFIXES": lambda s: tuple(s.data["operator"]["forbidden_bind_paths"]) + (
-        "/etc/credstore", "/etc/credstore.encrypted", f"/var/lib/{s.prefix}-mint", "/var/lib/systemd", "/root",
-        "/proc", "/sys", "/dev", f"/run/{s.prefix}-mint"),
+    "FORBIDDEN_BIND_PREFIXES": lambda s: s.forbidden_binds,
     "ALLOWED_BIND_PREFIXES": lambda s: ("/srv/pub/", "/srv/queue/", "/usr/local/"),
     "JOB_CODE_DIRS": lambda s: tuple(d.rstrip("/") + "/" for d in s.data["operator"]["job_code_dirs"]),
     "RAW_CREDENTIALS": lambda s: dict(s.v("credentials", "raw")),
@@ -668,7 +666,7 @@ def _check_release_paths(m: Manifest, w: str, custom_unit: bool) -> None:
     home = s.operator_home.rstrip("/")
     legacy = ()
     if m.code_roots:
-        legacy = (home + "/jobs", *(p.rstrip("/") for p in s.v("operator", "job_code_dirs") if p.rstrip("/") != home))
+        legacy = (home + "/jobs", *s.v("operator", "job_code_dirs"))
     release_data = s.v("classes", "release_data_binds").get(m.job_class, ()) if legacy else ()
     for read_only, binds in ((True, m.bind_read_only), (False, m.bind_read_write)):
         for bind in binds:
@@ -839,8 +837,7 @@ def parse(data: dict, source: str = "") -> Manifest:
             raise ManifestError(f"{w}.sandbox: {p} may never be bound into a job")
         data_folder = norm in config.site().v("classes", "release_data_binds").get(cls, ())
         state_folder = norm in _v('STATE_BINDS').get(cls, ())
-        if (data_folder or state_folder) and any(
-                _within(f, norm) for f in (_v('AGENT_HOME'), *_v('FORBIDDEN_BIND_PREFIXES'))):
+        if (data_folder or state_folder) and config.site().holds_protected(norm):
             raise ManifestError(f"{w}.sandbox: {p} holds the operator's home or a path no job may bind")
         if state_folder:
             continue      # a state folder this class owns outside /var/lib ([classes] state_binds)
@@ -852,8 +849,7 @@ def parse(data: dict, source: str = "") -> Manifest:
             raise ManifestError(f"{w}.sandbox: {p} is outside /srv/pub, /srv/queue, /usr/local and the class code "
                                 f"folders ({', '.join(d.rstrip('/') for d in _v('JOB_CODE_DIRS'))})")
     for p in binds_rw:
-        if p.startswith("/usr/local") or any(p.startswith(d) or p == d.rstrip("/") for d in _v('JOB_CODE_DIRS')
-                                             if d.rstrip("/") != _v('AGENT_HOME')):
+        if p.startswith("/usr/local") or any(p.startswith(d) or p == d.rstrip("/") for d in _v('JOB_CODE_DIRS')):
             raise ManifestError(f"{w}.sandbox: {p} must not be writable by a job")
         if p == _v('AGENT_HOME') or p.startswith(_v('AGENT_HOME') + "/"):
             raise ManifestError(f"{w}.sandbox: {p}: a job never writes the operator's home (bind it read-only)")
