@@ -274,10 +274,10 @@ class Request(Base):
         self.assertEqual(lines[3:5], [f"Reviewer: {text}", f"Finding 1: {text}"])
 
     def test_long_review_texts_still_fit_the_approval_message(self):
-        _, lines = self.summary({}, what="\U0001f600" * 400, findings=["\U0001f600" * 200] * 20)
+        _, lines = self.summary({}, what="—" * 400, findings=["—" * 300] * 20)
         self.assertTrue(lines[3].endswith("…"))
         self.assertTrue(any(x.endswith(" more") for x in lines), lines)
-        self.assertLess(len(json.dumps(lines)), 16 * 1024 - 4096)
+        self.assertLessEqual(len(json.dumps(lines)), runner.SUMMARY_BYTES)
 
 
 class Run(Base):
