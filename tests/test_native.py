@@ -524,6 +524,30 @@ def parse(doc, *args, **kwargs):
         self.run_native("uninstall", installed=True)
         self.assertFalse(self.etc.exists())
 
+    def test_kubernetes_settings_are_accepted_at_install_and_uninstall(self):
+        kubernetes = """
+[kubernetes]
+api = "https://192.0.2.10:6443"
+issuer = "https://kubernetes.default.svc"
+audience = "example"
+ca_file = "/etc/trailcam/kubernetes/ca.crt"
+reviewer_file = "/etc/trailcam/kubernetes/reviewer"
+
+[kubernetes.workloads.alice]
+namespace = "agents"
+service_account = "agent-alice"
+uid = "0f6c5c2e-1d0b-4f5e-9a7e-3b1f2a9d8c11"
+"""
+        site = self.etc / "site.toml"
+        self.install_with_site(SITE + kubernetes)
+        self.assertEqual(site.read_text(), SITE + kubernetes)
+        self.run_native("uninstall", installed=True)
+        self.assertFalse(self.etc.exists())
+        self.run_native("install", "--gateway", self.gateway)
+        site.write_text(site.read_text() + kubernetes)
+        self.run_native("uninstall", installed=True)
+        self.assertFalse(self.etc.exists())
+
     def test_failed_refresh_rolls_back_even_when_the_older_version_cannot_read_a_door(self):
         self.run_native("install", "--gateway", self.gateway, "--release-version", "v0.3.0")
         self.add_large_upload_door()

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `item17-native install --site` accepts `[kubernetes]` settings, and uninstall accepts them too ([#292](https://github.com/thesiclab/item17/issues/292)).
 - Many Kubernetes pods can call at the same moment without a 503 from the workload relay. The pods together use at most half of the mint's open requests ([#292](https://github.com/thesiclab/item17/issues/292)).
 - Changes to `[kubernetes.workloads]` in `site.toml` apply to the next request, without a restart ([#292](https://github.com/thesiclab/item17/issues/292)).
 - The workload relay for Kubernetes pods starts as installed; its service could not load the system's `jwt` package ([#292](https://github.com/thesiclab/item17/issues/292)).

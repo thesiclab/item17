@@ -48,7 +48,7 @@ Uninstall uses the installed native tool, without downloading anything. Review i
 
 ## Site settings
 
-`item17-native install --site FILE` installs with your own site file. Start from `templates/install/trailcam-native.toml` with its two placeholders filled in. The file and its folders must belong to root, and no one else may be able to write to them. You can change `[network]`, `[classes]`, `[jobs_store]`, `[credentials]`, `[approve]`, `[sas]` and `job_code_dirs`, `max_connections` and `requests_per_minute` in `[operator]`:
+`item17-native install --site FILE` installs with your own site file. Start from `templates/install/trailcam-native.toml` with its two placeholders filled in. The file and its folders must belong to root, and no one else may be able to write to them. You can change `[network]`, `[classes]`, `[jobs_store]`, `[credentials]`, `[approve]`, `[sas]`, `[kubernetes]` and `job_code_dirs`, `max_connections` and `requests_per_minute` in `[operator]`:
 
 ```toml
 [operator]
