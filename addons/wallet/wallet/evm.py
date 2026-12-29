@@ -346,19 +346,28 @@ def domain_separator(name: str | None, version: str | None, chain_id: int, contr
 
 # ---------------------------------------------------------------- JSON-RPC
 def without_address(text: str, url: str) -> str:
-    """`text` with every URL, and the parts of `url` that name the host or can hold a key, taken out."""
-    text = re.sub(r"\w+://\S+", "<address>", text)
+    """`text` with every URL, and the parts of `url` that name the host or can hold a key, taken out in any case."""
     u = urllib.parse.urlsplit(url)
-    parts = [u.hostname, u.username, u.password, *u.path.split("/"), *re.split("[&=]", u.query)]
-    for s in sorted(filter(None, parts), key=len, reverse=True):
-        text = text.replace(s, "<hidden>").replace(urllib.parse.unquote(s), "<hidden>")
-    return text
+    parts = {u.hostname, u.username, u.password, *u.path.split("/"), *re.split("[&=]", u.query)} - {None, ""}
+    parts |= {urllib.parse.unquote(s) for s in parts}
+    # one pass, the longest part first, so that a marker is never searched again
+    found = "|".join([r"\w+://\S+", *map(re.escape, sorted(parts, key=len, reverse=True))])
+    return re.sub(found, lambda m: "<address>" if "://" in m[0] else "<hidden>", text, flags=re.IGNORECASE)
 
 
 class RpcError(RuntimeError):
     def __init__(self, message: str, data: str | None = None):
         super().__init__(message)
         self.data = data
+
+
+def number(answer, field: str | None = None, default: str | None = None) -> int:
+    """The hex number in an RPC's answer, or in one field of it."""
+    if field:
+        answer = answer.get(field, default) if isinstance(answer, dict) else None
+    if not isinstance(answer, str) or not re.fullmatch("0x[0-9a-fA-F]{1,64}", answer):
+        raise RpcError("the RPC's answer is not a number")
+    return int(answer, 16)
 
 
 class Rpc:
@@ -380,30 +389,43 @@ class Rpc:
             raise OSError("the RPC address, or one it redirects to, is not a valid URL") from None
         except (OSError, http.client.HTTPException) as e:
             raise OSError(without_address(str(e), self.url)) from None
-        out = json.loads(answer)
-        if "error" in out:
-            e = out["error"]
-            raise RpcError(without_address(str(e.get("message", e)), self.url),
-                           e.get("data") if isinstance(e, dict) else None)
+        try:
+            out = json.loads(answer)
+        except (ValueError, RecursionError):
+            raise RpcError("the RPC's answer is not JSON") from None
+        e = out.get("error") if isinstance(out, dict) else None
+        if e is not None:
+            if not isinstance(e, dict):
+                e = {"message": e}
+            raise RpcError(without_address(str(e.get("message", e)), self.url), e.get("data"))
+        if not isinstance(out, dict) or "result" not in out:
+            raise RpcError("the RPC's answer has no result")
         return out["result"]
 
     def chain_id(self) -> int:
-        return int(self.call("eth_chainId"), 16)
+        return number(self.call("eth_chainId"))
 
     def eth_call(self, to: str, data: bytes, sender: str | None = None) -> bytes:
         tx = {"to": to, "data": tohex(data)}
         if sender:
             tx["from"] = sender
-        return unhex(self.call("eth_call", tx, "latest"))
+        out = self.call("eth_call", tx, "latest")
+        try:
+            return unhex(out)
+        except (ValueError, AttributeError):
+            raise RpcError("the RPC's answer is not hex data") from None
 
     def balance(self, addr: str) -> int:
-        return int(self.call("eth_getBalance", addr, "latest"), 16)
+        return number(self.call("eth_getBalance", addr, "latest"))
 
     def token_balance(self, token: str, addr: str) -> int:
-        return words(self.eth_call(token, calldata("balanceOf(address)", addr)))[0]
+        w = words(self.eth_call(token, calldata("balanceOf(address)", addr)))
+        if not w:
+            raise RpcError("the RPC's answer has no token balance")
+        return w[0]
 
     def block_time(self) -> int:
-        return int(self.call("eth_getBlockByNumber", "latest", False)["timestamp"], 16)
+        return number(self.call("eth_getBlockByNumber", "latest", False), "timestamp")
 
     def receipt(self, tx_hash: str, wait: float = 120.0) -> dict:
         end = time.monotonic() + wait
@@ -430,21 +452,23 @@ def send_tx(rpc: Rpc, key: Key, to: str | None, data: bytes = b"", value: int = 
         tx["to"] = to
     if gas is None:
         try:
-            gas = int(int(rpc.call("eth_estimateGas", tx), 16) * 1.25) + 10_000
+            estimate = rpc.call("eth_estimateGas", tx)
         except RpcError as e:
             raise TxFailed(without_address(f"{e} {e.data or ''}".strip(), rpc.url)) from None
-    nonce = int(rpc.call("eth_getTransactionCount", key.address, "pending"), 16)
-    base = int(rpc.call("eth_getBlockByNumber", "latest", False).get("baseFeePerGas", "0x0"), 16)
+        gas = int(number(estimate) * 1.25) + 10_000
+    nonce = number(rpc.call("eth_getTransactionCount", key.address, "pending"))
+    base = number(rpc.call("eth_getBlockByNumber", "latest", False), "baseFeePerGas", "0x0")
     try:
-        tip = int(rpc.call("eth_maxPriorityFeePerGas"), 16)
+        tip = number(rpc.call("eth_maxPriorityFeePerGas"))
     except RpcError:
         tip = 1_000_000
     fee = 2 * base + tip
     fields = [chain_id, nonce, tip, fee, gas, unhex(to) if to else b"", value, data, []]
     sig = key.sign(keccak(b"\x02" + rlp(fields)))
     raw = b"\x02" + rlp(fields + [sig[64] - 27, int.from_bytes(sig[:32], "big"), int.from_bytes(sig[32:64], "big")])
-    h = rpc.call("eth_sendRawTransaction", tohex(raw))
+    rpc.call("eth_sendRawTransaction", tohex(raw))
+    h = tohex(keccak(raw))
     rc = rpc.receipt(h)
-    if int(rc["status"], 16) != 1:
+    if number(rc, "status") != 1:
         raise TxFailed(f"transaction {h} reverted")
-    return rc
+    return {**rc, "transactionHash": h}
