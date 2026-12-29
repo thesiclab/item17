@@ -780,9 +780,10 @@ printf '%s\n' "$NEW_VERSION" >"$ROOT$ETC/release-version"
 # The uninstall compares these records: replace only what this update wrote, the framework and the version file.
 { tr '\0' '\n' <"$STATE/paths-$INSTALL_TS" | awk -v lib="$ROOT$LIB_NATIVE" -v version="$ROOT$ETC/release-version" \
       '{ p = $0; sub(/^[^:]*:[^:]*:/, "", p); if (p != lib && p != version && index(p, lib "/") != 1) print }'
-  find "$ROOT$LIB_NATIVE" "$ROOT$ETC/release-version" -printf '%y:%m:%p\n'; } | LC_ALL=C sort | tr '\n' '\0' >"$STATE/paths-$INSTALL_TS.new"
+  printf 'f:644:%s\n' "$ROOT$ETC/release-version"
+  find "$ROOT$LIB_NATIVE" -printf '%y:%m:%p\n'; } | LC_ALL=C sort | tr '\n' '\0' >"$STATE/paths-$INSTALL_TS.new"
 mv -- "$STATE/paths-$INSTALL_TS.new" "$STATE/paths-$INSTALL_TS"
-{ awk '{print $2}' "$STATE/payload-$INSTALL_TS.sha256"; printf "$ROOT%s\n" "${NFILES[@]}"; } | LC_ALL=C sort -u \
+{ awk '{print $2}' "$STATE/payload-$INSTALL_TS.sha256"; printf "$ROOT%s\n" "${NFILES[@]}" "$ETC/release-version"; } | LC_ALL=C sort -u \
     | xargs -d '\n' sha256sum -- >"$STATE/payload-$INSTALL_TS.sha256.new"
 mv -- "$STATE/payload-$INSTALL_TS.sha256.new" "$STATE/payload-$INSTALL_TS.sha256"
 '''

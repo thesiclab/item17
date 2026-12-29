@@ -832,15 +832,17 @@ def parse(data: dict, source: str = "") -> Manifest:
     binds_ro = _strlist(sb, "bind_read_only", f"{w}.sandbox", ABS_PATH_RE)
     binds_rw = _strlist(sb, "bind_read_write", f"{w}.sandbox", ABS_PATH_RE)
     for p in binds_ro + binds_rw:
-        norm = os.path.normpath(p)
+        norm = os.path.normpath("/" + p.lstrip("/"))
         if norm != p.rstrip("/") or ".." in p.split("/"):
             raise ManifestError(f"{w}.sandbox: path {p!r} is not normalized")
         if any(norm == f or norm.startswith(f + "/") for f in _v('FORBIDDEN_BIND_PREFIXES')):
             raise ManifestError(f"{w}.sandbox: {p} may never be bound into a job")
         data_folder = norm in config.site().v("classes", "release_data_binds").get(cls, ())
-        if data_folder and any(_within(f, norm) for f in (_v('AGENT_HOME'), *_v('FORBIDDEN_BIND_PREFIXES'))):
+        state_folder = norm in _v('STATE_BINDS').get(cls, ())
+        if (data_folder or state_folder) and any(
+                _within(f, norm) for f in (_v('AGENT_HOME'), *_v('FORBIDDEN_BIND_PREFIXES'))):
             raise ManifestError(f"{w}.sandbox: {p} holds the operator's home or a path no job may bind")
-        if norm in _v('STATE_BINDS').get(cls, ()):
+        if state_folder:
             continue      # a state folder this class owns outside /var/lib ([classes] state_binds)
         # JOB_CODE_DIRS are prefixes ending in "/", so they match what is inside a folder, never the folder itself. A
         # class with code_roots may read a whole one that [classes] release_data_binds names.

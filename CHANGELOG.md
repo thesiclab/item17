@@ -41,6 +41,11 @@
   `[operator] job_code_dirs`. A refusal names the setting. Uninstall accepts changes to these settings and to `[sas]`
   and `[credentials]`. An update, and its undo, stop before any change when that version cannot read the installed
   `site.toml`. See `docs/trailcam-native.md` ([#290](https://github.com/thesiclab/item17/issues/290)).
+- A `[classes.state_binds]` folder follows the same rule as `release_data_binds`: it cannot hold the operator's home or
+  a forbidden path. Each `[operator] job_code_dirs` entry must be a folder below `/`.
+- `[classes] read_everything_hidden` accepts paths that start with `~`, like the other path settings.
+- Removing a job class deletes the groups it was installed with, also when `[classes] queue_names` changed since then.
+- After an update, uninstall checks the version file like the other installed files.
 - A door row can have `rules` for the content of a request: its size, query fields, extra headers, JSON body and text
   that looks like a key. The gate checks them before it asks for approval and before it sends anything. Doors without
   rules work as before. See `docs/doors.md` ([#294](https://github.com/thesiclab/item17/issues/294)).

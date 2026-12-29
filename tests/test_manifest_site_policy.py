@@ -85,6 +85,7 @@ class ManifestSitePolicy(unittest.TestCase):
         # A parent that passes general sandbox validation is still too broad.
         profile = PROFILE.replace("[classes.release_data_binds]", '[classes.state_binds]\nsample-reader = ["/srv/jobs"]\n'
                                   "[classes.release_data_binds]")
+        profile = profile.replace('forbidden_bind_paths = ["/srv/jobs/restricted"]', "forbidden_bind_paths = []")
         with config.using(config.loads(profile)):
             data = reader()
             data["sandbox"]["bind_read_only"] = ["/srv/jobs"]
@@ -133,6 +134,37 @@ class ManifestSitePolicy(unittest.TestCase):
             with self.subTest(listed=listed), config.using(config.loads(profile)), \
                     self.assertRaisesRegex(schema.ManifestError, "holds the operator's home or a path no job may bind"):
                 schema.parse(data)
+
+    def test_a_state_folder_cannot_hold_the_home_or_a_forbidden_path(self):
+        def parse(folder):
+            data = reader()
+            data["sandbox"] = {"bind_read_write": [folder]}
+            profile = PROFILE.replace("[classes.release_data_binds]", f'[classes.state_binds]\nsample-reader = ["{folder}"]\n'
+                                      "[classes.release_data_binds]")
+            with config.using(config.loads(profile)):
+                data["command"] = data["helpers"]["test"] = ["/usr/local/bin/sample-reader"]
+                return schema.parse(data)
+
+        for folder in ("/etc/sample", "/run/sample", "/var/lib/sample", "/srv/state/sample"):
+            with self.subTest(folder=folder):
+                self.assertEqual(parse(folder).bind_read_write, [folder])
+        for folder in ("/etc", "/run", "/var", "/var/lib", "/home", "/home/operator"):
+            with self.subTest(folder=folder), \
+                    self.assertRaisesRegex(schema.ManifestError, "holds the operator's home or a path no job may bind"):
+                parse(folder)
+        with self.assertRaisesRegex(schema.ManifestError, "is not normalized"):
+            parse("//etc")
+
+    def test_a_job_code_folder_is_below_the_root_folder(self):
+        for folder in ("", "/", "//"):
+            with self.subTest(folder=folder), self.assertRaisesRegex(config.SiteError, "operator.job_code_dirs"):
+                config.loads(PROFILE.replace('job_code_dirs = ["/srv/jobs"]', f'job_code_dirs = ["/srv/jobs", "{folder}"]'))
+
+    def test_hidden_paths_may_start_with_the_operators_home(self):
+        site = config.loads(PROFILE.replace("[classes]\n", '[classes]\nread_everything_hidden = ["~/vault", "/srv/vault"]\n'))
+        hidden = generate.read_everything_inaccessible(site)
+        self.assertIn("-/home/operator/vault", hidden)
+        self.assertIn("-/srv/vault", hidden)
 
     def test_read_only_allowance_does_not_authorize_a_write_bind_of_the_same_path(self):
         profile = PROFILE.replace('job_code_dirs = ["/srv/jobs"]', 'job_code_dirs = ["/srv/pub/data/legacy"]')

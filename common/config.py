@@ -310,6 +310,9 @@ def parse(doc: dict, source: str = "site.toml") -> "Site":
         raise SiteError(f"{source}: operator.home must be a normalized absolute directory below /")
     for key in ("protected_paths", "protected_parents", "job_code_dirs", "secret_paths", "forbidden_bind_paths"):
         op[key] = [_expand(p, home) for p in op[key]]
+    if not all(p.strip("/") for p in op["job_code_dirs"]):
+        raise SiteError(f"{source}: operator.job_code_dirs: each entry must be a folder below /")
+    out["classes"]["read_everything_hidden"] = [_expand(p, home) for p in out["classes"]["read_everything_hidden"]]
     if op["host_label"] is None:
         op["host_label"] = s["name"]
     approve = out["approve"]

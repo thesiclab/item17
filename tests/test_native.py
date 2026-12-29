@@ -495,6 +495,47 @@ def parse(doc, *args, **kwargs):
         self.run_native("uninstall", installed=True)
         self.assertFalse(self.etc.exists())
 
+    def test_uninstall_notices_a_changed_version_file_after_an_update(self):
+        self.run_native("install", "--gateway", self.gateway)
+        self.run_native("refresh", "--release-version", "v0.3.1")
+        version, other = self.etc / "release-version", self.root / "version"
+        version.write_text("v9.9.9\n")
+        self.assertIn("preserve changed native files", self.run_native("uninstall", expected=1, installed=True))
+        version.chmod(0o600)
+        time.sleep(1)  # undo names carry a one-second timestamp
+        self.run_native("refresh", "--release-version", "v0.3.2")
+        self.assertIn("installed paths changed", self.run_native("uninstall", expected=1, installed=True))
+        version.rename(other)
+        version.symlink_to(other)
+        time.sleep(1)
+        self.run_native("refresh", "--release-version", "v0.3.3")
+        self.assertIn("installed paths changed", self.run_native("uninstall", expected=1, installed=True))
+        version.unlink()
+        time.sleep(1)
+        self.run_native("refresh", "--release-version", "v0.3.4")
+        self.run_native("uninstall", installed=True)
+        self.assertFalse(self.etc.exists())
+
+    def test_removing_a_class_deletes_the_groups_it_was_installed_with(self):
+        self.run_native("install", "--gateway", self.gateway)
+        site = self.etc / "site.toml"
+        good = site.read_text()
+        site.write_text(good + '\n[classes.queue_names]\nreport-writer = "reports"\n')
+        self.job.write_text('''schema = 1
+class = "report-writer"
+uid = 20042
+enabled = false
+command = ["/usr/local/bin/report-writer"]
+
+[io]
+consumes_queue = true
+''')
+        self.run_native("klass", "add", self.job, installed=True)
+        site.write_text(good + '\n[classes.queue_names]\nreport-writer = "letters"\n')
+        out = self.run_native("klass", "remove", "report-writer", installed=True)
+        self.assertIn("groupdel q-reports", out)
+        self.assertNotIn("q-letters", out)
+
     def run_undo(self, pattern):
         undo = max(self.state.glob(pattern))
         result = subprocess.run(["bash", str(undo), "--yes"], env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin",

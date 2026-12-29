@@ -59,25 +59,23 @@ remove_account() {
 '''
 
 
-def _bundle(site, action, m, files):
+def sysusers_path(site, m):
+    return f"/etc/sysusers.d/{site.prefix}-job-{m.job_class}.conf"
+
+
+def _bundle(site, action, m, files, sysusers):
+    """sysusers: the text of the class's sysusers file, which names the groups that belong to the class."""
     from cli.native import profile_bundle
     bundle = profile_bundle(f"klass-{action}-{m.job_class}", f"{action} class {m.job_class}", site)
     bundle.var("CLS", m.job_class)
     bundle.var("JOB_USER", m.user)
     bundle.var("UID_WANT", m.uid)
-    bundle.var("SYSUSERS", f"/etc/sysusers.d/{site.prefix}-job-{m.job_class}.conf")
+    bundle.var("SYSUSERS", sysusers_path(site, m))
     bundle.var("RETIRED_PATH", retired_path(site))
     bundle.array("CLASS_FILES", sorted(files))
     bundle.array("UNITS", class_units(files))
     bundle.array("ACTIVE", activators(files))
-    groups = [m.user]
-    if m.publishes:
-        groups.append(f"pub-{m.job_class}")
-    if m.consumes_queue:
-        groups.append(f"q-{m.queue_name}")
-    if m.service and m.service.get("ingress"):
-        groups.append(generate.ingress_group(m))
-    bundle.array("OWN_GROUPS", groups)
+    bundle.array("OWN_GROUPS", [line.split()[1] for line in sysusers.splitlines() if line.startswith("g ")])
     bundle.checks += RUNTIME + 'RETIRED="$ROOT$RETIRED_PATH"\n'
     bundle.undo_prelude += RUNTIME + 'RETIRED="$ROOT$RETIRED_PATH"\n'
     return bundle
@@ -108,7 +106,7 @@ def build_install_class(site, file, sysv):
     catalog = doors.load_dir(sysv.p(paths.DOORS_DIR), trusted=sysv.root == "/")
     check_grants(m, catalog, install=True)
     files = class_files(m, site)
-    b = _bundle(site, "add", m, files)
+    b = _bundle(site, "add", m, files, files[sysusers_path(site, m)])
     for path, content in files.items():
         b.add(path, content)
     b.var("TEST_UNIT", m.test_unit if "test" in m.helpers else "" if m.long_running else m.unit)
@@ -166,7 +164,8 @@ def build_remove_class(site, name, sysv):
         raise schema.ManifestError(f"class {name} is not installed")
     m = manifests[name]
     files = class_files(m, site)
-    b = _bundle(site, "remove", m, files)
+    with open(sysv.p(sysusers_path(site, m)), encoding="utf-8") as f:    # queue_names may have changed since the install
+        b = _bundle(site, "remove", m, files, f.read())
     b.var("START", int(m.enabled))
     b.plan = ["Stop $CLS, remove its units and manifest, then render and test the remaining profile.",
               "Keep the class's data, recorded UID, and copies of its installed files for undo."]
