@@ -2,6 +2,9 @@
 
 Use `newjob` to install an agent-job class, including its command, sandbox, and schedule. A class uses its own operating-system identity; give it only the doors and rows it needs.
 
+For a one-shot check without a model, set `[agent]` to `engine = "watch"`, `brief` (a normalized absolute file path under `/usr/local`, the framework tree or a read-only bind) and `time_limit_sec` (at least 60 and at least 120 below `sandbox.runtime_max_sec`). Item 17 passes these settings to your command and TEST through the site-prefixed `AGENT_ENGINE`, `AGENT_BRIEF` and `AGENT_TIME_LIMIT` variables. Do not set them in `[environment]`. Watch jobs take no `model`, `notify`, raw credentials or publishing grant.
+Keep writable watch state separate from publication folders, including when the site supplies its own state paths.
+
 For example, this fragment grants read access to the [reports door](doors.md):
 
 ```toml
