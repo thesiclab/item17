@@ -224,7 +224,7 @@ undo_fits() {
         esac
     done
     for name in "${PROVISIONED[@]}"; do rm -f -- "$view$SEALS/$name"; done
-    runtime check-installed --root "$view" || rc=1
+    runtime check-installed --root "$view" "${DOOR_NAMES[@]}" || rc=1
     rm -rf -- "$view"
     return "$rc"
 }
@@ -320,6 +320,11 @@ def build_add(site, sysv, *, jobs=(), door_files=(), replace=False, template=Non
     old_doors = doors.load_dir(sysv.p(paths.DOORS_DIR), trusted=not root)
     new_doors = _load_doors(door_files, old_doors, replace, template)
     new_jobs = _load_jobs(jobs, old_jobs, replace)
+    pipe = dm.Pipeline(dm.Host(site, root), native_state(site))
+    for door in new_doors.values():
+        pipe.check_upstream(door)
+    for m in new_jobs.values():
+        schema.check_privileged_code(m, sysv.root)
     manifests, catalog = {**old_jobs, **new_jobs}, {**old_doors, **new_doors}
     uids = {}
     for m in manifests.values():
@@ -413,7 +418,6 @@ def build_add(site, sysv, *, jobs=(), door_files=(), replace=False, template=Non
     b.checks += steps + CHECKS
     b.undo_prelude += steps
 
-    pipe = dm.Pipeline(dm.Host(site, root), native_state(site))
     with redirect_stdout(io.StringIO()) as out:
         for name, door in new_doors.items():
             pipe.plan(door, door.auth.credential in given, replaces=name in old_doors)

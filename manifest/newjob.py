@@ -78,6 +78,7 @@ def check(sysv):
     for manifest in schema.load_dir(sysv.p(paths.MANIFEST_DIR)).values():
         try:
             check_grants(manifest, catalog)
+            schema.check_privileged_code(manifest, sysv.root)
             if manifest.site_managed:
                 # The site owns the unit definitions. Check the known unit names without comparing
                 # them to an unrelated native rendering.
@@ -136,6 +137,7 @@ def main(argv=None) -> int:
         manifest.require_core_generation()
         from cli.klass import check_grants
         check_grants(manifest, doors.load_dir(system.p(paths.DOORS_DIR), trusted=system.root == "/"), install=True)
+        schema.check_privileged_code(manifest, system.root)
         invocation = ["sudo", f"{site.fw_lib}/tools/item17-native", "klass", "add", str(file.resolve()),
                       "--operator", site.operator, "--prefix", site.prefix]
         print(f"cd {shlex.quote(site.fw_lib)} && {shlex.join(invocation)}")

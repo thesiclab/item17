@@ -32,6 +32,8 @@ enabled = true
 
 [classes]
 read_everything = ["backup"]
+on_failure = "site-alert@%n.service"
+privileged_code_dir = "/usr/local/lib/site-code"
 
 [classes.state_binds]
 sample-reader = ["/srv/state/notes"]
@@ -599,6 +601,48 @@ consumes_queue = true
         self.assertIn("groupdel q-reports", out)
         self.assertNotIn("q-letters", out)
 
+    def test_a_privileged_class_runs_the_sites_own_code_only_from_a_trusted_folder(self):
+        self.install_with_site(SITE)
+        self.job.write_text('''schema = 1
+class = "backup"
+uid = 20042
+enabled = false
+command = ["/usr/bin/python3", "-I", "/usr/local/lib/site-code/backup/run.py"]
+
+[sandbox]
+read_everything = true
+private_network = false
+ip_address_allow = ["192.0.2.7"]
+''')
+        code = self.root / "usr/local/lib/site-code"
+        folder, script, other = code / "backup", code / "backup/run.py", code / "shared.py"
+
+        def refused(path):
+            before = self.host()
+            out = self.run_native("klass", "add", self.job, expected=1, installed=True)
+            self.assertIn(f"{path}: must be a", out)
+            self.assertEqual(self.host(), before)
+
+        out = self.run_native("klass", "add", self.job, expected=1, installed=True)
+        self.assertIn("site-code: No such file or directory", out)
+        folder.mkdir(parents=True)
+        for file in (script, other):
+            file.write_text("pass\n")
+            file.chmod(0o644)
+        for path in (code, folder, script, other):        # one the class does not name counts too
+            mode = path.stat().st_mode & 0o777
+            for writable in (0o020, 0o002):
+                with self.subTest(path=path.name, writable=oct(writable)):
+                    path.chmod(mode | writable)
+                    refused(path)
+            path.chmod(mode)
+        link = folder / "link.py"
+        link.symlink_to(other)
+        refused(link)
+        link.unlink()
+        self.run_native("klass", "add", self.job, installed=True)
+        self.assertTrue((self.etc / "jobs/backup.toml").is_file())
+
     def run_undo(self, pattern):
         undo = max(self.state.glob(pattern))
         result = subprocess.run(["bash", str(undo), "--yes"], env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin",
@@ -744,6 +788,72 @@ rows = {rows}
         out = self.run_native("door", "add", narrowed, "--replace", expected=1, installed=True)
         self.assertIn("second-reader", out)
         self.assertEqual(self.host_files(), before)
+
+    def list_address(self, *cidrs):
+        site = self.etc / "site.toml"
+        site.write_text(site.read_text().partition("\n[network]")[0] + f"\n[network]\nlan_cidrs = {json.dumps(cidrs)}\n")
+
+    def test_plain_http_needs_a_listed_address_for_a_new_and_a_replaced_door(self):
+        self.run_native("install", "--gateway", self.gateway)
+        self.list_address("10.20.0.5/32")
+
+        def refused(*args):
+            before = self.host_files()
+            unlisted = self.door_file(upstream="http://10.30.0.5:3000")
+            self.assertIn("lan_cidrs", self.run_native("door", "add", unlisted, *args, expected=1, installed=True))
+            self.assertEqual(self.host_files(), before)
+
+        refused()
+        listed = self.door_file(upstream="http://10.20.0.5:3000")
+        self.assertIn("unencrypted", self.run_native("door", "add", listed, installed=True))
+        refused("--replace")
+
+    def test_an_undo_does_not_put_back_plain_http_to_an_address_no_longer_listed(self):
+        self.run_native("install", "--gateway", self.gateway)
+        self.list_address("10.20.0.5/32")
+        self.run_native("door", "add", self.door_file(upstream="http://10.20.0.5:3000"), installed=True)
+        time.sleep(1)       # undo names have the time in seconds
+        out = self.run_native("door", "add", self.door_file(address="192.0.2.20"), "--replace", installed=True)
+        self.assertIn("always connect to 192.0.2.20", out)
+        self.list_address()
+        before = self.host_files()
+        undo = max(self.state.glob("undo-native-door-add-reports-*.sh"))
+        result = subprocess.run(["bash", str(undo), "--yes"], env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin",
+                                "NATIVE_SIM_PY": sys.executable, "SIMULATE": "1", "ROOT": str(self.root)},
+                                capture_output=True, text=True, timeout=8)
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("lan_cidrs", result.stderr)
+        self.assertEqual(self.host_files(), before)
+
+    def test_every_new_and_replaced_job_in_a_run_needs_a_trusted_code_folder(self):
+        self.install_with_site(SITE)
+        script = self.root / "usr/local/lib/site-code/run.py"
+        script.parent.mkdir()
+        script.write_text("pass\n")
+        plain, privileged = self.root.parent / "plain.toml", self.root.parent / "backup.toml"
+        plain.write_text('schema = 1\nclass = "plain-job"\nuid = 20051\ncommand = ["/usr/bin/true"]\n')
+        privileged.write_text('''schema = 1
+class = "backup"
+uid = 20042
+command = ["/usr/bin/python3", "-I", "/usr/local/lib/site-code/run.py"]
+
+[sandbox]
+read_everything = true
+private_network = false
+ip_address_allow = ["192.0.2.7"]
+''')
+
+        def refused(*args):
+            script.chmod(0o666)
+            before = self.host_files()
+            out = self.run_native("klass", "add", plain, privileged, *args, expected=1, installed=True)
+            self.assertIn("run.py: must be a", out)
+            self.assertEqual(self.host_files(), before)
+            script.chmod(0o644)
+
+        refused()
+        self.run_native("klass", "add", plain, privileged, installed=True)
+        refused("--replace")
 
     def test_several_doors_and_jobs_restart_the_services_once_doors_first(self):
         self.run_native("install", "--gateway", self.gateway)

@@ -117,12 +117,16 @@ def test_class(name):
                 raise SystemExit(f"door {name} TEST returned HTTP {status}; expected {test['expect']}")
 
 
-def check_installed(root):
-    """Refuse a set of jobs and doors in which a job's grant does not fit its door."""
+def check_installed(root, restored):
+    """Refuse a set of jobs and doors in which a job's grant does not fit its door, or in which a door an undo puts
+    back is one that `door add` would refuse now."""
+    from cli.door import Host, Pipeline
     from cli.klass import check_grants
     manifests, catalog, _ = load_installed(root)
     for manifest in manifests.values():
         check_grants(manifest, catalog)
+    for name in catalog.keys() & set(restored):
+        Pipeline(Host(config.site(), root), "").check_upstream(catalog[name])
 
 
 def check_site(path, operator):
@@ -145,7 +149,9 @@ def main():
     render = actions.add_parser("render")
     render.add_argument("--root", default="")
     render.add_argument("--leaving", action="append", default=[], help="a seal that may be there without a door")
-    actions.add_parser("check-installed").add_argument("--root", required=True)
+    installed = actions.add_parser("check-installed")
+    installed.add_argument("--root", required=True)
+    installed.add_argument("restored", nargs="*")
     test_doors = actions.add_parser("test-doors")
     test_doors.add_argument("--root", default="")
     test_doors.add_argument("names", nargs="+")
@@ -167,7 +173,7 @@ def main():
         from cli import door
         try:
             if args.action == "check-installed":
-                check_installed(args.root)
+                check_installed(args.root, args.restored)
             elif args.action == "test-doors":
                 catalog = doors.load_dir(doors.doors_dir(args.root), trusted=not args.root)
                 for name in args.names:
