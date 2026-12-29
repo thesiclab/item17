@@ -117,9 +117,12 @@ def _operator_uid() -> int | None:
     return _uid(config.site().operator)
 
 
-def _approval_digest(name: str, row_id: str, revision: str, claims: dict, req: Request, headers: dict) -> str:
-    envelope = [name, row_id, revision, claims["sub"], claims["uid"], req.method, req.target,
-                headers, hashlib.sha256(req.body).hexdigest()]
+def _approval_digest(name: str, row: doors.DoorRow, revision: str, claims: dict, req: Request, headers: dict) -> str:
+    body = req.body
+    if row.tier != "free":
+        body, headers = request_rules.approved_part(row.rules, body, headers)
+    envelope = [name, row.id, revision, claims["sub"], claims["uid"], req.method, req.target,
+                headers, hashlib.sha256(body).hexdigest()]
     return hashlib.sha256(json.dumps(envelope, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
@@ -316,11 +319,15 @@ class Gate:
                                                 else None) or "2023-06-01"
                 if "anthropic-beta" not in hop and (beta := req.header("anthropic-beta")) is not None:
                     headers["anthropic-beta"] = beta
+            card = {}
             if row.rules is not None:
                 try:
-                    request_rules.check(row.rules, req, headers, read)
+                    calls, given = request_rules.check(row.rules, req, headers, read)
                 except HttpError as e:
                     raise HttpError(e.status, f"door {door.name}, row {row.id}: {e.msg}") from None
+                if row.tier != "free":
+                    shown = request_rules.card(row.rules, given, req.query)
+                    card = {key: value for key, value in (("calls", calls), ("shown", shown)) if value}
             params = claims["tctx"][door.name]["params"]
             if door.upstream.startswith("unix:"):
                 # Local adapters learn who called and the authenticated parameters, never the pass itself.
@@ -331,8 +338,8 @@ class Gate:
             replay = None if APPROVAL_HEADER.lower() in hop else req.header(APPROVAL_HEADER)
             try:
                 result = door_wire.decide((row.id, row.tier), claims["sub"],
-                                          _approval_digest(door.name, row.id, revision, claims, req, headers),
-                                          approval=replay, summary=f"{req.method} {req.path}")
+                                          _approval_digest(door.name, row, revision, claims, req, headers),
+                                          approval=replay, summary=f"{req.method} {req.path}", **card)
             except door_wire.ProtocolError:
                 raise HttpError(403, "door approval denied or unavailable") from None
             verdict = result["verdict"]

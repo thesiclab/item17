@@ -70,6 +70,10 @@
   `docs/doors.md` ([#294](https://github.com/thesiclab/item17/issues/294)).
 - A door row's `rules` can allow named root fields of a GraphQL query or mutation. See `docs/doors.md`
   ([#294](https://github.com/thesiclab/item17/issues/294)).
+- The approval card names the tool, method or GraphQL fields a request calls, and `show` in a door row's `rules` lists
+  the fields whose values it shows. An approval for an MCP or JSON-RPC call still fits when the client sends the same
+  call again with a new `id`. See `docs/doors.md` and `docs/approve.md`
+  ([#294](https://github.com/thesiclab/item17/issues/294)).
 
 ## 0.4.0 (2026-12-22)
 

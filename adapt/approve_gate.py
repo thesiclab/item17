@@ -42,7 +42,7 @@ from adapt.approve_gate_exec import parse_gate_state, read_gate_file  # noqa: E4
 from common import approve_canon as canon  # noqa: E402
 from common import approve_enroll as enroll  # noqa: E402
 from common import approve_verify as av  # noqa: E402
-from common import config, doors, paths  # noqa: E402
+from common import config, doors, paths, request_rules  # noqa: E402
 from common import tiers as tiersmod  # noqa: E402
 from common import tiers_decide  # noqa: E402
 from common.log import Log  # noqa: E402
@@ -83,6 +83,7 @@ WEB_OPS = ("reviews", "pending", "state", "status", "approvers", "tiers", "windo
            "push/off/begin", "push/off/finish")
 PUSH_OPS = ("push/poll", "push/off")      # the alert sender (adapt/approve_push.py): no operation that approves
 TEXT_MAX = 120
+CALLS_CHARS = 150                  # tool, method or GraphQL field names in a card's first line
 WAITING_MAX = 50
 WINDOW_ENTRY = "window"
 
@@ -126,6 +127,11 @@ def ts14(t: float) -> str:
 
 def printable(s, cap: int) -> str:
     return " ".join("".join(c if c.isprintable() else " " for c in str(s)).split())[:cap]
+
+
+def call_text(calls: list) -> str:
+    text = ", ".join(calls)
+    return text if len(text) <= CALLS_CHARS else f"{text[:CALLS_CHARS]}... ({len(calls)} in all)"
 
 
 def check_state(d) -> dict:
@@ -919,7 +925,7 @@ class Gate:
         return read_window(self.window_path, self.lockup_path, self.owner, self.now())
 
     def decide(self, msg: dict, peer: int) -> dict:
-        if set(msg) != {"v", "op", "row", "tier", "caller", "args_sha256", "approval", "summary"}:
+        if set(msg) - {"calls", "shown"} != {"v", "op", "row", "tier", "caller", "args_sha256", "approval", "summary"}:
             raise Bad("bad_shape", "decision keys")
         action, tier, caller = msg["row"], msg["tier"], msg["caller"]
         digest, approval, summary = msg["args_sha256"], msg["approval"], msg["summary"]
@@ -934,6 +940,14 @@ class Gate:
         if match is None:
             raise Bad("not_eligible", "door row changed or is not installed")
         door, row = match
+        calls, shown = msg.get("calls", []), msg.get("shown", [])
+        # A name must be one the row lists, so a caller cannot put its own words in the first line.
+        if calls and not (isinstance(calls, list) and all(isinstance(c, str) for c in calls)
+                          and set(calls) <= request_rules.call_names(row.rules)):
+            raise Bad("bad_shape", "calls")
+        if shown and not (isinstance(shown, list) and len(shown) <= av.SUMMARY_LINES - 2 and "show" in (row.rules or {})
+                          and all(av._printable(x, 1, av.SUMMARY_CHARS) and x.isascii() for x in shown)):
+            raise Bad("bad_shape", "shown")
         actions = [action]
         allow = {"v": 1, "ok": True, "verdict": "allow"}
         with self.lock:
@@ -971,12 +985,13 @@ class Gate:
                              or (r["state"] == "done" and self._touch_live(rid, r, now)))):
                     break
             else:
-                # Display only the declared row path, never an untrusted URL or its query.
+                # Display the declared row path, never an untrusted URL or its query, and only the fields the row shows.
                 method = (summary or "").partition(" ")[0]
                 methods = method if method in row.methods else ", ".join(row.methods)
-                title = printable(f"{methods} {row.path}", av.SUMMARY_CHARS)
+                called = f": {call_text(calls)}" if calls else ""
+                title = printable(f"{methods} {row.path}", av.SUMMARY_CHARS - len(called)) + called
                 subject = {"action": action, "actions": actions, "args_sha256": digest, "door": door,
-                           "summary": [title, printable(caller, av.SUMMARY_CHARS)]}
+                           "summary": [title, printable(caller, av.SUMMARY_CHARS), *shown]}
                 rid, r = self._new("touch", subject, title, door=door, tier=tier, args_sha256=digest,
                                    actions=actions, caller=caller, peer=peer)
                 if r["subject"] != subject or r["peer"] != peer or r["caller"] != caller or r["tier"] != tier:

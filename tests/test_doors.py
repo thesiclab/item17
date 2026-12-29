@@ -99,9 +99,22 @@ class DoorV2(unittest.TestCase):
             with_rules({"query": {"a": {"in": ["1"]}}}), with_rules({"query": {"a": {"in": ["2"]}}}))}
         self.assertEqual(len(versions), 5)
 
-    def test_rules_that_are_not_enforced_yet_are_refused(self):
-        with self.assertRaisesRegex(doors.DoorError, "show is not supported yet"):
-            with_rules({"show": ["a"]})
+    def test_show_names_fields_of_a_body_the_gate_reads(self):
+        fields = {"fields": {"title": {"text": 9}, "note": {"text": 9, "optional": True}}}
+        rpc = {"rpc": {"methods": ["get", "make"], "params": {"get": {"fields": {}}, "make": fields}}}
+        for body in ({"json": fields}, rpc, {"mcp": {"tools": ["make"], "arguments": {"make": fields}}}):
+            with self.subTest(body=body):
+                with_rules({"body": body, "show": ["title", "note"]})
+                for show in (["other"], [], "title", None, ["title", "title"], [1], ["a b"], ["\u00e9"]):
+                    with self.subTest(show=show), self.assertRaisesRegex(doors.DoorError, "show"):
+                        with_rules({"body": body, "show": show})
+        anything = {"json": {"any": True}}
+        with_rules({"body": anything, "show": [f"f{i}" for i in range(8)]})
+        for rules in ({}, {"body": "any"}, {"body": {"graphql": {"query": ["a"]}}}, {"body": {"json": {"text": 9}}}):
+            with self.subTest(rules=rules), self.assertRaisesRegex(doors.DoorError, "show"):
+                with_rules({**rules, "show": ["a"]})
+        with self.assertRaisesRegex(doors.DoorError, "show"):
+            with_rules({"body": anything, "show": [f"f{i}" for i in range(9)]})
 
     def test_malformed_rules_are_refused(self):
         def field(value):

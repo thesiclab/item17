@@ -42,10 +42,11 @@ class Base(unittest.TestCase):
             self.enterContext(mock.patch.object(enroll, name, getattr(self.fe, name)))
         self.state_path = os.path.join(self.w.root, "state.json")
         self.rows = dict(ROW_TIERS)
+        self.rules = {}
         self.g = self.gate()
 
     def catalog(self):
-        rows = [SimpleNamespace(id=name, tier=tier, methods=("POST",), path="/reports")
+        rows = [SimpleNamespace(id=name, tier=tier, methods=("POST",), path="/reports", rules=self.rules.get(name))
                 for name, tier in self.rows.items()]
         return {"reports": SimpleNamespace(rows=rows, tier_rows=lambda: [
             {"id": r.id, "area": "door reports", "action": r.id, "what": "POST /reports", "tier": r.tier,
@@ -579,6 +580,41 @@ class Reviews(Base):
             stored = f.read()
         for out in (canon.canonical(pending), canon.canonical(begun), canon.canonical(rec), stored):
             self.assertNotIn(secret.encode(), out)
+
+    def summary(self, rid):
+        begun = self.ok(self.op("begin", {"request": rid}, 0))
+        return canon.parse(canon.b64u_decode(begun["record_b64u"]))["subject"]["summary"]
+
+    def test_card_names_the_call_and_signs_the_shown_lines(self):
+        self.rules["reports-create"] = {"body": {"mcp": {"tools": ["make", "drop"]}}, "show": ["n"]}
+        rid = self.door({**decide_msg("reports-create"), "calls": ["make"], "shown": ['n = "Week 3"']})["request"]
+        card, = self.ok(self.op("reviews"))["reviews"]
+        self.assertEqual(card["operation"], "reports-create: POST /reports: make")
+        self.assertEqual(self.summary(rid), ["POST /reports: make", "session:operator", 'n = "Week 3"'])
+
+    def test_card_refuses_words_the_row_does_not_allow(self):
+        call = {"body": {"mcp": {"tools": ["make"]}}}
+        for rules, extra in (
+            (call, {"calls": ["other"]}), (call, {"calls": ["make", "other"]}), (call, {"calls": "make"}),
+            (call, {"calls": [["make"]]}), (None, {"calls": ["make"]}), ({"body": "any"}, {"calls": ["make"]}),
+            (call, {"shown": ["n = 1"]}), (None, {"shown": ["n = 1"]}),
+            *(({**call, "show": ["n"]}, {"shown": shown}) for shown in (
+                "n = 1", [1], [""], ["a\nb"], ["\u202e"], ["\u00e9"], ["x" * 301], ["x"] * 11)),
+        ):
+            self.rules["reports-create"] = rules
+            with self.subTest(rules=rules, extra=extra):
+                self.refused("bad_shape", self.door({**decide_msg("reports-create"), **extra}))
+        self.assertEqual(self.ok(self.op("reviews"))["reviews"], [])
+
+    def test_the_largest_card_can_be_approved(self):
+        names = [f"tool-{i:03}" for i in range(200)]
+        self.rules["reports-create"] = {"body": {"graphql": {"query": names}}, "show": ["n"]}
+        rid = self.door({**decide_msg("reports-create"), "calls": names, "shown": ["\\" * 300] * 10})["request"]
+        title, *_ = lines = self.summary(rid)
+        self.assertEqual(len(lines), 12)
+        self.assertTrue(title.endswith("... (200 in all)") and len(title) <= 300, title)
+        self.ok(self.approve(rid))
+        self.assertEqual(self.door(decide_msg("reports-create", approval=rid))["verdict"], "allow")
 
     def test_with_the_window_open_window_items_are_not_cards(self):
         self.door(decide_msg("reports-window"))

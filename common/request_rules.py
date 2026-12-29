@@ -18,7 +18,8 @@ READ_BYTES = 8 * 1024 * 1024  # the largest body the gate reads as JSON
 DEPTH = 64
 MATCH_LENGTH = 4096  # the longest text a `match` can accept
 MATCH_STEPS = 128  # the most steps a `match` may need per character, so its cost grows with the body and not faster
-KEYS = {"max_bytes", "no_secrets", "query", "headers", "body"}
+KEYS = {"max_bytes", "no_secrets", "query", "headers", "body", "show"}
+SHOW_MAX, LINE_CHARS = 8, 300  # fields on an approval card, and characters in each of its lines
 # The body kinds that are JSON-RPC calls: the keys for the allowed names and for the rules of their arguments.
 CALLS = {"mcp": ("tools", "arguments"), "rpc": ("methods", "params")}
 HANDSHAKE = ("initialize", "notifications/initialized", "ping", "tools/list", "server/discover")
@@ -35,6 +36,7 @@ PART = re.compile(r"(?:\[\^?(?:\\[^\w\s]|[^\\\[\]^])+\]|\\[^\w\s]|[^\\\[\](){}.*
 JSON_TYPE = re.compile(r'application/json(-rpc)?(?:[ \t]*;[ \t]*charset=(?:utf-8|"utf-8"))?', re.IGNORECASE)
 WHOLE = re.compile(r"0|-?[1-9][0-9]{0,18}")
 PLAIN_NAME = re.compile(r"[A-Za-z0-9_.-]{1,40}")
+BLANK = re.compile(r"[ \t\r\n]*")
 
 
 class RuleError(ValueError):
@@ -48,8 +50,6 @@ def validate(rules, auth, max_body: int) -> None:
     """`auth` is the door's DoorAuth and `max_body` its upload limit."""
     if not isinstance(rules, dict):
         raise RuleError("expected an object")
-    if "show" in rules:
-        raise RuleError("show is not supported yet")
     if unknown := set(rules) - KEYS:
         raise RuleError(f"unknown key {min(unknown)!r}; expected {', '.join(sorted(KEYS))}")
     body = rules.get("body")
@@ -67,6 +67,8 @@ def validate(rules, auth, max_body: int) -> None:
             _value(value, "body")
         else:
             raise RuleError(f"body: unknown kind {kind!r}")
+    if "show" in rules:
+        _show(rules)
     limit = max_body if body == "any" else READ_BYTES
     size = rules.get("max_bytes", DEFAULT_BYTES)
     if type(size) is not int or not 1 <= size <= limit:
@@ -88,6 +90,19 @@ def validate(rules, auth, max_body: int) -> None:
             raise RuleError(f"headers.{name}: Item 17 sets this header itself")
         if name == (auth.header or "").lower() or name == "authorization" and auth.type != "none":
             raise RuleError(f"headers.{name}: the door's credential goes there")
+
+
+def _show(rules: dict) -> None:
+    show, kind = rules["show"], _kind(rules)
+    if kind != "json" and kind not in CALLS:
+        raise RuleError("show: needs a json, mcp or rpc body")
+    if (not isinstance(show, list) or not 1 <= len(show) <= SHOW_MAX
+            or not all(isinstance(n, str) and PLAIN_NAME.fullmatch(n) for n in show) or len(set(show)) != len(show)):
+        raise RuleError(f"show: expected 1 to {SHOW_MAX} different field names of at most 40 letters, digits, _ . or -")
+    values = [rules["body"]["json"]] if kind == "json" else _calls(rules).values()
+    for name in show:
+        if not any("any" in v or "more" in v or name in v.get("fields", ()) for v in values):
+            raise RuleError(f"show: the body has no field {name}")
 
 
 def _named_calls(kind: str, body) -> None:
@@ -258,9 +273,11 @@ def choose(rows, req: Request):
     raise HttpError(403, "the fields of this document belong to different rows; send them separately")
 
 
-def check(rules: dict, req: Request, headers: dict[str, str], read: tuple[object, str] | None = None) -> None:
+def check(rules: dict, req: Request, headers: dict[str, str],
+          read: tuple[object, str] | None = None) -> tuple[list[str], object]:
     """Raise HttpError unless the row's rules allow the request. `headers` are the ones the gate will send on, and
-    `read` is the body when `choose` read it."""
+    `read` is the body when `choose` read it. Returns the tool, method or GraphQL fields the request calls, and the
+    arguments or JSON body that `card` can show."""
     if len(req.body) > max_bytes(rules):
         raise HttpError(413, "body too large")
     query, body, no_secrets = rules.get("query", {}), rules.get("body"), "no_secrets" in rules
@@ -288,20 +305,91 @@ def check(rules: dict, req: Request, headers: dict[str, str], read: tuple[object
             _refuse_secrets(texts, "body")
         if kind == "json":
             _check_value(_ready(body["json"]), doc, "body")
-        elif kind == "graphql":
+            return [], doc
+        if kind == "graphql":
             fields, texts = _graphql(doc)
             if no_secrets:
                 _refuse_secrets(texts, "body.query")
             if unlisted := fields - _calls(rules).keys():
                 raise _unlisted(*min(unlisted))
-        else:
-            what, name, given, where = _call(kind, doc)
-            rule = _calls(rules).get((what, name))
-            if rule is None:
-                raise _unlisted(what, name)
-            _check_value(_ready(rule), given, where)
-            if kind == "mcp":
-                _check_mcp_headers(headers, doc["method"], name if what == "tool" else None)
+            return sorted(name for _, name in fields), None
+        what, name, given, where = _call(kind, doc)
+        rule = _calls(rules).get((what, name))
+        if rule is None:
+            raise _unlisted(what, name)
+        _check_value(_ready(rule), given, where)
+        if kind == "mcp":
+            _check_mcp_headers(headers, doc["method"], name if what == "tool" else None)
+        return [name], given
+    return [], None
+
+
+def call_names(rules: dict | None) -> set[str]:
+    """Every name that `check` can return for this row."""
+    return {name for _, name in _calls(rules)} if rules and _kind(rules) in (*CALLS, "graphql") else set()
+
+
+def card(rules: dict, given, query: str) -> list[str]:
+    """The lines an approval card shows for a row with `show`: ASCII only, and a text always in quotes with its own
+    quotes escaped, so a value cannot look like the card's own words. What is cut or left out is stated."""
+    if "show" not in rules:
+        return []
+    lines = []
+    if isinstance(given, dict):
+        lines = [_card_line(name, given[name]) for name in rules["show"] if name in given]
+        if hidden := len(given) - len(lines):
+            lines.append(f"{hidden} more field{'s' if hidden > 1 else ''}, not shown")
+    elif given is not None:
+        lines.append("The arguments have no field names and are not shown")
+    if query:
+        lines.append("The URL has a query, not shown")
+    return lines
+
+
+def _card_line(name: str, value) -> str:
+    text = json.dumps(value).replace("\x7f", "\\u007f")
+    if what := secret_shaped(_read_json(text.encode())[1]):
+        return f"{name} = (not shown, it looks like {what})"
+    line = f"{name} = {text}"
+    if len(line) <= LINE_CHARS:
+        return line
+    quote, size = ('"', len(value)) if isinstance(value, str) else ("", len(text))
+    end = f"...{quote} (cut, {size:,} characters in all)"
+    return line[:LINE_CHARS - len(end)] + end
+
+
+def approved_part(rules: dict | None, body: bytes | bytearray, headers: dict[str, str]) -> tuple[bytes, dict]:
+    """The body and headers an approval covers, for a request that passed `check`. That is all of them, except what an
+    MCP or JSON-RPC client changes when it sends the same call again: the id, and for MCP also _meta and the session.
+    Every other value counts with its exact text."""
+    kind = _kind(rules) if rules is not None else None
+    if kind not in CALLS:
+        return body, headers
+    fields = _members(body.decode())
+    fields.pop("id", None)
+    if kind == "mcp":
+        headers = {name: value for name, value in headers.items() if name != MCP_SESSION}
+        if fields.get("params", "").startswith("{"):
+            fields["params"] = _members(fields["params"])
+            fields["params"].pop("_meta", None)
+    return json.dumps(fields).encode(), headers
+
+
+def _members(text: str) -> dict[str, str]:
+    """The fields of a valid JSON object, each with the exact text of its value."""
+    def skip(at: int) -> int:
+        return BLANK.match(text, at).end()
+
+    decode, fields, at = json.JSONDecoder().raw_decode, {}, skip(text.index("{") + 1)
+    while text[at] != "}":
+        name, at = decode(text, at)
+        start = skip(text.index(":", at) + 1)
+        end = decode(text, start)[1]
+        fields[name] = text[start:end]
+        at = skip(end)
+        if text[at] == ",":
+            at = skip(at + 1)
+    return fields
 
 
 def _plain(name: str) -> bool:

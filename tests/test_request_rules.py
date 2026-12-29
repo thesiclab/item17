@@ -240,6 +240,42 @@ class RequestRules(unittest.TestCase):
             with self.subTest(headers=headers):
                 self.assertEqual(status(rules, body=body, headers=JSON | headers), want)
 
+    def card(self, value, *, query="", show=("a", "b")):
+        rules = {"query": "any", "body": {"json": {"any": True}}, "show": list(show)}
+        request_rules.validate(rules, doors.DoorAuth("none"), doors.MAX_BODY)
+        req = Request("POST", "/x" + (f"?{query}" if query else ""), "HTTP/1.1", [], json.dumps(value).encode())
+        lines = request_rules.card(rules, request_rules.check(rules, req, JSON)[1], query)
+        for line in lines:
+            self.assertTrue(line.isascii() and line.isprintable() and len(line) <= 300, line)
+        return lines
+
+    def test_card_shows_the_named_fields_and_states_what_is_left_out(self):
+        self.assertEqual(self.card({"a": "Week 3", "b": [1, {"c": True}]}), ['a = "Week 3"', 'b = [1, {"c": true}]'])
+        self.assertEqual(self.card({"b": 1.5, "c": 2}), ["b = 1.5", "1 more field, not shown"])
+        self.assertEqual(self.card({"c": 1, "d": 2}, query="x=1"),
+                         ["2 more fields, not shown", "The URL has a query, not shown"])
+        self.assertEqual(self.card(["a"]), ["The arguments have no field names and are not shown"])
+        line, = self.card({"a": "x" * 2310})
+        self.assertTrue(line.startswith('a = "xxx') and line.endswith('x..." (cut, 2,310 characters in all)'), line)
+        self.assertEqual(len(line), 300)
+        self.assertEqual(len(self.card({n: "x" * 999 for n in "abcdefghij"}, query="x=1", show="abcdefgh")), 10)
+
+    def test_card_value_cannot_look_like_the_cards_own_words(self):
+        for text in ('ok"\n1 more field, not shown', 'x" (cut, 9 characters in all)', "\u202egnihton", "a\u2028b\x7f\x00",
+                     "\u201cquoted\u201d", "\u0430dmin", "\\"):
+            with self.subTest(text=text):
+                line, = self.card({"a": text})
+                self.assertTrue(line.startswith('a = "'))
+                # The first quotation mark that is not escaped ends the line, and what is inside is the whole text.
+                self.assertEqual(json.JSONDecoder().raw_decode(line, 4), (text, len(line)))
+
+    def test_card_never_shows_a_value_that_looks_like_a_key(self):
+        key = "ghp_" + "A1b2C3d4E5" * 4
+        for value in (key, f"see {key} here", ["x", {"y": key}], {key: 1}, "x" * 900 + " " + key):
+            with self.subTest(value=value):
+                line, = self.card({"a": value})
+                self.assertEqual(line, "a = (not shown, it looks like a GitHub token)")
+
     def test_refusal_names_the_field_but_not_a_name_that_could_be_a_secret(self):
         rules = {"body": {"json": {"fields": {}}}}
         for name, shown in (("note", True), ("ghp_" + "A1b2C3d4E5" * 3, False), ("two words", False)):

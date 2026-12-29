@@ -57,6 +57,7 @@ Every key is optional. `"rules": {}` allows no query and no body.
 | `query` | Named fields, or `"any"` | no query allowed |
 | `headers` | More headers to pass on, by lower-case name, each with an allowed value. Not the credential's header, `Host`, length, connection or Item 17 headers. `authorization` only with `auth.type` `none`. The Kubernetes workload relay passes on only `Content-Type` and `Accept`: a row that requires another listed header refuses workloads, and an optional one is dropped | only the usual headers pass |
 | `body` | `{"json": <allowed value>}`, `{"mcp": {...}}` or `{"rpc": {...}}` (see [MCP and JSON-RPC](#mcp-and-json-rpc)), `{"graphql": {...}}` (see [GraphQL](#graphql)), or `"any"`, which checks only the size | no body allowed |
+| `show` | 1 to 8 field names whose values the approval card shows, see [The approval card](#the-approval-card) | the card shows no values |
 
 | Allowed value | Accepts |
 | --- | --- |
@@ -81,7 +82,7 @@ The gate also refuses content that a service could read in a second way:
 
 `no_secrets` knows common key formats and long strings of letters and digits. It is a safety net, not proof that a request holds no secret.
 
-`door add` refuses rules it does not know. `show` is not supported yet. Job files cannot narrow a door's rules yet either; a `rules` key under `[routes.<door>]` is refused.
+`door add` refuses rules it does not know. Job files cannot narrow a door's rules yet either; a `rules` key under `[routes.<door>]` is refused.
 
 A version of Item 17 without request rules cannot read a door file that has them, and then no door works. Remove those doors before you go back to an older version.
 
@@ -114,6 +115,25 @@ A version of Item 17 without request rules cannot read a door file that has them
 - The body is a JSON object with `query`, and optionally `variables` and `operationName`. Any other field, such as `extensions` for a stored query, and a JSON array of requests are refused. A row with this body cannot allow a URL `query`, because some services take the document from there.
 - A document has one operation, at most 65536 characters, 10000 parts (names, values and marks) and 40 levels.
 - The gate refuses a document that a service could read in a second way: the same argument, variable or fragment twice, a missing fragment, a control character or unusual line break, and a block string (`"""`) with a quotation mark in it. Send such text in `variables`.
+
+### The approval card
+
+For a `window` or `touch` row with an `mcp`, `rpc` or `graphql` body, the first line of the card names the tool, method or GraphQL fields. `show` adds values, for example `"show": ["account_id", "code"]`:
+
+```text
+reports-create: POST /mcp: create_report
+session:operator
+title = "Week 3"
+code = "async () => { ..." (cut, 2,310 characters in all)
+1 more field, not shown
+```
+
+- `show` names top-level fields of a `json` body, of a tool's `arguments` or of a method's `params`. It does not work with a `graphql` or `"any"` body.
+- A text is always in quotes. A quotation mark, a line break and every character outside ASCII appear as a code, such as `\"`, `\n` or `\u00e9`, so a value cannot look like the card's own words.
+- A line has at most 300 characters. The card says when a value is cut, how many fields it does not show, and that the URL has a query.
+- A value that looks like a key is not shown. That check knows common key formats only, so leave out fields that can hold a password. The approval service keeps shown values in its state file after the request ends.
+
+What an approval covers is described in [Approvals](approve.md).
 
 ### Several rows on one path
 
