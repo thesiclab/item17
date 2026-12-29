@@ -52,6 +52,7 @@ RUN_LIMIT_S = 30 * 60
 NAME_MAX, WHY_MAX = 80, 240  # each fits one summary line with its label
 OUTPUT_MAX = 1024 * 1024
 SUMMARY_BYTES = 8 * 1024     # as JSON; the approval messages around it stop at 16 KiB
+ASK_MAX = 1024 * 1024        # a root/ask with its document, as JSON: the approval service's own limit for root
 TAIL_LINES, TAIL_BYTES = 20, 4096
 RUNS_SHOWN = 20
 REVIEWER = "script-review"
@@ -82,8 +83,12 @@ class Refused(Exception):
         self.status = status
 
 
+def flat(text: str) -> str:
+    return " ".join("".join(c if c.isprintable() else " " for c in text).split())
+
+
 def one_line(text: str) -> str:
-    text = " ".join("".join(c if c.isprintable() else " " for c in text).split())
+    text = flat(text)
     return text if len(text) <= av.SUMMARY_CHARS else PART_CODE_RE.sub("", text[:av.SUMMARY_CHARS - 1]) + "…"
 
 
@@ -292,16 +297,26 @@ class Runner:
 
     # -------------------------------------------------------------- the touch
 
-    def _call(self, op: str, body: dict) -> dict:
+    def _call(self, op: str, body: dict, **limit) -> dict:
         try:
             return wire.exchange(self.approve_socket, {"v": 1, "op": op, "body": body},
-                                 expected_uid=self.approve_uid, timeout=30)
+                                 expected_uid=self.approve_uid, timeout=30, **limit)
         except (OSError, ValueError) as e:
             return {"ok": False, "reason": f"no answer from the approval service ({type(e).__name__})", "down": True}
 
-    def _digest(self, rec: dict, step: str, b: dict) -> str:
-        return canon.sha256_hex(canon.canonical({"v": 1, "action": ACTIONS[step], "host": self.host,
-                                                 "run": rec["run"], "script": b["script"], "undo": b["undo"]}))
+    def _document(self, rec: dict, step: str, b: dict) -> str:
+        """What the approval page shows and the approval covers. The run id is random and newer than the bundle, so
+        no text in the bundle can pose as a heading. The bundle's hash covers its exact bytes."""
+        review, mark = rec["review"], f"===== {rec['run']}"
+        findings = [f"Finding {i}: {flat(coded(f))}" for i, f in enumerate(review["findings"], 1)] or ["No findings"]
+        return "\n".join([
+            f"Run the {step} below once, as root, on {self.host}.",
+            f"Every heading starts with {mark}",
+            f"Bundle SHA-256: {rec['bundle']}",
+            f"The agent calls it {quoted(b['name'])}",
+            f"The agent's reason: {quoted(b['why'])}",
+            f"{mark} REVIEW: {review['verdict']}, risk {review['risk']}", flat(coded(review["what"])), *findings,
+            f"{mark} SCRIPT", b["script"], f"{mark} UNDO", b["undo"], f"{mark} END"])
 
     def _summary(self, rec: dict, step: str, b: dict) -> list[str]:
         """The desk shows only the first line, and cuts it at the end: the runner's own facts come first."""
@@ -328,8 +343,9 @@ class Runner:
             b = self._bundle(rec)
         except (OSError, ValueError) as e:
             return self._refuse(rec, step, str(e))
-        a = self._call("root/ask", {"action": ACTIONS[step], "args_sha256": self._digest(rec, step, b),
-                                    "summary": self._summary(rec, step, b)})
+        text = self._document(rec, step, b)
+        a = self._call("root/ask", {"action": ACTIONS[step], "args_sha256": canon.sha256_hex(text.encode()),
+                                    "summary": self._summary(rec, step, b), "text": text}, limit=ASK_MAX)
         if a.get("ok") is not True or not isinstance(a.get("request"), str):
             return self._refuse(rec, step, f"could not ask for the touch: {a.get('reason')}")
         self._set(rec, step, state="waiting", request=a["request"])
@@ -357,7 +373,8 @@ class Runner:
         save(code, b[step].encode())
         save(output, b"")
         rec = self._set(rec, step, state="starting", started=int(self.clock()))
-        a = self._call("root/use", {"request": rec[step]["request"], "args_sha256": self._digest(rec, step, b)})
+        digest = canon.sha256_hex(self._document(rec, step, b).encode())
+        a = self._call("root/use", {"request": rec[step]["request"], "args_sha256": digest})
         if a.get("ok") is not True:
             text = f" ({a['text']})" if a.get("text") else ""
             return self._refuse(rec, step, f"the approval was not spent: {a.get('reason')}{text}")

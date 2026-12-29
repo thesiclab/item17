@@ -11,6 +11,7 @@ import ipaddress
 import json
 import os
 import re
+import stat
 import tomllib
 from dataclasses import dataclass, field
 from typing import Any
@@ -673,9 +674,9 @@ def _no_control_chars(v: Any, path: str) -> None:
             _no_control_chars(x, f"{path}[{i}]")
 
 
-def _under_code_prefix(path: str) -> bool:
-    """path names a file under the root-owned framework tree, as written and once every link is resolved."""
-    prefix = _v('READ_EVERYTHING_CODE_PREFIX')
+def _under_code_prefix(path: str, prefix: str | None = None) -> bool:
+    """path names a file under prefix (the root-owned framework tree), as written and once every link is resolved."""
+    prefix = prefix or _v('READ_EVERYTHING_CODE_PREFIX')
     # the framework folder itself is a link to the installed version (<fw>.d/<version>): compare resolved with resolved
     real_prefix = os.path.realpath(prefix.rstrip("/")) + "/"
     return (path.startswith("/") and os.path.normpath(path) == path and path.startswith(prefix)
@@ -683,19 +684,54 @@ def _under_code_prefix(path: str) -> bool:
 
 
 def _check_framework_code(argv, where: str) -> None:
-    """A class with a privileged capability runs root-owned framework code in one of two shapes:
-    [<python>, "-I", <script under the framework tree>, args...] or [<executable under the framework tree>, args...].
+    """A class with a privileged capability runs root-owned code in one of two shapes:
+    [<python>, "-I", <script under a code tree>, args...] or [<executable under a code tree>, args...]. The code trees
+    are the framework and the site's [classes] privileged_code_dir (see check_privileged_code for its owner and modes).
     The script is the program Python runs, never a later argument: -c, -m and other options before it are refused,
     and a path with "..", "." or a link out of the tree is refused."""
     if not isinstance(argv, list) or not argv or not all(isinstance(a, str) for a in argv):
         raise ManifestError(f"{where}: a non-empty list of strings")
-    prefix = _v('READ_EVERYTHING_CODE_PREFIX')
+    prefixes = [_v('READ_EVERYTHING_CODE_PREFIX')]
+    if site_code := config.site().v("classes", "privileged_code_dir"):
+        prefixes.append(site_code + "/")
+    allowed = " or ".join(prefixes)
     if argv[0] == _v('PY'):
-        if len(argv) < 3 or argv[1] != "-I" or not _under_code_prefix(argv[2]):
-            raise ManifestError(f"{where}: expected [{_v('PY')}, -I, <script under {prefix}>, ...] "
-                                f"(root-owned framework code), not {argv[:3]}")
-    elif not _under_code_prefix(argv[0]):
-        raise ManifestError(f"{where}: expected root-owned framework code under {prefix}, not {argv[0]}")
+        if len(argv) < 3 or argv[1] != "-I" or not any(_under_code_prefix(argv[2], p) for p in prefixes):
+            raise ManifestError(f"{where}: expected [{_v('PY')}, -I, <script under {allowed}>, ...] "
+                                f"(root-owned code), not {argv[:3]}")
+    elif not any(_under_code_prefix(argv[0], p) for p in prefixes):
+        raise ManifestError(f"{where}: expected root-owned code under {allowed}, not {argv[0]}")
+
+
+def check_privileged_code(m: "Manifest", root: str = "/") -> None:
+    """When a privileged class runs code from [classes] privileged_code_dir: that folder, its parents and everything in
+    it are real folders and files that belong to root and that no one else can write to."""
+    folder = config.site().v("classes", "privileged_code_dir")
+    if not folder or not (m.read_everything or m.rotating_credential) or not any(
+            _within(a, folder) for argv in (m.command, *m.helpers.values(), m.stop_post) for a in argv):
+        return
+    owner = 0 if root == "/" else os.geteuid()      # a simulation has no root-owned files
+
+    def check(path: str) -> None:
+        st = os.lstat(path)
+        if st.st_uid != owner or st.st_mode & 0o022 or not (stat.S_ISDIR(st.st_mode) or stat.S_ISREG(st.st_mode)):
+            raise ManifestError(f"{path}: must be a file or folder (no link) that belongs to root and that no one else "
+                                "can write to ([classes] privileged_code_dir)")
+
+    def unreadable(error: OSError) -> None:
+        raise error
+
+    try:
+        path = root
+        check(path)
+        for part in folder.strip("/").split("/"):
+            path = os.path.join(path, part)
+            check(path)
+        for base, dirs, files in os.walk(path, onerror=unreadable):
+            for name in dirs + files:
+                check(os.path.join(base, name))
+    except OSError as e:
+        raise ManifestError(f"{e.filename}: {e.strerror} ([classes] privileged_code_dir)") from None
 
 
 def _agent(d, w: str, *, binds_ro, rms, publishes) -> dict:

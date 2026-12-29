@@ -43,6 +43,7 @@ CRED_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
 WORD_RE = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,40}$")
 TZ_RE = re.compile(r"^$|^[A-Za-z0-9_+-]+(/[A-Za-z0-9_+-]+){0,2}$")
 UNIT_GLOB_RE = re.compile(r"^[A-Za-z0-9@._:*-]{1,128}$")
+FAILURE_UNIT_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,99}(@%n)?\.service")
 ABS_RE = re.compile(r"^/[A-Za-z0-9._/@+*-]*$")   # "*": a glob in protected_paths
 IDENTIFIER_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
@@ -97,6 +98,8 @@ SCHEMA: dict[str, dict[str, tuple[str, Any]]] = {
         "lan_cidrs": ("cidrlist", []),
     },
     "classes": {
+        # The site's own service that systemd starts when a job fails; "@%n" passes it the failed unit's name.
+        "on_failure": ("failure_unit", ""),
         "read_everything": ("wordlist", []),
         # host paths (beyond the fixed list) a read_everything class must never see; /root is always added
         "read_everything_hidden": ("pathlist", []),
@@ -107,6 +110,8 @@ SCHEMA: dict[str, dict[str, tuple[str, Any]]] = {
         "state_binds": ("pathtable", {}),
         # Exact read-only legacy data binds for classes with release code roots (normal sandbox rules still apply).
         "release_data_binds": ("pathtable", {}),
+        # One more folder of root-owned code that classes with read_everything or a rotating credential may run.
+        "privileged_code_dir": ("path", ""),
         # Private installer owns these classes; the core parser recognizes only the listed extension keys.
         "site_managed": ("site_managed", {}),
     },
@@ -167,7 +172,7 @@ def _check(kind: str, v: Any, where: str) -> Any:
         if not isinstance(v, bool):
             bad("must be a boolean")
         return v
-    if kind in ("str", "tz", "name", "prefix", "user", "word", "path"):
+    if kind in ("str", "tz", "name", "prefix", "user", "word", "path", "failure_unit"):
         if not isinstance(v, str):
             bad("must be a string")
         if kind == "tz" and not TZ_RE.fullmatch(v):
@@ -180,6 +185,8 @@ def _check(kind: str, v: Any, where: str) -> Any:
             bad("not a user name")
         if kind == "word" and not WORD_RE.fullmatch(v):
             bad("must be a short lower-case word")
+        if kind == "failure_unit" and v and not FAILURE_UNIT_RE.fullmatch(v):
+            bad("must be a service name such as site-alert.service or site-alert@%n.service")
         if kind == "path" and v and not (ABS_RE.fullmatch(v) or (v.startswith("~") and ABS_RE.fullmatch(v[1:] or "/"))):
             bad("must be an absolute path (or start with ~)")
         return v
@@ -331,6 +338,11 @@ def parse(doc: dict, source: str = "site.toml") -> "Site":
     for folder in op["job_code_dirs"]:
         if site.holds_protected(folder):
             raise SiteError(f"{source}: operator.job_code_dirs: {folder} holds the operator's home or a path no job may bind")
+    code_dir = out["classes"]["privileged_code_dir"]
+    if code_dir and (not code_dir.startswith("/") or code_dir.startswith("//") or "*" in code_dir
+                     or os.path.normpath(code_dir) != code_dir or site.holds_protected(code_dir)):
+        raise SiteError(f"{source}: classes.privileged_code_dir: must be a normalized absolute folder that does not hold "
+                        "the operator's home or a path no job may bind")
     from common import workload
     workload.cluster(site)
     return site

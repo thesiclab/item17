@@ -1,11 +1,12 @@
+# install.sh puts the name of your Item 17 install in place of @PREFIX@.
 schema = 1
 class = "script-review"
 uid = 20081
 description = "Review one queued root script with a model and publish the verdict"
-command = ["/usr/bin/python3", "-IB", "/usr/local/lib/trailcam-scripts/jobs/script_review/review.py"]
+command = ["/usr/bin/python3", "-IB", "/usr/local/lib/@PREFIX@-scripts/jobs/script_review/review.py"]
 
 [helpers]
-test = ["/usr/bin/python3", "-IB", "/usr/local/lib/trailcam-scripts/jobs/script_review/review.py", "--test"]
+test = ["/usr/bin/python3", "-IB", "/usr/local/lib/@PREFIX@-scripts/jobs/script_review/review.py", "--test"]
 
 # The door must speak the Anthropic Messages API and list "job:script-review" in its users.
 # To use another door, change it here and in the two tables below that name it.

@@ -1,0 +1,13 @@
+# The gateway's launcher asks here for the two start checks that need root. Started and stopped with the gateway.
+[Unit]
+Description=@PREFIX_TITLE@ gateway start check
+PartOf=@PREFIX@-agw.service
+
+[Socket]
+ListenStream=/run/@PREFIX@-agw-check.sock
+SocketUser=@PREFIX@-agw
+SocketGroup=@PREFIX@-agw
+SocketMode=0600
+Accept=yes
+MaxConnections=2
+RemoveOnStop=yes

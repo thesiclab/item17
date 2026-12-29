@@ -14,7 +14,7 @@ import unittest
 from argparse import Namespace
 from unittest.mock import patch
 
-from cli import native, notice
+from cli import door, native, notice
 from common import doors, tokens
 from tests.test_doors import definition
 
@@ -32,6 +32,8 @@ enabled = true
 
 [classes]
 read_everything = ["backup"]
+on_failure = "site-alert@%n.service"
+privileged_code_dir = "/usr/local/lib/site-code"
 
 [classes.state_binds]
 sample-reader = ["/srv/state/notes"]
@@ -150,6 +152,7 @@ native.main(["install", "--help"], repo=Path.cwd())
         self.run_native("door", "add", self.definition, installed=True)
         before = tokens.door_version(doors.load_dir(installed.parent, trusted=False)["reports"])
         self.run_native("door", "remove", "reports", installed=True)
+        time.sleep(1)       # undo names have the time in seconds
         self.run_native("door", "add", self.definition, installed=True)
         after = tokens.door_version(doors.load_dir(installed.parent, trusted=False)["reports"])
         self.assertNotEqual(before, after)
@@ -157,28 +160,12 @@ native.main(["install", "--help"], repo=Path.cwd())
         self.assertNotIn(before, rule)
         self.assertIn(after, rule)
 
-    def test_door_add_confirms_and_hides_credential_on_controlling_terminal(self):
-        self.run_native("install", "--gateway", self.gateway)
-        # Use the real door pipeline and tty prompts. Only redirect host writes to the installed scratch root.
-        program = """
-import sys
-from argparse import Namespace
-from pathlib import Path
-from unittest.mock import patch
-from cli import door, native
-from common import config
-
-root, definition = map(Path, sys.argv[1:])
-site = config.load(root / "etc/trailcam/site.toml")
-args = Namespace(operation="add", file=definition, secret_fd=None)
-host = door.Host(site, str(root))
-with config.using(site), patch("cli.door.Host", return_value=host):
-    sys.exit(native.door_main(args, site, root, False))
-"""
+    def test_a_typed_credential_is_not_shown(self):
+        program = "from cli import door; print('read', len(door.read_secret('reports-reader', None)))"
         pid, tty = pty.fork()
         if pid == 0:
             os.chdir(REPO)
-            os.execv(sys.executable, [sys.executable, "-B", "-c", program, str(self.root), str(self.definition)])
+            os.execv(sys.executable, [sys.executable, "-B", "-c", program])
         output = bytearray()
         deadline = time.monotonic() + 5
 
@@ -195,39 +182,32 @@ with config.using(site), patch("cli.door.Host", return_value=host):
                 output.extend(data)
 
         try:
-            read_until(b"Go ahead? [y/N] ")
-            self.assertIn(b"Add door reports:", output)
-            os.write(tty, b"y\n")
             read_until(b"Credential for reports-reader (hidden): ")
             os.write(tty, b"test-not-a-real-credential\n")
-            read_until(b"Installed door reports.")
+            read_until(b"read 26")
             self.assertNotIn(b"test-not-a-real-credential", output)
-            self.assertTrue((self.etc / "doors/reports.json").is_file())
-            self.assertTrue((self.seals / "reports-reader").is_file())
         finally:
             os.close(tty)
             os.waitpid(pid, 0)
 
     def test_confirmed_flag_skips_the_door_question_for_root_only(self):
-        for operation, target in (("add", self.definition), ("remove", "reports")):
-            args = Namespace(operation=operation, file=target, name=target, secret_fd=None)
-            with self.subTest(operation=operation), patch("cli.door.Host"), patch("cli.native.native_state"), \
-                    patch("cli.door.Pipeline") as pipeline, \
-                    patch("cli.native.open", create=True, side_effect=OSError("asked")):
-                pipeline.return_value.check_add.return_value = False
-                change = getattr(pipeline.return_value, operation)
-                with patch.dict(os.environ):
-                    os.environ.pop("ITEM17_CONFIRMED", None)
-                    with self.assertRaisesRegex(OSError, "asked"):
-                        native.door_main(args, None, self.root, False)
-                change.assert_not_called()
-                with patch.dict(os.environ, ITEM17_CONFIRMED="1"):
-                    self.assertEqual(native.door_main(args, None, self.root, False), 0)
-                    change.assert_called_once()
-                    with patch("os.geteuid", return_value=1000), patch("cli.native.door_main") as door_main:
-                        self.assertEqual(native.main(["door", operation, str(target), "--operator", OPERATOR],
-                                                     repo=REPO), 1)
-                        door_main.assert_not_called()
+        args = Namespace(operation="remove", name="reports")
+        with patch("cli.door.Host"), patch("cli.native.native_state"), patch("cli.door.Pipeline") as pipeline, \
+                patch("cli.native.open", create=True, side_effect=OSError("asked")), patch.dict(os.environ):
+            change = pipeline.return_value.remove
+            os.environ.pop("ITEM17_CONFIRMED", None)
+            with self.assertRaisesRegex(OSError, "asked"):
+                native.door_main(args, None, self.root, False)
+            change.assert_not_called()
+            os.environ["ITEM17_CONFIRMED"] = "1"
+            self.assertEqual(native.door_main(args, None, self.root, False), 0)
+            change.assert_called_once()
+            for operation, target in (("add", self.definition), ("remove", "reports")):
+                with self.subTest(operation=operation), patch("os.geteuid", return_value=1000), \
+                        patch("cli.native.door_main") as door_main, patch("cli.native.run_bundle") as run_bundle:
+                    self.assertEqual(native.main(["door", operation, str(target), "--operator", OPERATOR], repo=REPO), 1)
+                    door_main.assert_not_called()
+                    run_bundle.assert_not_called()
 
     def test_secret_fd_preserves_bytes_except_one_final_line_ending(self):
         for source, expected in (
@@ -240,12 +220,7 @@ with config.using(site), patch("cli.door.Host", return_value=host):
             with self.subTest(ending=source[-12:]), tempfile.TemporaryFile() as secret:
                 secret.write(source)
                 secret.seek(0)
-                args = Namespace(operation="add", file=self.definition, secret_fd=secret.fileno())
-                with patch("cli.door.Host"), patch("cli.door.Pipeline") as pipeline, \
-                        patch("cli.native.native_state"), patch("cli.native.confirm", return_value=True):
-                    pipeline.return_value.check_add.return_value = True
-                    native.door_main(args, None, self.root, False)
-                self.assertEqual(pipeline.return_value.add.call_args.args[1], expected)
+                self.assertEqual(door.read_secret("reports-reader", secret.fileno()), expected)
 
     def test_catalog_door_without_probe_enrolls_after_confirmation(self):
         self.run_native("install", "--gateway", self.gateway)
@@ -556,9 +531,7 @@ def parse(doc, *args, **kwargs):
 
         time.sleep(1)  # undo names carry a one-second timestamp
         self.run_native("refresh", "--release-version", "v0.3.1")
-        undo, = self.state.glob("undo-door-add-reports-*.sh")
-        result = subprocess.run(["bash", str(undo)], input="y\n", capture_output=True, text=True, timeout=8)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.run_undo("undo-native-door-add-reports-*.sh")
         self.run_native("uninstall", installed=True)
         self.assertFalse(relay.exists())
         self.assertFalse(self.fw.exists())
@@ -627,6 +600,48 @@ consumes_queue = true
         out = self.run_native("klass", "remove", "report-writer", installed=True)
         self.assertIn("groupdel q-reports", out)
         self.assertNotIn("q-letters", out)
+
+    def test_a_privileged_class_runs_the_sites_own_code_only_from_a_trusted_folder(self):
+        self.install_with_site(SITE)
+        self.job.write_text('''schema = 1
+class = "backup"
+uid = 20042
+enabled = false
+command = ["/usr/bin/python3", "-I", "/usr/local/lib/site-code/backup/run.py"]
+
+[sandbox]
+read_everything = true
+private_network = false
+ip_address_allow = ["192.0.2.7"]
+''')
+        code = self.root / "usr/local/lib/site-code"
+        folder, script, other = code / "backup", code / "backup/run.py", code / "shared.py"
+
+        def refused(path):
+            before = self.host()
+            out = self.run_native("klass", "add", self.job, expected=1, installed=True)
+            self.assertIn(f"{path}: must be a", out)
+            self.assertEqual(self.host(), before)
+
+        out = self.run_native("klass", "add", self.job, expected=1, installed=True)
+        self.assertIn("site-code: No such file or directory", out)
+        folder.mkdir(parents=True)
+        for file in (script, other):
+            file.write_text("pass\n")
+            file.chmod(0o644)
+        for path in (code, folder, script, other):        # one the class does not name counts too
+            mode = path.stat().st_mode & 0o777
+            for writable in (0o020, 0o002):
+                with self.subTest(path=path.name, writable=oct(writable)):
+                    path.chmod(mode | writable)
+                    refused(path)
+            path.chmod(mode)
+        link = folder / "link.py"
+        link.symlink_to(other)
+        refused(link)
+        link.unlink()
+        self.run_native("klass", "add", self.job, installed=True)
+        self.assertTrue((self.etc / "jobs/backup.toml").is_file())
 
     def run_undo(self, pattern):
         undo = max(self.state.glob(pattern))
@@ -702,6 +717,220 @@ consumes_queue = true
             self.assertFalse(path.exists(), path)
         self.run_undo("undo-native-approve-push-*.sh")          # nothing left to undo: it says so by doing nothing
 
+    def job_file(self, name, uid, rows='["reports-read"]', extra=""):
+        file = self.root.parent / f"{name}.toml"
+        file.write_text(f'''schema = 1
+class = "{name}"
+uid = {uid}
+command = ["/usr/bin/true"]
+{extra}
+[helpers]
+test = ["/usr/bin/true"]
+
+[schedule]
+on_calendar = ["daily"]
+
+[routes.reports]
+rows = {rows}
+''')
+        return file
+
+    def door_file(self, name="reports", **changes):
+        doc = json.loads(json.dumps(definition()).replace("reports-", f"{name}-"))
+        doc.update(door=name, **changes)
+        doc["rows"] = [row for row in doc["rows"] if row["tier"] == "free"]
+        file = self.root.parent / f"{name}.json"
+        file.write_text(json.dumps(doc))
+        return file
+
+    def host_files(self):
+        """Every installed file with its mode; the install's own undo records are not part of the host's setup."""
+        return {str(f.relative_to(self.root)): (f.stat().st_mode, f.read_bytes()) for f in self.root.rglob("*")
+                if f.is_file() and self.state not in f.parents and "__pycache__" not in f.parts}
+
+    def install_shared_door(self):
+        self.run_native("install", "--gateway", self.gateway)
+        self.run_native("klass", "add", self.job_file("first-reader", 20051), self.job_file("second-reader", 20052),
+                        "--doors", self.door_file(), installed=True)
+
+    def test_a_door_used_by_several_jobs_is_replaced_and_the_undo_restores_it(self):
+        self.install_shared_door()
+        seal = self.seals / "reports-reader"
+        seal.write_bytes(b"the first seal")
+        before = self.host_files()
+        changed = self.door_file(account="second account")
+        self.assertIn("--replace", self.run_native("door", "add", changed, expected=1, installed=True))
+        self.assertEqual(self.host_files(), before)
+
+        out = self.run_native("door", "add", changed, "--replace", installed=True)
+        self.assertIn("used by: first-reader, second-reader", out)
+        self.assertNotIn("systemctl stop", out)
+        self.assertEqual(json.loads((self.etc / "doors/reports.json").read_text())["account"], "second account")
+        self.assertEqual(seal.read_bytes(), b"the first seal")
+        self.run_undo("undo-native-door-add-reports-*.sh")
+        self.assertEqual(self.host_files(), before)
+
+    def test_a_replaced_door_takes_a_new_credential_when_one_is_given(self):
+        self.install_shared_door()
+        seal = self.seals / "reports-reader"
+        seal.write_bytes(b"the first seal")
+        before = self.host_files()
+        out = self.run_native("door", "add", self.door_file(), "--replace", "--secret-fd", "0", installed=True)
+        self.assertIn("Replace the sealed credential reports-reader", out)
+        self.assertNotEqual(seal.read_bytes(), b"the first seal")
+        self.run_undo("undo-native-door-add-reports-*.sh")
+        self.assertEqual(self.host_files(), before)
+
+    def test_a_door_change_that_breaks_a_grant_names_the_job_and_changes_nothing(self):
+        self.install_shared_door()
+        before = self.host_files()
+        narrowed = self.door_file(users=["session", "job:first-reader"])
+        out = self.run_native("door", "add", narrowed, "--replace", expected=1, installed=True)
+        self.assertIn("second-reader", out)
+        self.assertEqual(self.host_files(), before)
+
+    def list_address(self, *cidrs):
+        site = self.etc / "site.toml"
+        site.write_text(site.read_text().partition("\n[network]")[0] + f"\n[network]\nlan_cidrs = {json.dumps(cidrs)}\n")
+
+    def test_plain_http_needs_a_listed_address_for_a_new_and_a_replaced_door(self):
+        self.run_native("install", "--gateway", self.gateway)
+        self.list_address("10.20.0.5/32")
+
+        def refused(*args):
+            before = self.host_files()
+            unlisted = self.door_file(upstream="http://10.30.0.5:3000")
+            self.assertIn("lan_cidrs", self.run_native("door", "add", unlisted, *args, expected=1, installed=True))
+            self.assertEqual(self.host_files(), before)
+
+        refused()
+        listed = self.door_file(upstream="http://10.20.0.5:3000")
+        self.assertIn("unencrypted", self.run_native("door", "add", listed, installed=True))
+        refused("--replace")
+
+    def test_an_undo_does_not_put_back_plain_http_to_an_address_no_longer_listed(self):
+        self.run_native("install", "--gateway", self.gateway)
+        self.list_address("10.20.0.5/32")
+        self.run_native("door", "add", self.door_file(upstream="http://10.20.0.5:3000"), installed=True)
+        time.sleep(1)       # undo names have the time in seconds
+        out = self.run_native("door", "add", self.door_file(address="192.0.2.20"), "--replace", installed=True)
+        self.assertIn("always connect to 192.0.2.20", out)
+        self.list_address()
+        before = self.host_files()
+        undo = max(self.state.glob("undo-native-door-add-reports-*.sh"))
+        result = subprocess.run(["bash", str(undo), "--yes"], env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin",
+                                "NATIVE_SIM_PY": sys.executable, "SIMULATE": "1", "ROOT": str(self.root)},
+                                capture_output=True, text=True, timeout=8)
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("lan_cidrs", result.stderr)
+        self.assertEqual(self.host_files(), before)
+
+    def test_every_new_and_replaced_job_in_a_run_needs_a_trusted_code_folder(self):
+        self.install_with_site(SITE)
+        script = self.root / "usr/local/lib/site-code/run.py"
+        script.parent.mkdir()
+        script.write_text("pass\n")
+        plain, privileged = self.root.parent / "plain.toml", self.root.parent / "backup.toml"
+        plain.write_text('schema = 1\nclass = "plain-job"\nuid = 20051\ncommand = ["/usr/bin/true"]\n')
+        privileged.write_text('''schema = 1
+class = "backup"
+uid = 20042
+command = ["/usr/bin/python3", "-I", "/usr/local/lib/site-code/run.py"]
+
+[sandbox]
+read_everything = true
+private_network = false
+ip_address_allow = ["192.0.2.7"]
+''')
+
+        def refused(*args):
+            script.chmod(0o666)
+            before = self.host_files()
+            out = self.run_native("klass", "add", plain, privileged, *args, expected=1, installed=True)
+            self.assertIn("run.py: must be a", out)
+            self.assertEqual(self.host_files(), before)
+            script.chmod(0o644)
+
+        refused()
+        self.run_native("klass", "add", plain, privileged, installed=True)
+        refused("--replace")
+
+    def test_several_doors_and_jobs_restart_the_services_once_doors_first(self):
+        self.run_native("install", "--gateway", self.gateway)
+        out = self.run_native("klass", "add", self.job_file("first-reader", 20051), self.job_file("second-reader", 20052),
+                              "--doors", self.door_file(), self.door_file("notes"), installed=True)
+        self.assertEqual(out.count("systemctl restart"), 1)
+        self.assertEqual(out.count("Go ahead?"), 1)
+        steps = [out.index(step) for step in ("systemctl restart", "door reports TEST", "door notes TEST",
+                                              "TEST: trailcam-job-first-reader-test", "TEST: trailcam-job-second-reader-test")]
+        self.assertEqual(steps, sorted(steps))
+        self.assertEqual({r["name"] for r in self.route_rows()}, {"reports", "notes"})
+        self.assertEqual(len(list(self.state.glob("undo-native-add-several-*.sh"))), 1)
+
+    def test_a_seal_without_a_door_is_refused_before_any_change(self):
+        self.install_shared_door()
+        stray = self.seals / "notes-reader"
+        stray.write_bytes(b"placed ahead of its door")
+        before = self.host_files()
+        changed = self.job_file("first-reader", 20051, extra='description = "changed"')
+        for args in ((changed, "--replace"), (self.job_file("third-reader", 20053),)):
+            out = self.run_native("klass", "add", *args, expected=1, installed=True)
+            self.assertIn("gateway seal without a door: notes-reader", out)
+            self.assertNotIn("systemctl stop", out)
+            self.assertEqual(self.host_files(), before)
+        self.run_native("klass", "add", changed, "--replace", "--doors", self.door_file("notes"), installed=True)
+        self.assertEqual(stray.read_bytes(), b"placed ahead of its door")
+
+    def test_a_replaced_job_keeps_its_identity_and_loses_what_the_new_file_leaves_out(self):
+        self.install_shared_door()
+        before = self.host_files()
+        self.assertIn("keeps uid 20051", self.run_native(
+            "klass", "add", self.job_file("first-reader", 20059), "--replace", expected=1, installed=True))
+        file = self.job_file("first-reader", 20051, extra='description = "changed"')
+        file.write_text(file.read_text().replace('[schedule]\non_calendar = ["daily"]\n', ""))
+        out = self.run_native("klass", "add", file, "--replace", installed=True)
+        self.assertNotIn("userdel", out)
+        self.assertFalse((self.root / "etc/systemd/system/trailcam-job-first-reader.timer").exists())
+        self.assertIn('"changed"', (self.etc / "jobs/first-reader.toml").read_text())
+        self.assertNotIn("userdel", self.run_undo("undo-native-klass-add-first-reader-*.sh"))
+        self.assertEqual(self.host_files(), before)
+
+    def test_a_failed_test_of_the_last_job_puts_every_file_back(self):
+        self.install_shared_door()
+        before = self.host_files()
+        # A simulation only prints system commands, so the last job's TEST is made to fail here.
+        program = """
+import sys
+from pathlib import Path
+from cli import klass, native
+klass.APPLY = '''root_cmd() { echo "SIM (not run): $*"; [[ "$*" != *start*last-reader-test.service ]]; }
+''' + klass.APPLY
+sys.exit(native.main(sys.argv[1:], repo=Path.cwd()))
+"""
+        time.sleep(1)       # undo names have the time in seconds
+        files = [self.job_file("first-reader", 20051, extra='description = "changed"'), self.job_file("last-reader", 20053),
+                 "--doors", self.door_file(account="second account"), self.door_file("notes")]
+        result = subprocess.run([sys.executable, "-B", "-c", program, "klass", "add", *map(str, files), "--replace",
+                                 "--operator", OPERATOR, "--simulate", "--root", str(self.root)], cwd=REPO,
+                                input="y\n", capture_output=True, text=True, timeout=20)
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("TEST of last-reader failed", result.stderr, result.stdout)
+        self.assertNotIn("rollback did not finish", result.stderr)
+        self.assertEqual(self.host_files(), before)
+
+    def test_an_undo_stops_when_a_later_change_touched_its_files(self):
+        self.install_shared_door()
+        self.run_native("door", "add", self.door_file(account="second account"), "--replace", installed=True)
+        first = max(self.state.glob("undo-native-door-add-reports-*.sh"))
+        time.sleep(1)
+        self.run_native("door", "add", self.door_file(account="third account"), "--replace", installed=True)
+        before = self.host_files()
+        result = subprocess.run(["bash", str(first), "--yes"], env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin",
+                                "NATIVE_SIM_PY": sys.executable, "SIMULATE": "1", "ROOT": str(self.root)},
+                                capture_output=True, text=True, timeout=8)
+        self.assertIn("undo the later change first", result.stderr)
+        self.assertEqual(self.host_files(), before)
+
     def test_empty_install_door_and_class_then_undo(self):
         self.run_native("install", "--gateway", self.gateway)
         self.assertEqual(self.route_rows(), [])
@@ -734,9 +963,7 @@ consumes_queue = true
         self.assertFalse((self.etc / "jobs/report-writer.toml").exists())
         self.assertNotIn("trailcam-job-report-writer-test.service", str(self.route_rows()))
 
-        undo, = self.state.glob("undo-door-add-reports-*.sh")
-        result = subprocess.run(["bash", str(undo)], input="y\n", capture_output=True, text=True, timeout=8)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.run_undo("undo-native-door-add-reports-*.sh")
         self.assertFalse(dropin.exists())
         self.assertEqual(list(self.seals.iterdir()), [])
         self.assertEqual(self.route_rows(), [])
