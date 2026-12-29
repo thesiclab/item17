@@ -69,6 +69,11 @@ def install_site(repo, operator, source, prefix=profile.DEFAULT_PROFILE):
     return site, text
 
 
+def helper_units(s):
+    """Installed with the core units but never enabled: other units start them."""
+    return [f"{s.prefix}-{suffix}" for suffix in ("agw-check.socket", "agw-check@.service", "provider-relay.service")]
+
+
 def layout(s):
     p = s.prefix
     return (
@@ -215,7 +220,6 @@ def unit_text(repo, s, suffix):
         text = text.replace("ProcSubset=pid\n", "")
     elif suffix == "agw.service":
         text = text.replace(f"/usr/local/lib/{p}-agw/current/agentgateway", f"{s.fw_lib}/agentgateway/agentgateway")
-        text = text.replace(f"+{s.fw_lib}/install/agw-negtest.sh", f"+{s.fw_lib}/install/native-isolation")
         text = text.replace(f"Requires={p}-nft.service", f"Requires={p}-nft.service {p}-mint.service")
     elif suffix == "nft.service":
         text = text.replace("WantedBy=multi-user.target", "WantedBy=multi-user.target nftables.service")
@@ -228,6 +232,12 @@ ISOLATION_TEST = r'''#!/bin/bash
 set -euo pipefail
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 case "$1" in
+serve)  # one check for the gateway's launcher, over the socket on stdin and stdout
+    read -r phase
+    [[ "$phase" == pre || "$phase" == post ]]
+    "$0" "$phase" >&2
+    echo ok
+    exit ;;
 remove) printf 'table inet TABLE_NAME\ndelete table inet TABLE_NAME\n' | /usr/sbin/nft -f -; exit ;;
 pre)
     /usr/sbin/nft -j list table inet TABLE_NAME | /usr/bin/python3 -IB RULE_CHECK \
@@ -311,11 +321,12 @@ def build_install(s, repo, gid, gateway, ids=(), *, site_config=None, release_ve
     b.array("USERS", users)
     b.array("IDS", ids)
     b.array("CORE_UNITS", core_units)
-    b.array("ALL_UNITS", core_units + approval_units + [f"{s.prefix}-provider-relay.service"])
+    # systemctl shows an instance of a template unit, never the bare template
+    b.array("ALL_UNITS", core_units + approval_units + [u.replace("@.", "@0.") for u in helper_units(s)])
     b.array("TREES", trees)
     relay = f"{s.prefix}-provider-relay.service"
     b.var("PROVIDER_RELAY", relay)
-    b.array("CORE_PATHS", [f"{UNIT_DIR}/{u}" for u in (*core_units, relay)])
+    b.array("CORE_PATHS", [f"{UNIT_DIR}/{u}" for u in (*core_units, *helper_units(s))])
     b.array("RUNTIME_DIRS", [f"/run/{u}" for u in [*users, f"{s.prefix}-approve"]])
     b.var("AGW_PORT", s.port("agw"))
     b.var("TABLE", f"{s.prefix}_agw")
@@ -357,7 +368,7 @@ def build_install(s, repo, gid, gateway, ids=(), *, site_config=None, release_ve
            ' chain output {\n  type filter hook output priority filter; policy accept;\n'
            f'  oifname "lo" tcp dport {s.port("agw")} meta skuid != "{p}-gate" counter drop\n }}\n}}\n')
     b.add(f"{s.etc}/nft/{p}_agw.nft", nft)
-    for unit in (*core_units, relay):
+    for unit in (*core_units, *helper_units(s)):
         b.add(f"{UNIT_DIR}/{unit}", unit_text(repo, s, unit.removeprefix(f"{p}-")))
     files = [p for p in b.files if p not in status.files]
     b.array("NFILES", files)
@@ -590,7 +601,7 @@ def profile_paths(b, s):
     b.array("TREES", trees)
     relay = f"{s.prefix}-provider-relay.service"
     b.var("PROVIDER_RELAY", relay)
-    b.array("CORE_PATHS", [f"{UNIT_DIR}/{u}" for u in (*core, relay)])
+    b.array("CORE_PATHS", [f"{UNIT_DIR}/{u}" for u in (*core, *helper_units(s))])
     approvals, _ = _approval_paths(b, s)
     sas, sas_data = _sas_paths(b, s)
     return core, trees, approvals, sas, sas_data
@@ -640,8 +651,8 @@ def build_uninstall(s, root):
     core, trees, approvals, sas, sas_data = profile_paths(b, s)
     b.var("INSTALL_UNDO", installed.name)
     b.var("STATUS_DIR", f"/run/{status_unit}")
-    b.array("COPY", [*trees, credential_status.LIB, f"{UNIT_DIR}/{s.prefix}-provider-relay.service",
-                     *(f"{UNIT_DIR}/{u}" for u in core + units),
+    b.array("COPY", [*trees, credential_status.LIB,
+                     *(f"{UNIT_DIR}/{u}" for u in core + helper_units(s) + units),
                      *approvals.values(), *sas.values(), *sas_data])
     b.array("ENABLE", core + units[:1])
     b.var("STATUS_SERVICE", units[1])
@@ -1216,8 +1227,12 @@ def parser():
     for name in ("door", "klass"):
         entries = commands.add_parser(name, allow_abbrev=False).add_subparsers(dest="operation", required=True)
         add = entries.add_parser("add", allow_abbrev=False)
-        add.add_argument("file", type=Path)
+        add.add_argument("file", type=Path, nargs="+")
+        add.add_argument("--replace", action="store_true", help="change the ones that are already installed in place")
         profile_args(add)
+        if name == "klass":
+            add.add_argument("--doors", type=Path, nargs="+", default=[], metavar="FILE",
+                             help="door files to install in the same run, before the classes")
         remove = entries.add_parser("remove", allow_abbrev=False)
         remove.add_argument("name")
         profile_args(remove)
@@ -1247,7 +1262,6 @@ def confirm(simulate=False):
 
 def door_main(args, site, root, simulate):
     from cli import door as dm
-    from common import doors
     pipe = dm.Pipeline(dm.Host(site, str(root) if simulate else ""), native_state(site))
     if args.operation == "list":
         from cli.connections import list_doors
@@ -1256,69 +1270,11 @@ def door_main(args, site, root, simulate):
     if args.operation == "restore":
         pipe.restore(args.record)
         return 0
-    if args.operation == "add":
-        with args.file.open("rb") as f:
-            door = doors.loads(f.read(doors.FILE_MAX + 1), str(args.file))
-        template = getattr(args, "template", None)
-        new_seal = pipe.check_add(door)
-        if template:
-            if template != door.name:
-                raise ValueError("Catalog template name mismatch")
-            if door.auth.credential and not new_seal:
-                raise ValueError("Choose an unused seal name")
-            door = doors.parse({**door.doc, "template": template}, installed=True)
-        if getattr(args, "new_seal", False) and not new_seal:
-            raise ValueError("migration requires an authenticated door with an unused seal name")
-        pipe.plan(door, new_seal)
-        if not confirm(simulate):
-            return getattr(args, "decline_code", 0)
-        value = None
-        if new_seal and not simulate:
-            if args.secret_fd is not None:
-                with os.fdopen(args.secret_fd, "rb", closefd=False) as f:
-                    value = f.read(dm.SECRET_MAX + 3)
-                if value.endswith(b"\r\n"):
-                    value = value[:-2]
-                else:
-                    value = value.removesuffix(b"\n")
-            else:
-                import getpass
-                import warnings
-                with warnings.catch_warnings():
-                    warnings.simplefilter("error", getpass.GetPassWarning)
-                    try:
-                        value = getpass.getpass(f"Credential for {door.auth.credential} (hidden): ").encode()
-                    except getpass.GetPassWarning:
-                        raise ValueError("Credential entry requires a terminal that can hide input") from None
-            if len(value) > dm.SECRET_MAX:
-                raise ValueError("credential too large")
-        tag = getattr(args, "source_undo_id", None)
-        source_fd = getattr(args, "source_undo_fd", None)
-        if tag is not None or source_fd is not None:
-            if not tag or not re.fullmatch(r"[a-f0-9]{32}", tag) or not value or source_fd is None:
-                raise ValueError("invalid migration undo input")
-            undo = Path(native_state(site), f"secure-{tag}.cred")
-            if os.path.lexists(undo):
-                raise ValueError("migration undo already exists")
-            with os.fdopen(source_fd, "rb", closefd=False) as source:
-                tpm = subprocess.run(["systemd-creds", "has-tpm2"], env=ENV, capture_output=True).returncode == 0
-                key = "host+tpm2" if tpm else "host"
-                subprocess.run(["systemd-creds", "--quiet", f"--name=item17-undo-{tag}", f"--with-key={key}",
-                                "encrypt", "-", str(undo)], stdin=source, env=ENV, check=True,
-                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            undo.chmod(0o600)
-        try:
-            pipe.add(door, value, confirmed_new_seal=new_seal)
-        except (OSError, ValueError, subprocess.SubprocessError, schema.ManifestError):
-            if tag:
-                undo.unlink(missing_ok=True)
-            raise
-    else:
-        door = pipe.check_remove(args.name)
-        print(f"Remove door {door.name}, its gateway routes and any seal no other door uses.")
-        if not confirm(simulate):
-            return getattr(args, "decline_code", 0)
-        pipe.remove(door)
+    door = pipe.check_remove(args.name)
+    print(f"Remove door {door.name}, its gateway routes and any seal no other door uses.")
+    if not confirm(simulate):
+        return getattr(args, "decline_code", 0)
+    pipe.remove(door)
     return 0
 
 
@@ -1328,7 +1284,7 @@ def confirmed():
     return os.environ.get("ITEM17_CONFIRMED") == "1"
 
 
-def run_bundle(bundle, root, simulate, lock_fd):
+def run_bundle(bundle, root, simulate, fds):
     env = ENV.copy()
     yes = []
     if simulate:
@@ -1338,7 +1294,7 @@ def run_bundle(bundle, root, simulate, lock_fd):
         yes = ["--yes"]
     with tempfile.TemporaryDirectory(prefix=".native-", dir=root if simulate else "/run") as staging:
         dest = bundle.write(staging)
-        return subprocess.run(["bash", f"{dest}/run.sh", *yes], env=env, pass_fds=(lock_fd,)).returncode
+        return subprocess.run(["bash", f"{dest}/run.sh", *yes], env=env, pass_fds=fds).returncode
 
 
 def main(argv=None, *, repo):
@@ -1376,6 +1332,7 @@ def main(argv=None, *, repo):
             fd = _open_lock_directory("/root", 0, 0)
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fds = [fd]
             if a.action == "install":
                 if not a.release_version:  # item17 install passes it and has already shown the notice
                     notice.show()
@@ -1421,18 +1378,23 @@ def main(argv=None, *, repo):
                     b = build_approve_page(s, repo, root, phone=a if a.phone_hostname else None)
                 elif a.action == "approve-push":
                     b = build_approve_push(s, repo, root, 0 if simulate else service_ids(1)[0])
-                elif a.action == "door":
+                elif a.action == "door" and a.operation != "add":
                     return door_main(a, s, root, simulate)
                 else:
                     from cli import klass
                     from manifest.newjob import System
                     sysv = System(str(root))
-                    if a.operation == "add":
-                        b = klass.build_install_class(s, a.file, sysv)
+                    if a.action == "door":
+                        fds += [n for n in (a.secret_fd, a.source_undo_fd) if n is not None]
+                        b = klass.build_add(s, sysv, door_files=a.file, replace=a.replace, template=a.template,
+                                            new_seal=a.new_seal, secret_fd=a.secret_fd,
+                                            source_undo_id=a.source_undo_id, source_undo_fd=a.source_undo_fd)
+                    elif a.operation == "add":
+                        b = klass.build_add(s, sysv, jobs=a.file, door_files=a.doors, replace=a.replace)
                     else:
                         b = klass.build_remove_class(s, a.name, sysv)
                 b.var("DECLINE_CODE", a.decline_code)
-                rc = run_bundle(b, root, simulate, fd)
+                rc = run_bundle(b, root, simulate, fds)
         finally:
             os.close(fd)
         return rc

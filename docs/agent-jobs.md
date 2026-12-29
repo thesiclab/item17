@@ -58,9 +58,38 @@ The folder stays read-only and cannot hold the job's command. It is refused when
 
 `[classes.site_managed.<class>]` names extra job file keys (`manifest_keys`, `sandbox_keys`) that your own installer handles; Item 17 then does not install, change or remove that class.
 
+A class with `read_everything` or a rotating credential runs only root-owned code from Item 17's own folder. To keep your own code for such a class, name one more folder in `site.toml`:
+
+```toml
+[classes]
+read_everything = ["backup"]
+privileged_code_dir = "/usr/local/lib/site-code"
+```
+
+The folder, its parent folders and everything in it must belong to root, with no write access for anyone else and no links. `klass add`, `newjob` and `newjob --check` check this and name the first path that fails.
+
+To hear about a failed job, name your own service in `site.toml`. Item 17 does not ship one:
+
+```toml
+[classes]
+on_failure = "site-alert@%n.service"
+```
+
+systemd starts it when a run of a job or helper fails, or when the unit that starts a job from a file or queue stops working. `@%n` passes the name of the failed unit; leave it out for a service that takes no name. A normal stop of an always-on job is then not a failure. Classes use the setting they were installed with.
+
 Only a Unix-socket adapter receives these parameters, as a base64url-encoded JSON object in `X-<prefix>-Door-Context`. Item 17 removes any caller-supplied value for this header and omits it when the parameters are empty. HTTPS upstreams never receive it.
 
 After reviewing the full manifest, install the class with `sudo /usr/local/lib/trailcam-fw/tools/item17-native klass add job.toml --operator "$(id -un)"`. To remove it, use `klass remove <class>` with the same operator option.
+
+### Change jobs and doors
+
+`klass add` takes several job files, and door files after `--doors`. With `--replace` it also changes the ones that are already installed:
+
+```sh
+sudo /usr/local/lib/trailcam-fw/tools/item17-native klass add jobs/*/job.toml --doors doors/*.json --replace --operator "$(id -un)"
+```
+
+The run has one plan, one question, one saved undo and one restart of the services. Doors come before jobs, and no job starts its schedule before every TEST has passed. A failure puts everything back. A replaced job is stopped, also in the middle of a run; it keeps its user, UID, state and data. The undo refuses when one of its files was changed later: undo the later change first.
 
 Inside the job, `gw reports GET /reports` sends `GET /reports` through the `reports` door. The pass identifies the class, unit, and UID and names only its granted doors. Gate validates the peer and pass, checks the current installed class grant and door policy, and applies the row's approval tier. The gateway independently checks the pass, door scope, and allowed subject before attaching the credential. The pass never reaches the upstream, and the job does not receive the service credential.
 

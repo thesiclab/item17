@@ -1,13 +1,14 @@
-"""Enroll one reviewed door and its named seal; undo on a failed render or test."""
+"""Seal, TEST, remove and restore doors. cli/klass.py installs them, alone or together with jobs."""
 from __future__ import annotations
 
 from contextlib import nullcontext
+import getpass
 import json
 import os
 import shlex
 import shutil
 import subprocess
-import uuid
+import warnings
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -58,6 +59,57 @@ class Host:
         return int(status[1]) if len(status) == 2 and status[0] == b"HTTP" and status[1].isdigit() else 0
 
 
+def read_secret(name: str, fd: int | None) -> bytes:
+    """The credential from an inherited descriptor, or typed at the terminal without echo."""
+    if fd is not None:
+        with os.fdopen(fd, "rb", closefd=False) as f:
+            value = f.read(SECRET_MAX + 3)
+        value = value[:-2] if value.endswith(b"\r\n") else value.removesuffix(b"\n")
+    else:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", getpass.GetPassWarning)
+            try:
+                value = getpass.getpass(f"Credential for {name} (hidden): ").encode()
+            except getpass.GetPassWarning:
+                raise ValueError("Credential entry requires a terminal that can hide input") from None
+    if len(value) > SECRET_MAX:
+        raise ValueError("credential too large")
+    if not value:
+        raise ValueError("empty credential")
+    return value
+
+
+def seal(host: Host, name: str, secret_fd: int | None = None, source_undo: Path | None = None,
+         source_fd: int | None = None) -> None:
+    """Seal one credential. A key migration first seals the file the key came from, for its own undo."""
+    value = b"" if host.root else read_secret(name, secret_fd)
+    if source_undo is not None and not host.root:
+        with os.fdopen(source_fd, "rb", closefd=False) as source:
+            tpm = subprocess.run(["systemd-creds", "has-tpm2"], env=ENV, capture_output=True).returncode == 0
+            key = "host+tpm2" if tpm else "host"
+            tag = source_undo.stem.removeprefix("secure-")
+            subprocess.run(["systemd-creds", "--quiet", f"--name=item17-undo-{tag}", f"--with-key={key}",
+                            "encrypt", "-", str(source_undo)], stdin=source, env=ENV, check=True,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        source_undo.chmod(0o600)
+    host.seal(name, value)
+
+
+def test(host: Host, door: doors.Door) -> None:
+    call = door.test
+    if not call or not any(row.tier == "free" and row.matches(call["method"], call["path"].partition("?")[0])
+                           for row in door.allowed_rows(None)):
+        print(f"{door.name}: No test call for this door; the first real request is the test.")
+        return
+    if host.root:
+        print(f"SIM (not run): door {door.name} TEST over the live pipe")
+        return
+    actual = host.call(door)
+    if actual != call["expect"]:
+        raise ValueError(f"door {door.name} TEST returned HTTP {actual}; expected {call['expect']}")
+    print(f"PASS: door {door.name} TEST returned HTTP {actual}.")
+
+
 class Pipeline:
     def __init__(self, host: Host, state: str):
         self.host = host
@@ -74,13 +126,16 @@ class Pipeline:
     def _seal(self, name: str) -> Path:
         return Path(doors.cred_dir(self.root), name)
 
-    def check_add(self, door: doors.Door) -> bool:
-        if door.name in self.catalog():
-            raise ValueError(f"door {door.name} already exists")
+    def check_upstream(self, door: doors.Door) -> None:
         url = urlsplit(door.upstream)
         if url.scheme == "http" and not self.site.lan_ok(url.hostname):
             raise ValueError(f"door {door.name}: plain http to {url.hostname} is only allowed when "
                              "[network] lan_cidrs in site.toml lists that address")
+
+    def check_add(self, door: doors.Door) -> bool:
+        if door.name in self.catalog():
+            raise ValueError(f"door {door.name} already exists")
+        self.check_upstream(door)
         credential = door.auth.credential
         return credential is not None and not self._seal(credential).exists()
 
@@ -93,8 +148,8 @@ class Pipeline:
                 raise ValueError(f"door {name} is granted to class {manifest.job_class}; remove the class first")
         return door
 
-    def plan(self, door: doors.Door, new_seal: bool) -> None:
-        print(f"Add door {door.name}: {door.service} ({door.account}), {door.upstream}")
+    def plan(self, door: doors.Door, new_seal: bool, *, replaces: bool = False) -> None:
+        print(f"{'Replace' if replaces else 'Add'} door {door.name}: {door.service} ({door.account}), {door.upstream}")
         if door.address:
             print(f"Address: always connect to {door.address}, without a name lookup. "
                   "The certificate must be for the upstream's name.")
@@ -130,56 +185,10 @@ class Pipeline:
             f.write(f"#!/bin/bash\nset -euo pipefail\ncd {shlex.quote(self.root + self.site.fw_lib)}\nexec {shlex.join(argv)}\n")
         return out
 
-    def add(self, door: doors.Door, value: bytes | None, *, confirmed_new_seal: bool) -> None:
-        if confirmed_new_seal and not self.root and not value:
-            raise ValueError("empty credential; no change made")
-        door = doors.parse({**door.doc, "enrollment_id": uuid.uuid4().hex}, installed=True)
-        path = self._definition(door.name)
-        tag = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%f")
-        undo = self._undo(f"undo-door-add-{door.name}-{tag}", "remove", door.name)
-        print(f"Undo (from a root terminal): bash {undo}")
-        try:
-            if confirmed_new_seal:
-                self.host.seal(door.auth.credential, value or b"")
-            with path.open("xb") as f:
-                f.write(doors.dumps(door))
-            # The pipe test also waits for the restarted gateway, so the door TEST below cannot race it.
-            self.host.render()
-            self._test(door)
-            if "template" in door.doc and door.doc.get("api_mode") and not self.root:
-                self.start_provider_relay()
-        except (OSError, ValueError, subprocess.SubprocessError, schema.ManifestError):
-            path.unlink(missing_ok=True)
-            leaving = (door.auth.credential,) if confirmed_new_seal else ()
-            try:
-                self.host.render(leaving=leaving, test_pipe=not ("template" in door.doc))
-            finally:
-                if confirmed_new_seal:
-                    self._seal(door.auth.credential).unlink(missing_ok=True)
-            raise
-        print(f"Installed door {door.name}.")
-
     def start_provider_relay(self):
         unit = f"{self.site.prefix}-provider-relay.service"
         subprocess.run(["systemctl", "start", unit], env=ENV, check=True)
         subprocess.run(["systemctl", "enable", unit], env=ENV, check=True)
-
-    def _test(self, door: doors.Door) -> None:
-        if not door.test:
-            print("No test call for this door; the first real request is the test.")
-            return
-        test = door.test
-        if not any(row.tier == "free" and row.matches(test["method"], test["path"].partition("?")[0])
-                   for row in door.allowed_rows(None)):
-            print("No test call for this door; the first real request is the test.")
-            return
-        if self.root:
-            print("SIM (not run): door TEST over the live pipe")
-            return
-        actual = self.host.call(door)
-        if actual != test["expect"]:
-            raise ValueError(f"door TEST returned HTTP {actual}; expected {test['expect']}")
-        print(f"PASS: door TEST returned HTTP {actual}.")
 
     def remove(self, door: doors.Door) -> None:
         catalog = self.catalog()

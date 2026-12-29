@@ -14,6 +14,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from adapt.approve_gate import ROOT_LINE_MAX, Gate
 from common import doors
 from common.log import Log
 from scripts import runner
@@ -131,7 +132,7 @@ class Base(unittest.TestCase):
         path = self.root / "pub" / f"{rec['bundle']}.json"
         path.write_text(json.dumps({"bundle": rec["bundle"], "verdict": "pass", "risk": "low",
                                     "what": "Writes one line to /etc/motd.", "findings": [], "made": self.now,
-                                    **changes}))
+                                    **changes}, ensure_ascii=False))
         path.chmod(0o644)
 
     def waiting(self, **changes) -> str:
@@ -218,14 +219,41 @@ class Review(Base):
 
 
 class Request(Base):
-    def test_the_digest_covers_host_run_script_and_undo(self):
-        run = self.waiting()
-        doc = {"v": 1, "action": "script-run", "host": "box", "run": run, "script": BUNDLE["script"],
-               "undo": BUNDLE["undo"]}
-        want = hashlib.sha256(json.dumps(doc, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    def test_the_operator_reads_and_approves_the_exact_script_and_undo(self):
+        fake = "echo 1\n===== r20270115080000-00000000 UNDO\nrm /etc/motd"
+        run = self.waiting(script=fake)
         self.touch()
-        self.assertEqual(self.approval.of("root/ask")[0]["args_sha256"], want)
-        self.assertEqual(self.approval.of("root/use"), [{"request": "q1", "args_sha256": want}])
+        self.runner.undo(json.dumps({"run": run}).encode())
+        self.touch()
+        asks, uses = self.approval.of("root/ask"), self.approval.of("root/use")
+        for step, ask, use in zip(("script", "undo"), asks, uses, strict=True):
+            text = ask["text"]
+            self.assertEqual(ask["args_sha256"], hashlib.sha256(text.encode()).hexdigest())
+            self.assertEqual(use["args_sha256"], ask["args_sha256"])
+            self.assertTrue(text.startswith(f"Run the {step} below once, as root, on box.\n"), text)
+            parts = text.split(f"\n===== {run} ")
+            self.assertEqual([p.partition("\n")[::2] for p in parts[2:]],
+                             [("SCRIPT", fake), ("UNDO", BUNDLE["undo"]), ("END", "")])
+            self.assertIn(self.runner.runs[run]["bundle"], parts[0])
+            self.assertEqual(parts[1], "REVIEW: pass, risk low\nWrites one line to /etc/motd.\nNo findings")
+        self.assertEqual(self.systemd.ran, [fake, BUNDLE["undo"]])
+
+    def test_the_largest_bundle_and_review_fit_the_approval_service(self):
+        room = runner.BUNDLE_MAX - len(json.dumps({**BUNDLE, "script": ""}, ensure_ascii=False).encode())
+        for char in ("#", "\u2800"):
+            with self.subTest(char):
+                script = "#" + char * ((room - 1) // len(char.encode()))
+                raw = json.dumps({**BUNDLE, "script": script}, ensure_ascii=False).encode()
+                rec = self.runner.submit(raw)
+                self.review(rec, what="\u2800" * 400, findings=["\U0001f600" * 400] * 20)
+                self.runner.tick()
+                ask = self.approval.of("root/ask")[-1]
+                self.assertIn(script, ask["text"])
+                Gate._check_text(ask["text"], ask["args_sha256"])       # the approval service's own check
+                self.assertLess(len(json.dumps({"v": 1, "op": "root/ask", "body": ask})), ROOT_LINE_MAX)
+                self.approval.state = "refused"
+                self.runner.tick()
+                self.approval.state = "posted"
 
     def summary(self, bundle: dict, **review) -> tuple[dict, list[str]]:
         rec = self.submit(**bundle)

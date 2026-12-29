@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The gateway starts faster with many doors: systemd decrypts each sealed credential once per start instead of once per command. The checks before and after the start stay the same. New installs get this; an update does not replace the gateway unit yet ([#338](https://github.com/thesiclab/item17/issues/338)).
+- `addons/scripts/install.sh` installs and removes the script runner with its door and reviewer job, under any name Item 17 is installed with. See `addons/scripts/docs/scripts.md` ([#298](https://github.com/thesiclab/item17/issues/298)).
+- The approval page shows the exact script and undo of a script run, with the review, and the approval covers that text ([#298](https://github.com/thesiclab/item17/issues/298)).
 - `item17-native install --site` accepts `[kubernetes]` settings, and uninstall accepts them too ([#292](https://github.com/thesiclab/item17/issues/292)).
 - Many Kubernetes pods can call at the same moment without a 503 from the workload relay. The pods together use at most half of the mint's open requests ([#292](https://github.com/thesiclab/item17/issues/292)).
 - Changes to `[kubernetes.workloads]` in `site.toml` apply to the next request, without a restart ([#292](https://github.com/thesiclab/item17/issues/292)).
@@ -36,6 +39,7 @@
 - A door file can set `max_body_bytes` to take uploads up to 50 MiB. Every other door keeps its limit. A large upload's slot is free again once the request has been sent. `item17-door` has a `--content-type` option. See `docs/doors.md` ([#282](https://github.com/thesiclab/item17/issues/282)).
 - The door clients send the extra headers a caller gives: `item17-door` and `gw` have a repeatable `--header 'Name: value'` option, and `gw.request` no longer drops headers. Pass, approval, host, length and connection headers are refused. The gate still passes on only the headers it knows ([#294](https://github.com/thesiclab/item17/issues/294)).
 - Job files accept a `[monitor]` table that tells your own watcher how long a job may go without a good run. Item 17 checks the table and does not watch the job itself ([#279](https://github.com/thesiclab/item17/issues/279)).
+- `door add` and `klass add` can change an installed door or job in place with `--replace`, and take several files at once. `klass add --doors` installs doors and jobs in one run, with one question, one undo and one restart. See `docs/agent-jobs.md` ([#339](https://github.com/thesiclab/item17/issues/339)).
 - A door file can give its `https` upstream a fixed `address`, so the gateway connects without a name lookup and still checks the certificate against the name. It can also use plain http to a private IPv4 address that `[network] lan_cidrs` lists. See `docs/doors.md` ([#294](https://github.com/thesiclab/item17/issues/294)).
 - `[classes.release_data_binds]` can list exact read-only legacy data paths per class using release code roots.
   The paths still have to pass the normal sandbox bind rules and cannot be used as command or brief paths. A whole
@@ -62,6 +66,10 @@
   not the home itself.
 - An update reads the installed jobs and doors with the new version first. When it cannot read one, it stops before any
   change and names each one with the reason. The undo of an update now shows the reasons too.
+- `[classes] on_failure` in `site.toml` names your own service to start when a job fails. See `docs/agent-jobs.md`
+  ([#337](https://github.com/thesiclab/item17/issues/337)).
+- `[classes] privileged_code_dir` in `site.toml` names one more root-owned code folder for classes with `read_everything`
+  or a rotating credential. See `docs/agent-jobs.md` ([#340](https://github.com/thesiclab/item17/issues/340)).
 - `[classes] read_everything_hidden` accepts paths that start with `~`, like the other path settings.
 - Removing a job class deletes the groups it was installed with, also when `[classes] queue_names` changed since then.
 - After an update, uninstall checks the version file like the other installed files.
