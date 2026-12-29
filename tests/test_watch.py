@@ -74,6 +74,16 @@ class Watch(unittest.TestCase):
         with self.assertRaisesRegex(schema.ManifestError, "watch jobs cannot have raw credentials"):
             schema.parse(watch() | {"credentials": {"raw": ["fixture"]}})
 
+    def test_watch_rejects_writable_publications_even_after_replacement(self):
+        for path in ("/srv/pub/sample-check", "/srv/pub/sample-check/subdir", "/srv/pub/other"):
+            data = watch()
+            data["sandbox"]["bind_read_write"] = [path]
+            with self.subTest(path=path), self.assertRaisesRegex(schema.ManifestError, "publication folders"):
+                schema.parse(data)
+        data = watch()
+        data["sandbox"]["bind_read_only"] = ["/srv/pub/other"]
+        self.assertEqual(schema.parse(data).agent["engine"], "watch")
+
     def test_model_engines_still_require_publishing(self):
         for engine in ("claude", "codex"):
             data = watch()
