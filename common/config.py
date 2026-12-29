@@ -103,6 +103,8 @@ SCHEMA: dict[str, dict[str, tuple[str, Any]]] = {
         # The site's own service that systemd starts when a job fails; "@%n" passes it the failed unit's name.
         "on_failure": ("failure_unit", ""),
         "read_everything": ("wordlist", []),
+        # Backup class -> exact IPAddressAllow entries for a scheduled, root-owned program.
+        "backup_network": ("backup_network", {}),
         # host paths (beyond the fixed list) a read_everything class must never see; /root is always added
         "read_everything_hidden": ("pathlist", []),
         # class -> the name of its own queue (/srv/queue/<name>, group q-<name>) when it is not the class name: a class
@@ -232,6 +234,24 @@ def _check(kind: str, v: Any, where: str) -> Any:
                 if not isinstance(d, list) or not all(isinstance(x, str) and x.startswith("/") and ABS_RE.fullmatch(x)
                                                       and "*" not in x and ".." not in x.split("/") for x in d):
                     bad(f"{k}: a list of absolute paths")
+        return copy.deepcopy(v)
+    if kind == "backup_network":
+        if not isinstance(v, dict):
+            bad("must be a table of backup classes")
+        for cls, addresses in v.items():
+            if len(cls) < 3 or not NAME_RE.fullmatch(cls):
+                bad(f"{cls!r} is not a class name")
+            _check("cidrlist", addresses, f"{where}.{cls}")
+            if not 1 <= len(addresses) <= 32 or len(set(addresses)) != len(addresses):
+                bad(f"{cls}: expected 1..32 distinct addresses or CIDRs")
+            for address in addresses:
+                net = ipaddress.ip_network(address)
+                # Use unambiguous systemd syntax. Only the resolver stub may be on host loopback.
+                if (net.version != 4 or address not in (str(net), str(net.network_address))
+                        or net.prefixlen < 24 or net.is_link_local or net.is_multicast or net.is_reserved
+                        or net.network_address.packed[0] == 0
+                        or net.is_loopback and net != ipaddress.ip_network("127.0.0.53")):
+                    bad(f"{cls}: expected a backup IPv4 address or /24 or narrower network")
         return copy.deepcopy(v)
     if kind == "site_managed":
         if not isinstance(v, dict):
