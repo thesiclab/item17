@@ -80,6 +80,9 @@
 - A door row with a stricter tier can cover part of a looser row's paths, and then decides those requests.
   `path.contains` narrows a prefix to paths with one of the listed words, for example to require a window for some of
   the free reads. See `docs/doors.md` ([#294](https://github.com/thesiclab/item17/issues/294)).
+- `show` also works for a GraphQL body. It names arguments of the root fields, such as `reportUpdate.id`, and the card
+  shows them with variables and defaults filled in. See `docs/doors.md`
+  ([#294](https://github.com/thesiclab/item17/issues/294)).
 
 ## 0.4.0 (2026-12-22)
 

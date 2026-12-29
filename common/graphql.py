@@ -1,4 +1,4 @@
-"""Read a GraphQL document just far enough to name the root fields it runs.
+"""Read a GraphQL document just far enough to name the root fields it runs, with their arguments.
 
 The gate sends on the document it read, so whatever a service could read in a second way is refused. Every root field
 counts, also one behind an alias, in a fragment or under @skip. Time and memory grow with the size of the document only.
@@ -28,11 +28,17 @@ class GraphQLError(ValueError):
     """The document is refused. The message never repeats text from it."""
 
 
+class Variable(NamedTuple):
+    name: str
+
+
 class Operation(NamedTuple):
     kind: str  # query or mutation
     name: str | None
     fields: set[str]
     texts: list[str]  # the strings that are written with escapes, without them
+    calls: list[tuple[str, dict]]  # every root field with its arguments, as JSON values and Variables
+    defaults: dict  # of the variables
 
 
 class _Reader:
@@ -77,28 +83,35 @@ class _Reader:
             raise GraphQLError(f"is nested deeper than {MAX_DEPTH} levels")
         return depth + 1
 
-    def value(self, depth: int) -> None:
+    def value(self, depth: int, fixed: bool = False):
+        """`fixed`: a default, which cannot use a variable."""
         depth = self.deeper(depth)
-        if self.take("$"):
-            self.kind("name")
-        elif self.take("["):
+        if not fixed and self.take("$"):
+            return Variable(self.kind("name"))
+        if self.take("["):
+            items = []
             while not self.take("]"):
-                self.value(depth)
-        elif self.take("{"):
-            if not self.take("}"):
-                self.named_values("}", depth)
-        else:
-            self.kind("string", "block", "number", "name")
+                items.append(self.value(depth, fixed))
+            return items
+        if self.take("{"):
+            return {} if self.take("}") else self.named_values("}", depth, fixed)
+        kind = self.tokens[self.at][1]
+        text = self.kind("string", "block", "number", "name")
+        if kind == "string":
+            return json.loads(text, strict=False)
+        if kind == "block":
+            return text[3:-3]
+        return _number(text) if kind == "number" else {"true": True, "false": False, "null": None}.get(text, text)
 
-    def named_values(self, end: str, depth: int = 0) -> None:
-        seen = set()
-        while not seen or not self.take(end):
+    def named_values(self, end: str, depth: int = 0, fixed: bool = False) -> dict:
+        values = {}
+        while not values or not self.take(end):
             name = self.kind("name")
-            if name in seen:
+            if name in values:
                 raise GraphQLError("has the same argument or input field twice")
-            seen.add(name)
             self.need(":")
-            self.value(depth)
+            values[name] = self.value(depth, fixed)
+        return values
 
     def directives(self) -> None:
         while self.take("@"):
@@ -114,8 +127,9 @@ class _Reader:
             self.kind("name")
         self.take("!")
 
-    def variables(self) -> None:
-        seen = set()
+    def variables(self) -> dict:
+        """The defaults."""
+        seen, defaults = set(), {}
         while not seen or not self.take(")"):
             self.need("$")
             name = self.kind("name")
@@ -125,37 +139,36 @@ class _Reader:
             self.need(":")
             self.type()
             if self.take("="):
-                self.value(0)
+                defaults[name] = self.value(0, fixed=True)
             self.directives()
+        return defaults
 
-    def selections(self, depth: int = 0) -> tuple[set[str], set[str]]:
-        """The names of the fields and of the fragments at this level."""
+    def selections(self, depth: int = 0) -> tuple[list[tuple[str, dict]], list[str]]:
+        """The fields with their arguments, and the names of the fragments, at this level."""
         depth = self.deeper(depth)
         self.need("{")
-        fields, fragments = set(), set()
-        while not (fields or fragments) or not self.take("}"):
+        calls, fragments = [], []
+        while not (calls or fragments) or not self.take("}"):
             if self.take("..."):
                 if self.tokens[self.at][1] == "name" and not self.next_is("on"):
-                    fragments.add(self.kind("name"))
+                    fragments.append(self.kind("name"))
                     self.directives()
                 else:
                     if self.take("on"):
                         self.kind("name")
                     self.directives()
                     inner = self.selections(depth)
-                    fields |= inner[0]
-                    fragments |= inner[1]
+                    calls += inner[0]
+                    fragments += inner[1]
             else:
                 name = self.kind("name")
                 if self.take(":"):  # that was only the alias
                     name = self.kind("name")
-                fields.add(name)
-                if self.take("("):
-                    self.named_values(")")
+                calls.append((name, self.named_values(")") if self.take("(") else {}))
                 self.directives()
                 if self.next_is("{"):
                     self.selections(depth)
-        return fields, fragments
+        return calls, fragments
 
     def document(self) -> Operation:
         operation, fragments = None, {}
@@ -171,7 +184,7 @@ class _Reader:
                 continue
             if operation is not None:
                 raise GraphQLError("has more than one operation")
-            kind, name = "query", None
+            kind, name, defaults = "query", None, {}
             if not self.next_is("{"):
                 kind = self.kind("name")
                 if kind not in ("query", "mutation"):
@@ -179,22 +192,30 @@ class _Reader:
                 if self.tokens[self.at][1] == "name":
                     name = self.kind("name")
                 if self.take("("):
-                    self.variables()
+                    defaults = self.variables()
                 self.directives()
-            operation = kind, name, *self.selections()
+            operation = kind, name, defaults, *self.selections()
         if operation is None:
             raise GraphQLError("has no operation")
-        kind, name, fields, spread = operation
-        todo, seen = list(spread), set()
-        while todo:
-            fragment = todo.pop()
+        kind, name, defaults, calls, todo = operation
+        seen = set()
+        for fragment in todo:  # which grows on the way
             if fragment not in fragments:
                 raise GraphQLError("uses a fragment it does not define")
             if fragment not in seen:
                 seen.add(fragment)
-                fields |= fragments[fragment][0]
-                todo.extend(fragments[fragment][1])
-        return Operation(kind, name, fields, self.texts)
+                calls += fragments[fragment][0]
+                todo += fragments[fragment][1]
+        return Operation(kind, name, {field for field, _ in calls}, self.texts, calls, defaults)
+
+
+def _number(text: str) -> int | float | str:
+    """The number, or its text when a JSON number would not say exactly the same."""
+    try:
+        number = json.loads(text)
+    except ValueError:  # thousands of digits
+        return text
+    return number if json.dumps(number) == text and abs(number) < 2**63 else text
 
 
 def read(text: str) -> Operation:
@@ -203,3 +224,32 @@ def read(text: str) -> Operation:
     if UNCLEAR.search(text):
         raise GraphQLError("has a control character, an unusual line break or a byte order mark")
     return _Reader(text).document()
+
+
+MISSING = object()  # a variable without a value
+
+
+def fill(value, known: dict, sizes: dict[str, int], room: int):
+    """An argument with its variables filled in from `known`. Raises GraphQLError when these take more than `room`
+    characters of JSON: a document can use one long variable thousands of times. `sizes` remembers their lengths."""
+    left = room
+
+    def filled(value):
+        nonlocal left
+        if isinstance(value, Variable):
+            name = value.name
+            if name not in known:
+                return MISSING
+            if name not in sizes:
+                sizes[name] = len(json.dumps(known[name]))
+            left -= sizes[name]
+            if left < 0:
+                raise GraphQLError("has a value that is too long")
+            return known[name]
+        if isinstance(value, dict):
+            return {name: item for name, inner in value.items() if (item := filled(inner)) is not MISSING}
+        if isinstance(value, list):
+            return [None if (item := filled(inner)) is MISSING else item for inner in value]
+        return value
+
+    return filled(value)

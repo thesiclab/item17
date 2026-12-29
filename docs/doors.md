@@ -135,9 +135,10 @@ code = "async () => { ..." (cut, 2,310 characters in all)
 1 more field, not shown
 ```
 
-- `show` names top-level fields of a `json` body, of a tool's `arguments` or of a method's `params`. It does not work with a `graphql` or `"any"` body.
+- `show` names top-level fields of a `json` body, of a tool's `arguments` or of a method's `params`. It does not work with an `"any"` body.
+- For a `graphql` body it names arguments of the listed root fields, also inside an input object: `"show": ["reportUpdate.id", "reportUpdate.input.title"]`. The card shows the value that is really used, with variables and their defaults filled in. When a document calls more than one root field, the card says how many, numbers the values, and shows at most 7 of them.
 - A text is always in quotes. A quotation mark, a line break and every character outside ASCII appear as a code, such as `\"`, `\n` or `\u00e9`, so a value cannot look like the card's own words.
-- A line has at most 300 characters. The card says when a value is cut, how many fields it does not show, and that the URL has a query.
+- A line has at most 300 characters. The card says when a value is cut, how many fields or values it does not show, and that the URL has a query.
 - A value that looks like a key is not shown. That check knows common key formats only, so leave out fields that can hold a password. The approval service keeps shown values in its state file after the request ends.
 
 What an approval covers is described in [Approvals](approve.md).
