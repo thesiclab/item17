@@ -171,9 +171,10 @@ def check(rules: dict, req: Request, headers: dict[str, str]) -> None:
         if no_secrets:
             _refuse_secrets("\n".join([*given, *given.values()]), "query")
         if query != "any":
-            _check_fields(query, given, "query", text=True)
+            _check_fields(_ready({"fields": query}), given, "query", text=True)
     listed = rules.get("headers", {})
-    _check_fields(listed, {name: headers[name] for name in listed if name in headers}, "headers", text=True)
+    _check_fields(_ready({"fields": listed}), {name: headers[name] for name in listed if name in headers}, "headers",
+                  text=True)
     if body is None:
         if req.body:
             raise HttpError(403, "no body allowed")
@@ -185,7 +186,7 @@ def check(rules: dict, req: Request, headers: dict[str, str]) -> None:
         doc, texts = _read_json(req.body)
         if no_secrets:
             _refuse_secrets(texts, "body")
-        _check_value(body["json"], doc, "body")
+        _check_value(_ready(body["json"]), doc, "body")
 
 
 def _refuse_secrets(texts: str, where: str) -> None:
@@ -269,27 +270,44 @@ def _read_json(body: bytes | bytearray) -> tuple[object, str]:
     return doc, joined
 
 
-def _check_fields(fields: dict, given: dict, where: str, *, text: bool = False, more: bool = False) -> None:
-    folded = {name.casefold() for name in fields} if more else ()
+def _ready(rule: dict) -> dict:
+    """The rule in the form _check_value takes, made once, so the work per list item does not grow with the rule."""
+    if "in" in rule:
+        return {"in": {(type(x), x) for x in rule["in"]}}
+    if "match" in rule:
+        return {"match": re.compile(rule["match"])}
+    if "list" in rule:
+        return {**rule, "list": _ready(rule["list"])}
+    if "fields" in rule:
+        fields = rule["fields"]
+        return {"fields": {name: _ready(value) for name, value in fields.items()},
+                "required": [name for name, value in fields.items() if "optional" not in value],
+                "folded": {name.casefold() for name in fields} if "more" in rule else None}
+    return rule
+
+
+def _check_fields(rule: dict, given: dict, where: str, *, text: bool = False) -> None:
+    fields, folded = rule["fields"], rule["folded"]
     for name in given:
-        if name not in fields and (not more or name.casefold() in folded):
+        if name not in fields and (folded is None or name.casefold() in folded):
             # The caller made this name up, and refusals are logged.
             shown = f"{where}.{name}" if PLAIN_NAME.fullmatch(name) and not secret_shaped(name) else f"a field in {where}"
             raise HttpError(403, f"{shown} is not allowed")
-    for name, rule in fields.items():
-        if name in given:
-            _check_value(rule, given[name], f"{where}.{name}", text=text)
-        elif "optional" not in rule:
+    for name in rule["required"]:
+        if name not in given:
             raise HttpError(403, f"{where}.{name} is missing")
+    for name, value in given.items():
+        if name in fields:
+            _check_value(fields[name], value, f"{where}.{name}", text=text)
 
 
 def _check_value(rule: dict, value, where: str, *, text: bool = False) -> None:
     if "any" in rule:
         return
     if "in" in rule:
-        ok = any(type(x) is type(value) and x == value for x in rule["in"])
+        ok = isinstance(value, (str, int)) and (type(value), value) in rule["in"]  # with the type: 1 is not true
     elif "match" in rule:
-        ok = isinstance(value, str) and re.fullmatch(rule["match"], value) is not None
+        ok = isinstance(value, str) and rule["match"].fullmatch(value) is not None
     elif "text" in rule:
         ok = isinstance(value, str) and 1 <= len(value) <= rule["text"]
     elif "int" in rule:
@@ -304,6 +322,6 @@ def _check_value(rule: dict, value, where: str, *, text: bool = False) -> None:
     else:
         ok = isinstance(value, dict)
         if ok:
-            _check_fields(rule["fields"], value, where, more="more" in rule)
+            _check_fields(rule, value, where)
     if not ok:
         raise HttpError(403, f"{where} does not have an allowed value")
