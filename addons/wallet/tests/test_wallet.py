@@ -38,6 +38,24 @@ def rpc_error_answer(*_a, **_kw):
     return io.BytesIO(json.dumps({"jsonrpc": "2.0", "id": 1, "error": error}).encode())
 
 
+def rpc_answers(sent=None, **results):
+    """An RPC over a faked HTTP answer: `results` by method, over answers with which a transaction succeeds. A bytes
+    result is the whole HTTP body. `sent` collects the raw transactions."""
+    results = {"eth_chainId": "0x1", "eth_estimateGas": "0x5208", "eth_getTransactionCount": "0x0",
+               "eth_getBlockByNumber": {"timestamp": "0x1", "baseFeePerGas": "0x1"}, "eth_maxPriorityFeePerGas": "0x1",
+               "eth_sendRawTransaction": FAKE_RPC, "eth_call": "0x" + "00" * 31 + "05",
+               "eth_getTransactionReceipt": {"status": "0x1", "transactionHash": FAKE_RPC}, **results}
+
+    def urlopen(req, timeout=None):
+        q = json.loads(req.data)
+        if q["method"] == "eth_sendRawTransaction" and sent is not None:
+            sent.append(evm.unhex(q["params"][0]))
+        r = results[q["method"]]
+        return io.BytesIO(r if isinstance(r, bytes) else json.dumps({"id": q["id"], "result": r}).encode())
+
+    return patch.object(urllib.request, "urlopen", side_effect=urlopen)
+
+
 def root_owned_fixture(directory):
     fstat = os.fstat
     directory = os.path.realpath(directory)
@@ -212,6 +230,76 @@ class RpcErrors(unittest.TestCase):
                 evm.Rpc(url).chain_id()
             self.assertIn("not a valid URL", str(e.exception))
             self.assertNotIn("FAKE", str(e.exception))
+
+    def test_an_answer_that_is_not_a_number_has_a_fixed_error_text(self):
+        rpc, key = evm.Rpc(FAKE_RPC), evm.Key.new()
+        send = lambda: evm.send_tx(rpc, key, A1)  # noqa: E731
+        for name, ask, answer in (
+                ("chain id", rpc.chain_id, {"eth_chainId": FAKE_RPC}),
+                ("balance", lambda: rpc.balance(A1), {"eth_getBalance": FAKE_RPC}),
+                ("block time", rpc.block_time, {"eth_getBlockByNumber": {"timestamp": FAKE_RPC}}),
+                ("no block", rpc.block_time, {"eth_getBlockByNumber": None}),
+                ("gas", send, {"eth_estimateGas": FAKE_RPC}),
+                ("nonce", send, {"eth_getTransactionCount": FAKE_RPC}),
+                ("base fee", send, {"eth_getBlockByNumber": {"baseFeePerGas": FAKE_RPC}}),
+                ("status", send, {"eth_getTransactionReceipt": {"status": FAKE_RPC}})):
+            with self.subTest(name), rpc_answers(**answer), self.assertRaises(evm.RpcError) as e:
+                ask()
+            self.assertEqual(str(e.exception), "the RPC's answer is not a number")
+
+    def test_a_tip_that_is_not_a_number_does_not_stop_a_transaction(self):
+        sent = []
+        with rpc_answers(sent, eth_maxPriorityFeePerGas=FAKE_RPC):
+            evm.send_tx(evm.Rpc(FAKE_RPC), evm.Key.new(), A1)
+        self.assertEqual(len(sent), 1)
+
+    def test_a_transaction_is_named_by_the_hash_of_what_was_sent(self):
+        sent = []
+        with rpc_answers(sent):
+            rc = evm.send_tx(evm.Rpc(FAKE_RPC), evm.Key.new(), A1)
+        self.assertEqual(rc["transactionHash"], evm.tohex(evm.keccak(sent[0])))
+        with rpc_answers(sent, eth_getTransactionReceipt={"status": "0x0"}), self.assertRaises(evm.TxFailed) as e:
+            evm.send_tx(evm.Rpc(FAKE_RPC), evm.Key.new(), A1)
+        self.assertEqual(str(e.exception), f"transaction {evm.tohex(evm.keccak(sent[1]))} reverted")
+
+    def test_the_lock_up_watcher_sweeps_after_an_answer_it_cannot_read(self):
+        c = conf.parse({"rpc": FAKE_RPC, "safe": A1})
+        for bad in (b"not JSON", b"[]", b'{"id": 1}', b'{"error": "busy"}', FAKE_RPC, None, "0x"):
+            with self.subTest(bad=bad), tempfile.TemporaryDirectory() as d, patch("builtins.print") as said:
+                lockup = Path(d, "lockup.json")
+                lockup.write_text("{}")
+                w = Wallet(c, evm.Key.new(), d)
+                checks = iter([rpc_answers(eth_call=bad), rpc_answers()])
+
+                def wait(_every):
+                    """Two checks, the first with the bad answer; then the watcher is told to stop."""
+                    patch.stopall()
+                    answers = next(checks, None)
+                    if answers:
+                        answers.start()
+                    return answers is None
+
+                self.addCleanup(patch.stopall)
+                server.lockup_watch(w, str(lockup), SimpleNamespace(wait=wait))
+                lines = [x.args[0] for x in said.call_args_list]
+                self.assertEqual(len(lines), 2)
+                self.assert_same_text(lines[0], "lock up sweep failed: ")
+                self.assertEqual(lines[1], "lock up: swept 0.000005")
+
+    def test_error_text_is_the_same_for_capitals_and_has_single_markers(self):
+        rpc = evm.Rpc("https://RPC.Example/v2/FAKE-PATH-KEY?hidden=FAKE-QUERY-KEY")
+        error = {"message": "no RPC.Example or rpc.example/v2/fake-path-key?hidden=FAKE-QUERY-KEY"}
+        with patch.object(urllib.request, "urlopen", return_value=io.BytesIO(json.dumps({"error": error}).encode())), \
+                self.assertRaises(evm.RpcError) as e:
+            rpc.chain_id()
+        self.assertEqual(str(e.exception), "no <hidden> or <hidden>/<hidden>/<hidden>?<hidden>=<hidden>")
+
+    def test_an_error_answer_can_be_plain_text(self):
+        body = json.dumps({"error": f"RPC says no for {FAKE_PATH}"}).encode()
+        with patch.object(urllib.request, "urlopen", return_value=io.BytesIO(body)), \
+                self.assertRaises(evm.RpcError) as e:
+            evm.Rpc(FAKE_RPC).chain_id()
+        self.assert_same_text(e.exception, "RPC says no")
 
 
 class X402Addresses(unittest.TestCase):
