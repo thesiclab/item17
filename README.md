@@ -16,7 +16,7 @@ This notice does not change your open-source license rights, limit rights or rem
 
 1. [Install Item 17 standalone or with an agent](docs/trailcam-native.md).
 2. [Define and install a door](docs/doors.md) for a service you want to reach.
-3. [Grant a job access](docs/agent-jobs.md) to the rows it needs, or allow the operator to use the door interactively.
+3. [Grant a job access](docs/agent-jobs.md) to the rows it needs, or allow the operator to use the door interactively. For an always-on job, write its enrollment TEST to run before the service starts.
 4. Use [approvals](docs/approve.md) to govern sensitive operations. [Sas mode](docs/sas-mode.md) is a separate, temporary operator lease.
 
 ## Requirements

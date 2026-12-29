@@ -208,7 +208,9 @@ def run_binds(m: Manifest, helper: str | None = None, *, shell: bool = False) ->
         ro += ["-/run/systemd/resolve/stub-resolv.conf", "-/run/systemd/resolve/resolv.conf"]
     rw = []
     if m.service and m.service.get("ingress"):
-        rw.append(ingress_dir(m))     # its own RuntimeDirectory, where it listens
+        # Only the main service creates its RuntimeDirectory. Helpers can use it when present,
+        # but enrollment TEST runs before the service first starts.
+        rw.append(("-" if helper else "") + ingress_dir(m))
     if m.rotating_credential and not shell:
         rw.append(_rotating_dir(m, helper))
     return ro, rw
