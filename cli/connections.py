@@ -61,7 +61,7 @@ def show(root, home):
         data = remote.load(home).exchange("doors/list", {})
     else:
         installed, _, _, prefix = host_status(root)
-        if not installed or prefix not in layout.NATIVE_PROFILES:
+        if not installed or not layout.native(root, prefix):
             raise ValueError("This operation requires the public Item 17 host profile")
         try:
             data = remote.reply(remote._gate(f"/run/{prefix}-approve/approve.sock", "doors/list", {}))

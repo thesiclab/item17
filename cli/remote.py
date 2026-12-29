@@ -287,7 +287,7 @@ def operator_site(root):
     from common import approve_verify as av, config, paths
 
     installed, _, _, prefix = host_status(root)
-    if not installed or prefix not in layout.NATIVE_PROFILES:
+    if not installed or not layout.native(root, prefix):
         raise ValueError("item17_host_unavailable")
     source = str(root / "etc" / prefix / "site.toml")
     try:
