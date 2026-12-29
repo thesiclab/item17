@@ -74,6 +74,17 @@ def shared():
                                  for tool, users in (("look", ["session", "job:reporter"]), ("make", ["session"]))]})
 
 
+def layered():
+    """Free reads, and stricter rows for some of their paths."""
+    return doors.parse({"v": 2, "door": "layered", "service": "layered", "account": "reader", "auth": {"type": "none"},
+                        "users": ["session"], "upstream": "unix:/run/fixture/layered.sock",
+                        "rows": [{"id": f"layered-{name}", "methods": ["GET"], "path": path, "tier": tier}
+                                 for name, path, tier in (
+                                     ("free", {"prefix": "/"}, "free"), ("exact", {"exact": "/members/"}, "touch"),
+                                     ("words", {"prefix": "/", "contains": ["secret", "/keys", "a.b", "x-y~&+$("]},
+                                      "window"))]})
+
+
 @unittest.skipUnless(BIN.is_file() and os.access(BIN, os.X_OK), "fetch the pinned agentgateway binary to run the live hop")
 class TestAgentgatewayLive(unittest.TestCase):
     @classmethod
@@ -102,7 +113,7 @@ class TestAgentgatewayLive(unittest.TestCase):
         raw = [reports_door({"type": "bearer", "credential": "bearer-seal"}),
                alternative("header", {"type": "header", "credential": "header-seal", "header": "X-Sample", "prefix": "Key "}),
                alternative("query", {"type": "query", "credential": "query-seal", "param": "key"}),
-               alternative("public", {"type": "none"}), shapes(), shared()]
+               alternative("public", {"type": "none"}), shapes(), shared(), layered()]
         cls.catalog = {door.name: replace(door, upstream=f"unix:{socket_path}") for door in raw}
         cls.catalog["header"] = doors.parse(dict(cls.catalog["header"].doc,
                                                 upstream=f"https://127.0.0.1:{tls_server.server_address[1]}"))
@@ -258,6 +269,22 @@ class TestAgentgatewayLive(unittest.TestCase):
                                               headers={"Content-Type": "application/json"})[0], want)
                 self.assertEqual([seen[3] for seen in self.seen], [body] if want == 200 else [])
                 self.seen.clear()
+
+    def test_gateway_keeps_a_stricter_rows_paths_from_the_free_row(self):
+        claims = tokens.verify(self.mint.handle_request(self.uid, {"op": "issue"})["token"], self.key.keyset())
+        door = self.catalog["layered"]
+        one = {row.id: self.key.sign(tokens.narrowed_claims(claims, ["layered"], {"layered": {"rows": [row.id]}}, None))
+               for row in door.rows}
+        for path, row_id in (
+            ("/", "free"), ("/members", "free"), ("/monkeys", "free"), ("/aXb", "free"), ("/layered", "free"),
+            ("/members/", "exact"), ("/secret", "words"), ("/x/mySECRETs/y", "words"), ("/keys", "words"),
+            ("/x/Keysets", "words"), ("/a.b", "words"), ("/x-y~&+$(", "words"),
+        ):
+            self.assertEqual([row.id for row in door.rows_for("GET", path)], [f"layered-{row_id}"])
+            for row, token in one.items():
+                with self.subTest(path=path, row=row):
+                    self.assertEqual(self.gateway(f"/layered{path}?q=secret", token)[0],
+                                     200 if row == f"layered-{row_id}" else 403)
 
     def test_gateway_refuses_old_config_after_door_change(self):
         old = self.catalog["reports"]
