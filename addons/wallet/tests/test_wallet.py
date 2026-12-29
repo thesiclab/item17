@@ -11,6 +11,7 @@ import ssl
 import subprocess
 import tempfile
 import threading
+import time
 import tomllib
 import unittest
 import urllib.error
@@ -285,6 +286,37 @@ class RpcErrors(unittest.TestCase):
                 self.assertEqual(len(lines), 2)
                 self.assert_same_text(lines[0], "lock up sweep failed: ")
                 self.assertEqual(lines[1], "lock up: swept 0.000005")
+
+    def test_the_lock_up_watcher_sweeps_after_an_error_text_with_unusual_characters(self):
+        class Wallet:
+            """The first check fails with the RPC's error, the second one sweeps."""
+            answers = [b'{"error": {"message": "busy \\ud800 \\u00e9"}}', b'{"result": "0x5"}']
+
+            def lockup_check(self, _path):
+                with patch.object(urllib.request, "urlopen", return_value=io.BytesIO(self.answers.pop(0))):
+                    return {"swept": evm.Rpc(FAKE_RPC).chain_id()}
+
+        w = Wallet()
+        out = io.TextIOWrapper(io.BytesIO(), encoding="utf-8")   # strict, like the signer's own output
+        with patch("sys.stdout", out):
+            server.lockup_watch(w, "unused", SimpleNamespace(wait=lambda _every: not w.answers))
+        self.assertEqual(out.buffer.getvalue().decode().splitlines(),
+                         [r"lock up sweep failed: busy \ud800 \xe9", "lock up: swept 5"])
+
+    def test_a_long_error_text_is_ready_quickly(self):
+        start = time.monotonic()
+        self.assertEqual(evm.without_address("0x" + "ab" * 20_000, FAKE_RPC), "0x" + "ab" * 20_000)
+        self.assertLess(time.monotonic() - start, 0.5)
+
+    def test_error_text_is_the_same_for_an_address_inside_other_text(self):
+        for text, want in (("seehttps://other.example/K2 now", "<address> now"),
+                           ("_https://other.example/K2", "<address>"),
+                           ("rpc.examplehttps://other.example/K2 now", "<address> now"),
+                           ("FAKE-PATH-KEYwss://other.example/K2", "<address>"),
+                           ("xrpc.exampley", "x<hidden>y"),
+                           ("https://a.example,https://b.example/K2", "<address>")):
+            with self.subTest(text):
+                self.assertEqual(evm.without_address(text, FAKE_RPC), want)
 
     def test_error_text_is_the_same_for_capitals_and_has_single_markers(self):
         rpc = evm.Rpc("https://RPC.Example/v2/FAKE-PATH-KEY?hidden=FAKE-QUERY-KEY")
