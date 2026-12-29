@@ -1,0 +1,19 @@
+# One start check for the gateway, as root and without its credentials.
+[Unit]
+Description=@PREFIX_TITLE@ gateway start check
+CollectMode=inactive-or-failed
+
+[Service]
+ExecStart=@FW_LIB@/install/native-isolation serve
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+RuntimeMaxSec=60
+NoNewPrivileges=yes
+# list the nft rules, and connect as the gate's user and as nobody
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_SETUID CAP_SETGID
+RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes

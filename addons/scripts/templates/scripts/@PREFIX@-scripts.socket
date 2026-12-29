@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: Apache-2.0
+[Unit]
+Description=Item 17 script runner socket
+
+[Socket]
+ListenStream=/run/@PREFIX@-scripts/runner.sock
+SocketGroup=@PREFIX@-agw
+SocketMode=0660
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

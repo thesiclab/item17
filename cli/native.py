@@ -69,6 +69,11 @@ def install_site(repo, operator, source, prefix=profile.DEFAULT_PROFILE):
     return site, text
 
 
+def helper_units(s):
+    """Installed with the core units but never enabled: other units start them."""
+    return [f"{s.prefix}-{suffix}" for suffix in ("agw-check.socket", "agw-check@.service", "provider-relay.service")]
+
+
 def layout(s):
     p = s.prefix
     return (
@@ -215,7 +220,6 @@ def unit_text(repo, s, suffix):
         text = text.replace("ProcSubset=pid\n", "")
     elif suffix == "agw.service":
         text = text.replace(f"/usr/local/lib/{p}-agw/current/agentgateway", f"{s.fw_lib}/agentgateway/agentgateway")
-        text = text.replace(f"+{s.fw_lib}/install/agw-negtest.sh", f"+{s.fw_lib}/install/native-isolation")
         text = text.replace(f"Requires={p}-nft.service", f"Requires={p}-nft.service {p}-mint.service")
     elif suffix == "nft.service":
         text = text.replace("WantedBy=multi-user.target", "WantedBy=multi-user.target nftables.service")
@@ -228,6 +232,12 @@ ISOLATION_TEST = r'''#!/bin/bash
 set -euo pipefail
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 case "$1" in
+serve)  # one check for the gateway's launcher, over the socket on stdin and stdout
+    read -r phase
+    [[ "$phase" == pre || "$phase" == post ]]
+    "$0" "$phase" >&2
+    echo ok
+    exit ;;
 remove) printf 'table inet TABLE_NAME\ndelete table inet TABLE_NAME\n' | /usr/sbin/nft -f -; exit ;;
 pre)
     /usr/sbin/nft -j list table inet TABLE_NAME | /usr/bin/python3 -IB RULE_CHECK \
@@ -311,11 +321,12 @@ def build_install(s, repo, gid, gateway, ids=(), *, site_config=None, release_ve
     b.array("USERS", users)
     b.array("IDS", ids)
     b.array("CORE_UNITS", core_units)
-    b.array("ALL_UNITS", core_units + approval_units + [f"{s.prefix}-provider-relay.service"])
+    # systemctl shows an instance of a template unit, never the bare template
+    b.array("ALL_UNITS", core_units + approval_units + [u.replace("@.", "@0.") for u in helper_units(s)])
     b.array("TREES", trees)
     relay = f"{s.prefix}-provider-relay.service"
     b.var("PROVIDER_RELAY", relay)
-    b.array("CORE_PATHS", [f"{UNIT_DIR}/{u}" for u in (*core_units, relay)])
+    b.array("CORE_PATHS", [f"{UNIT_DIR}/{u}" for u in (*core_units, *helper_units(s))])
     b.array("RUNTIME_DIRS", [f"/run/{u}" for u in [*users, f"{s.prefix}-approve"]])
     b.var("AGW_PORT", s.port("agw"))
     b.var("TABLE", f"{s.prefix}_agw")
@@ -357,7 +368,7 @@ def build_install(s, repo, gid, gateway, ids=(), *, site_config=None, release_ve
            ' chain output {\n  type filter hook output priority filter; policy accept;\n'
            f'  oifname "lo" tcp dport {s.port("agw")} meta skuid != "{p}-gate" counter drop\n }}\n}}\n')
     b.add(f"{s.etc}/nft/{p}_agw.nft", nft)
-    for unit in (*core_units, relay):
+    for unit in (*core_units, *helper_units(s)):
         b.add(f"{UNIT_DIR}/{unit}", unit_text(repo, s, unit.removeprefix(f"{p}-")))
     files = [p for p in b.files if p not in status.files]
     b.array("NFILES", files)
@@ -590,7 +601,7 @@ def profile_paths(b, s):
     b.array("TREES", trees)
     relay = f"{s.prefix}-provider-relay.service"
     b.var("PROVIDER_RELAY", relay)
-    b.array("CORE_PATHS", [f"{UNIT_DIR}/{u}" for u in (*core, relay)])
+    b.array("CORE_PATHS", [f"{UNIT_DIR}/{u}" for u in (*core, *helper_units(s))])
     approvals, _ = _approval_paths(b, s)
     sas, sas_data = _sas_paths(b, s)
     return core, trees, approvals, sas, sas_data
@@ -640,8 +651,8 @@ def build_uninstall(s, root):
     core, trees, approvals, sas, sas_data = profile_paths(b, s)
     b.var("INSTALL_UNDO", installed.name)
     b.var("STATUS_DIR", f"/run/{status_unit}")
-    b.array("COPY", [*trees, credential_status.LIB, f"{UNIT_DIR}/{s.prefix}-provider-relay.service",
-                     *(f"{UNIT_DIR}/{u}" for u in core + units),
+    b.array("COPY", [*trees, credential_status.LIB,
+                     *(f"{UNIT_DIR}/{u}" for u in core + helper_units(s) + units),
                      *approvals.values(), *sas.values(), *sas_data])
     b.array("ENABLE", core + units[:1])
     b.var("STATUS_SERVICE", units[1])

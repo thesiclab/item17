@@ -1,0 +1,31 @@
+# SPDX-License-Identifier: Apache-2.0
+# Root, because it starts the approved scripts. The scripts run in a unit of their own, outside these limits.
+[Unit]
+Description=Item 17 script runner
+After=@PREFIX@-scripts.socket @PREFIX@-approve.service
+Requires=@PREFIX@-scripts.socket
+
+[Service]
+ExecStart=/usr/bin/python3 -IB /usr/local/lib/@PREFIX@-scripts/scripts/runner.py
+# The runner reads what systemd-run prints; these would hide it.
+UnsetEnvironment=SYSTEMD_LOG_LEVEL SYSTEMD_LOG_TARGET
+StateDirectory=@PREFIX@-scripts
+StateDirectoryMode=0700
+Restart=on-failure
+RestartSec=10
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/srv/queue/script-review
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any
+LockPersonality=yes
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target
