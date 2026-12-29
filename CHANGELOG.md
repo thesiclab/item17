@@ -5,6 +5,8 @@
 - A door file can set `max_answer_bytes` for answers up to 512 MiB, which the gate passes on in pieces instead of holding them. The workload relay carries larger uploads for a door with `max_body_bytes`, and the headers Git needs for a door that lists them. See Git over HTTP in `docs/doors.md` ([#291](https://github.com/thesiclab/item17/issues/291)).
 - The gate counts each Kubernetes workload by itself, so a busy pod no longer uses up the limits of the others. `max_connections` (4, at most 32) and `requests_per_minute` (60, at most 600) in `[kubernetes]` set the limits of every workload. The workload relay also carries PUT and DELETE, and passes `Anthropic-Version` and `Anthropic-Beta` to a door with `api_mode` `anthropic_messages` ([#292](https://github.com/thesiclab/item17/issues/292)).
 - `site.toml` can raise the session's limits at the gate: `max_connections` (4, at most 32) and `requests_per_minute` (60, at most 600) in `[operator]`. See `docs/trailcam-native.md` ([#293](https://github.com/thesiclab/item17/issues/293)).
+- The wallet add-on works under any name Item 17 is installed with: give the name to `addons/wallet/install.sh` with `--prefix`. The default is still `trailcam`. See `addons/wallet/docs/wallet.md` ([#329](https://github.com/thesiclab/item17/issues/329)).
+- The sweep after a lock up goes on after an RPC error with unusual characters, which the wallet now shows as codes, and a long RPC error no longer slows the wallet down.
 - The wallet has a fixed error text for an RPC answer it cannot read, and the sweep after a lock up tries again at the next check. It computes the hash of each transaction it sends itself.
 - The wallet uses the same error text for every RPC failure. When the RPC answers with an error, `item17-wallet` prints one error line and exits with code 2.
 - `item17-wallet setup` uses the same error text for every rehearsal failure. `addons/wallet/docs/wallet.md` says that the rehearsal needs Foundry v1.1.0 or newer.
@@ -30,6 +32,7 @@
 - A door file can set `max_body_bytes` to take uploads up to 50 MiB. Every other door keeps its limit. A large upload's slot is free again once the request has been sent. `item17-door` has a `--content-type` option. See `docs/doors.md` ([#282](https://github.com/thesiclab/item17/issues/282)).
 - The door clients send the extra headers a caller gives: `item17-door` and `gw` have a repeatable `--header 'Name: value'` option, and `gw.request` no longer drops headers. Pass, approval, host, length and connection headers are refused. The gate still passes on only the headers it knows ([#294](https://github.com/thesiclab/item17/issues/294)).
 - Job files accept a `[monitor]` table that tells your own watcher how long a job may go without a good run. Item 17 checks the table and does not watch the job itself ([#279](https://github.com/thesiclab/item17/issues/279)).
+- A door file can give its `https` upstream a fixed `address`, so the gateway connects without a name lookup and still checks the certificate against the name. It can also use plain http to a private IPv4 address that `[network] lan_cidrs` lists. See `docs/doors.md` ([#294](https://github.com/thesiclab/item17/issues/294)).
 - `[classes.release_data_binds]` can list exact read-only legacy data paths per class using release code roots.
   The paths still have to pass the normal sandbox bind rules and cannot be used as command or brief paths. A whole
   `job_code_dirs` folder can be listed too. No listed path may hold the operator's home or a forbidden path ([#280](https://github.com/thesiclab/item17/issues/280)).
@@ -65,8 +68,17 @@
 - A door row can have `rules` for the content of a request: its size, query fields, extra headers, JSON body and text
   that looks like a key. The gate checks them before it asks for approval and before it sends anything. Doors without
   rules work as before. See `docs/doors.md` ([#294](https://github.com/thesiclab/item17/issues/294)).
-- `rules` is now a reserved word under `[routes.<door>]` in a job file and is refused, because job rules are not
-  supported yet. An adapter parameter with that name needs a new name before the update
+- A job file can narrow the request rules of a door's rows with `[routes.<door>.rules.<row>]`, and never widen them. An
+  adapter parameter with the name `rules` needs a new name before the update. See `docs/agent-jobs.md`
+  ([#294](https://github.com/thesiclab/item17/issues/294)).
+- A door row's `rules` can allow named MCP tools or JSON-RPC methods, with rules for their arguments. Rows with
+  different tiers can share one method and path when no request fits both. MCP rows pass on the session headers. See
+  `docs/doors.md` ([#294](https://github.com/thesiclab/item17/issues/294)).
+- A door row's `rules` can allow named root fields of a GraphQL query or mutation. See `docs/doors.md`
+  ([#294](https://github.com/thesiclab/item17/issues/294)).
+- The approval card names the tool, method or GraphQL fields a request calls, and `show` in a door row's `rules` lists
+  the fields whose values it shows. An approval for an MCP or JSON-RPC call still fits when the client sends the same
+  call again with a new `id`. See `docs/doors.md` and `docs/approve.md`
   ([#294](https://github.com/thesiclab/item17/issues/294)).
 
 ## 0.4.0 (2026-12-22)

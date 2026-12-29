@@ -10,7 +10,8 @@ import sys
 from pathlib import Path
 
 ADDON = Path(__file__).resolve().parents[2]
-CORE = ADDON.parents[1] if ADDON.parent.name == "addons" else Path("/usr/local/lib/trailcam-fw")
+CORE = (ADDON.parents[1] if ADDON.parent.name == "addons"
+        else ADDON.with_name(ADDON.name.removesuffix("-wallet") + "-fw"))
 sys.path[:0] = [str(ADDON), str(CORE), str(CORE / "client")]
 
 from item17_client import gw  # noqa: E402

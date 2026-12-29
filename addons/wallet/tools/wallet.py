@@ -11,7 +11,8 @@ the door key); the agent never runs it, it uses the `wallet` door.
     item17-wallet serve                               the signer service (systemd supplies its Unix socket)
 
 Every command takes --conf (default /etc/trailcam-wallet/wallet.toml), --state (default /var/lib/trailcam-wallet) and
---key-file (default $CREDENTIALS_DIRECTORY/wallet-key, the sealed door key systemd opens for the service).
+--key-file (default $CREDENTIALS_DIRECTORY/wallet-key, the sealed door key systemd opens for the service). Installed
+under another name, such as example-wallet, the defaults use that name.
 """
 
 from __future__ import annotations
@@ -26,7 +27,9 @@ import threading
 from pathlib import Path
 
 ADDON = Path(__file__).resolve().parents[1]
-CORE = ADDON.parents[1] if ADDON.parent.name == "addons" else Path("/usr/local/lib/trailcam-fw")
+RELEASE = ADDON.parent.name == "addons"
+NAME = "trailcam-wallet" if RELEASE else ADDON.name
+CORE = ADDON.parents[1] if RELEASE else ADDON.with_name(NAME.removesuffix("-wallet") + "-fw")
 sys.path[:0] = [str(ADDON), str(CORE)]
 
 from common import root_files  # noqa: E402
@@ -176,12 +179,12 @@ def cmd_serve(a) -> int:
 def main(argv=None) -> int:
     creds = os.environ.get("CREDENTIALS_DIRECTORY", "")
     p = argparse.ArgumentParser(prog="item17-wallet")
-    p.add_argument("--conf", default="/etc/trailcam-wallet/wallet.toml")
-    p.add_argument("--state", default="/var/lib/trailcam-wallet")
+    p.add_argument("--conf", default=f"/etc/{NAME}/wallet.toml")
+    p.add_argument("--state", default=f"/var/lib/{NAME}")
     p.add_argument("--key-file", default=os.path.join(creds, CRED_NAME) if creds else "")
     sub = p.add_subparsers(dest="cmd", required=True)
     i = sub.add_parser("init")
-    i.add_argument("--credstore", default="/etc/credstore.encrypted/trailcam-wallet")
+    i.add_argument("--credstore", default=f"/etc/credstore.encrypted/{NAME}")
     i.add_argument("--plain", help=argparse.SUPPRESS)
     s = sub.add_parser("setup")
     s.add_argument("--owner", action="append", required=True)

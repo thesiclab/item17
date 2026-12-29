@@ -341,6 +341,40 @@ class TestGate(unittest.TestCase):
                 self.assertEqual(self.request(path=path, method="POST", body=body, headers=headers | wrong)[0], 403)
         self.assertEqual(self.up.seen, [])
 
+    def test_job_rules_and_door_rules_must_both_accept(self):
+        self.set_rules("reports-publish", {"body": {"json": {"fields": {
+            "to": {"match": "[a-f]{1,3}"}, "text": {"text": 9}, "in": {"fields": {"n": {"text": 9}}, "optional": True}}}}})
+
+        def send(text, to="abc", **more):
+            body = json.dumps({"to": to, "text": text, **more}).encode()
+            status, _, answer = self.request(path="/reports/publish", method="POST", body=body,
+                                             headers={"Content-Type": "application/json"})
+            return status, answer
+
+        def rules(fields):
+            self.job.routes["reports"]["rules"] = {"reports-publish": {"body": {"json": {"fields": fields}}}}
+
+        self.assertEqual(send("other")[0], 200)
+        with patch.object(door_wire, "decide", return_value={"verdict": "allow"}) as decide:
+            rules({"text": {"in": ["on it", "nice"]}, "to": {"match": "[a-z]{2}"}})  # the same pass, issued before
+            self.assertEqual(send("on it", "ab")[0], 200)
+            decide.reset_mock()
+            self.up.seen.clear()
+            for text, to, by_job in (("other", "ab", True), ("on it", "abc", True), ("on it", "xy", False)):
+                with self.subTest(text=text, to=to):
+                    status, answer = send(text, to)
+                    self.assertEqual((status, b"job rules" in answer), (403, by_job))
+            rules({"text": {"in": ["nice"]}})
+            self.assertEqual(send("on it")[0], 403)
+            rules({"in": {"fields": {}}})
+            self.assertEqual(send("nice")[0], 403)
+            rules({"gone": {"text": 1}})
+            self.assertIn(b"do not fit the door", send("nice")[1])
+            decide.assert_not_called()
+            self.assertEqual(self.up.seen, [])
+            rules({"in": {"fields": {}}})
+            self.assertEqual(send("nice", **{"in": {"n": "x"}})[0], 200)
+
     def test_large_upload_needs_a_row_whose_rules_allow_its_size(self):
         size = doors.MAX_BODY + 1
         self.set_rules("reports-publish", {"body": "any", "max_bytes": size}, max_body_bytes=doors.MAX_BODY_CEILING)
@@ -419,6 +453,130 @@ class TestGate(unittest.TestCase):
             answers = [f.result() for f in [pool.submit(self.fetch) for _ in range(4)]]
         self.assertEqual(answers, [(200, size)] * 4)
         self.assertLess(tracemalloc.get_traced_memory()[1], 4 * 1024 * 1024)
+
+    def share_path(self, **make):
+        """Two tiers on one path: reports-look is free, reports-make needs a touch. A job may only look."""
+        doc = json.loads(json.dumps(self.door.doc))
+        base = {"methods": ["POST"], "path": {"exact": "/mcp"}}
+        doc["rows"] += [
+            {**base, "id": "reports-look", "tier": "free",
+             "rules": {"max_bytes": 200, "body": {"mcp": {"handshake": True, "tools": ["look"]}}}},
+            {**base, "id": "reports-make", "tier": "touch", "users": ["session"], "rules": {
+                "max_bytes": 400,
+                "body": {"mcp": {"tools": ["make"], "arguments": {"make": {"fields": {"n": {"any": True}}}}}}, **make}}]
+        self.catalog["reports"] = doors.parse(doc)
+        self.token = self.mint.mint_for(self.job, self.job.unit)
+        return self.mint.handle_request(self.uid, {"op": "issue"})["token"]
+
+    def call(self, token, tool, arguments=None, **headers):
+        body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                           "params": {"name": tool, "arguments": arguments or {}}}).encode()
+        headers = {"Content-Type": "application/json", **{k.replace("_", "-"): v for k, v in headers.items()}}
+        return self.request(token, "/reports/mcp", "POST", body=body, headers=headers), body
+
+    def test_the_body_picks_the_row_and_its_tier(self):
+        session = self.share_path()
+        waiting = {"verdict": "needs_touch", "request": "test-approval", "link": "https://example.invalid/approve"}
+
+        def decisions(row, *args, **kwargs):
+            return {"verdict": "allow"} if row[1] == "free" else waiting
+
+        with patch.object(door_wire, "decide", side_effect=decisions) as decide:
+            (status, _, _), body = self.call(session, "look")
+            self.assertEqual((status, self.up.seen.pop()["body"]), (200, body))
+            self.assertEqual(self.call(session, "make", {"n": 1})[0][0], 423)
+            self.assertEqual([c.args[0] for c in decide.call_args_list],
+                             [("reports-look", "free"), ("reports-make", "touch")])
+            decide.reset_mock()
+            for token, tool, arguments, want in (
+                (session, "drop", {}, 403), (session, "make", {"x": 1}, 403), (session, "look", {"n": "x" * 200}, 413),
+                (session, "make", {"n": "x" * 400}, 413), (self.token, "make", {"n": 1}, 403),
+            ):
+                with self.subTest(tool=tool, want=want):
+                    self.assertEqual(self.call(token, tool, arguments)[0][0], want)
+            self.assertEqual(self.request(session, "/reports/mcp", "POST")[0], 400)
+            decide.assert_not_called()
+        self.assertEqual(self.up.seen, [])
+        self.assertEqual(self.call(self.token, "look")[0][0], 200)
+
+    def approvals(self):
+        """A stand-in for the approval service: the first request waits, and one approval covers its digest."""
+        asked = []
+
+        def decide(row, caller, digest, *, approval=None, summary=None, **card):
+            if approval is None:
+                asked.append((digest, card))
+                return {"verdict": "needs_touch", "request": "test-approval", "link": "https://example.invalid/approve"}
+            if digest == asked[-1][0]:
+                return {"verdict": "allow"}
+            raise door_wire.ProtocolError("denied")
+
+        self.enterContext(patch.object(door_wire, "decide", side_effect=decide))
+        return asked
+
+    def test_approval_of_a_call_fits_the_same_call_sent_again_and_nothing_else(self):
+        session = self.share_path()
+        self.approvals()
+
+        def send(n='{"x": 1}', *, call='"id": 1', meta="{}", tool="make", url="/reports/mcp", **headers):
+            body = (f'{{"jsonrpc": "2.0", {call}, "method": "tools/call", '
+                    f'"params": {{"name": "{tool}", "_meta": {meta}, "arguments": {{"n": {n}}}}}}}').encode()
+            sent = {"Content-Type": "application/json", "Mcp-Session-Id": "one", "MCP-Protocol-Version": "1",
+                    **{k.replace("_", "-"): v for k, v in headers.items()}}
+            return self.request(session, url, "POST", body=body, headers=sent)[0], body
+
+        self.assertEqual(send()[0], 423)
+        approved = {APPROVAL_HEADER.replace("-", "_"): "test-approval"}
+        for change in ({"n": '{"x": 2}'}, {"n": '{"x": 1.0}'}, {"n": '{"x": "1"}'}, {"n": '{"x": 1, "id": 2}'},
+                       {"n": '{"x": 1, "_meta": {}}'}, {"tool": "drop"}, {"If_Match": '"4"'},
+                       {"MCP_Protocol_Version": "2"}, {"Mcp_Name": "make"}):
+            with self.subTest(change=change):
+                self.assertEqual(send(**change, **approved)[0], 403)
+        self.assertEqual(self.up.seen, [])
+        status, body = send(call='"id": "again"', meta='{"progressToken": 7}', Mcp_Session_Id="two", **approved)
+        self.assertEqual((status, self.up.seen.pop()["body"]), (200, body))
+
+    def test_approval_of_an_rpc_call_leaves_out_only_the_id(self):
+        self.set_rules("reports-delete", {"body": {"rpc": {"methods": ["get", "drop"]}}})
+        session = self.mint.handle_request(self.uid, {"op": "issue"})["token"]
+        asked = self.approvals()
+
+        def send(message, **headers):
+            body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "drop", **message}).encode()
+            return self.request(session, "/reports/report", "POST", body=body,
+                                headers={"Content-Type": "application/json", **headers})[0]
+
+        self.assertEqual(send({"params": {"_meta": 1}}), 423)
+        self.assertEqual(asked[0][1], {"calls": ["drop"]})
+        for change in ({"params": {"_meta": 2}}, {}, {"method": "get", "params": {"_meta": 1}}):
+            with self.subTest(change=change):
+                self.assertEqual(send({"id": 2, **change}, **{APPROVAL_HEADER: "test-approval"}), 403)
+        self.assertEqual(send({"id": 2, "params": {"_meta": 1}}, **{APPROVAL_HEADER: "test-approval"}), 200)
+
+    def test_card_gets_the_call_and_the_shown_fields(self):
+        asked = self.approvals()
+        self.call(self.share_path(), "make", {"n": "Week 3"})
+        self.call(self.share_path(show=["n"]), "make", {"n": "Week 3"})
+        self.set_rules("reports-delete", {"body": {"json": {"any": True}}})
+        session = self.mint.handle_request(self.uid, {"op": "issue"})["token"]
+        self.request(session, "/reports/report", "POST", body=b'{"n": 1}', headers={"Content-Type": "application/json"})
+        self.assertEqual([card for _, card in asked],
+                         [{"calls": ["make"]}, {"calls": ["make"], "shown": ['n = "Week 3"']}, {}])
+
+    def test_mcp_session_headers_pass_both_ways_only_on_mcp_rows(self):
+        self.share_path()
+        answer = {"Mcp-Session-Id": "session-2", "X-Other": "dropped"}
+        self.up.routes["/reports"] = (200, answer, b"{}")
+        (status, headers, _), _ = self.call(self.token, "look", Mcp_Session_Id="session-1",
+                                            MCP_Protocol_Version="2025-06-18", X_Other="dropped")
+        self.assertEqual((status, headers["mcp-session-id"]), (200, "session-2"))
+        self.assertNotIn("x-other", headers)
+        sent = self.up.seen.pop()["headers"]
+        self.assertEqual((sent["mcp-session-id"], sent["mcp-protocol-version"]), ("session-1", "2025-06-18"))
+        self.assertNotIn("x-other", sent)
+        _, headers, _ = self.request(path="/reports/publish", method="POST", headers={"Mcp-Session-Id": "session-1"})
+        self.assertNotIn("mcp-session-id", headers)
+        self.assertNotIn("mcp-session-id", self.up.seen.pop()["headers"])
 
     def test_blocks_unexpected_gateway_listener_before_sending_pass(self):
         self.gate.agw_uid = self.uid + 1

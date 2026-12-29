@@ -8,7 +8,11 @@ A matching [door row](doors.md) sets the approval floor for the request:
 | Window | An active operator-approved window. |
 | Touch | A signed approval for that request, even during a window. |
 
-A pending request has not been sent upstream. Review the operation and caller before approving. Touch binds approval to the request, including its method, target, and body; changing the request requires a new approval. A grant can be consumed once. Expiry or lock-up ends approval authority; lock-up closes the window.
+A pending request has not been sent upstream. Review the operation and caller before approving. Touch binds approval to the request, including its method, target, passed-on headers, and body; changing the request requires a new approval. A grant can be consumed once. Expiry or lock-up ends approval authority; lock-up closes the window.
+
+An MCP or JSON-RPC client gives the same call a new `id` when it sends it again. For a door row with an `mcp` or `rpc` body the approval therefore does not cover the `id`, and for `mcp` also not `_meta` and `Mcp-Session-Id`. These can differ in the request that uses the approval, and the card does not show them. The tool or method and every argument stay covered, with their exact text. A signed Deny covers the same.
+
+The card shows the row, the method and declared path, and the caller. It also shows the tool, method or GraphQL fields, and the values a row names with [`show`](doors.md#the-approval-card).
 
 A root service can ask for a Touch of its own on the approval socket. Only uid 0 may call these two operations:
 

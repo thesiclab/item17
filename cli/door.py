@@ -10,6 +10,7 @@ import subprocess
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from common import doors, paths
 from install import native_runtime
@@ -76,6 +77,10 @@ class Pipeline:
     def check_add(self, door: doors.Door) -> bool:
         if door.name in self.catalog():
             raise ValueError(f"door {door.name} already exists")
+        url = urlsplit(door.upstream)
+        if url.scheme == "http" and not self.site.lan_ok(url.hostname):
+            raise ValueError(f"door {door.name}: plain http to {url.hostname} is only allowed when "
+                             "[network] lan_cidrs in site.toml lists that address")
         credential = door.auth.credential
         return credential is not None and not self._seal(credential).exists()
 
@@ -90,6 +95,11 @@ class Pipeline:
 
     def plan(self, door: doors.Door, new_seal: bool) -> None:
         print(f"Add door {door.name}: {door.service} ({door.account}), {door.upstream}")
+        if door.address:
+            print(f"Address: always connect to {door.address}, without a name lookup. "
+                  "The certificate must be for the upstream's name.")
+        if door.upstream.startswith("http:"):
+            print("Plain http: requests, answers and any credential cross the network unencrypted.")
         for row in door.rows:
             unchecked = row.rules is None and not set(row.methods) <= set(doors.READS)
             print(f"  {row.id}: {', '.join(row.methods)} {row.path} [{row.tier}]" +

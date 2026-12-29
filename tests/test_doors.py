@@ -99,15 +99,22 @@ class DoorV2(unittest.TestCase):
             with_rules({"query": {"a": {"in": ["1"]}}}), with_rules({"query": {"a": {"in": ["2"]}}}))}
         self.assertEqual(len(versions), 5)
 
-    def test_rules_that_are_not_enforced_yet_are_refused(self):
-        for rules, message in (
-            ({"body": {"mcp": {"tools": ["a"]}}}, "mcp is not supported yet"),
-            ({"body": {"rpc": {"methods": ["a"]}}}, "rpc is not supported yet"),
-            ({"body": {"graphql": {"query": ["a"]}}}, "graphql is not supported yet"),
-            ({"show": ["a"]}, "show is not supported yet"),
-        ):
-            with self.subTest(rules=rules), self.assertRaisesRegex(doors.DoorError, message):
-                with_rules(rules)
+    def test_show_names_fields_of_a_body_the_gate_reads(self):
+        fields = {"fields": {"title": {"text": 9}, "note": {"text": 9, "optional": True}}}
+        rpc = {"rpc": {"methods": ["get", "make"], "params": {"get": {"fields": {}}, "make": fields}}}
+        for body in ({"json": fields}, rpc, {"mcp": {"tools": ["make"], "arguments": {"make": fields}}}):
+            with self.subTest(body=body):
+                with_rules({"body": body, "show": ["title", "note"]})
+                for show in (["other"], [], "title", None, ["title", "title"], [1], ["a b"], ["\u00e9"]):
+                    with self.subTest(show=show), self.assertRaisesRegex(doors.DoorError, "show"):
+                        with_rules({"body": body, "show": show})
+        anything = {"json": {"any": True}}
+        with_rules({"body": anything, "show": [f"f{i}" for i in range(8)]})
+        for rules in ({}, {"body": "any"}, {"body": {"graphql": {"query": ["a"]}}}, {"body": {"json": {"text": 9}}}):
+            with self.subTest(rules=rules), self.assertRaisesRegex(doors.DoorError, "show"):
+                with_rules({**rules, "show": ["a"]})
+        with self.assertRaisesRegex(doors.DoorError, "show"):
+            with_rules({"body": anything, "show": [f"f{i}" for i in range(9)]})
 
     def test_malformed_rules_are_refused(self):
         def field(value):
@@ -125,9 +132,52 @@ class DoorV2(unittest.TestCase):
             field({"int": [2, 1]}), field({"int": [1]}), field({"int": [False, True]}),
             field({"list": {"text": 1}}), field({"list": {"text": 1}, "size": [-1, 1]}),
             field({"list": {"text": 1, "optional": True}, "size": [0, 1]}), field({"fields": {}, "more": 1}),
+            *({"body": {"mcp": body}} for body in (
+                None, {}, {"tools": []}, {"tools": "a"}, {"tools": ["a", "a"]}, {"tools": [1]}, {"tools": [["a"]]},
+                {"handshake": False}, {"methods": ["a"]}, {"arguments": {}}, {"tools": ["a"], "arguments": []},
+                {"tools": ["a"], "arguments": {"b": {"any": True}}}, {"tools": ["a"], "arguments": {"a": {}}},
+                {"tools": ["a"], "arguments": {"a": {"any": True, "optional": True}}})),
+            *({"body": {"rpc": body}} for body in (
+                {}, {"methods": []}, {"tools": ["a"]}, {"methods": ["a"], "handshake": True},
+                {"methods": ["a"], "params": {"b": {"any": True}}})),
         ):
             with self.subTest(rules=rules), self.assertRaisesRegex(doors.DoorError, "reports-write.rules"):
                 with_rules(rules)
+
+    def test_rows_share_a_path_only_when_no_request_fits_both(self):
+        def mcp(*tools, **more):
+            return {"body": {"mcp": {**({"tools": list(tools)} if tools else {}), **more}}}
+
+        def rpc(*methods):
+            return {"body": {"rpc": {"methods": list(methods)}}}
+
+        def shared(first, second, users=(["session"], ["session"])):
+            doc = definition()
+            del doc["test"]
+            doc["users"] = ["session", "jobs", "workloads"]
+            doc["rows"] = [{"id": f"reports-{i}", "methods": ["POST"], "path": {"exact": "/mcp"}, "tier": tier,
+                            "users": who, **({} if rules is None else {"rules": rules})}
+                           for i, (rules, tier, who) in enumerate(zip((first, second), ("free", "window"), users))]
+            return doors.parse(doc)
+
+        for first, second in ((mcp("a", handshake=True), mcp("b")), (mcp(handshake=True), mcp("a", "tools/list")),
+                              (rpc("a"), rpc("b", "c"))):
+            with self.subTest(first=first, second=second):
+                self.assertEqual([row.tier for row in shared(first, second).rows], ["free", "window"])
+        anything = {"body": {"json": {"any": True}}}
+        for first, second in ((mcp("a", "b"), mcp("b")), (mcp("a", handshake=True), mcp("b", handshake=True)),
+                              (rpc("a"), rpc("a")), (mcp("a"), rpc("b")), (mcp("a"), anything), (anything, anything),
+                              (mcp("a"), {"body": "any"}), (mcp("a"), {}), (mcp("a"), None), (None, None)):
+            for rows in ((first, second), (second, first)):
+                with self.subTest(rows=rows), self.assertRaisesRegex(doors.DoorError, "overlapping"):
+                    shared(*rows)
+        for users in ((["session"], ["jobs"]), (["session"], ["job:one"]), (["job:one"], ["job:two"]),
+                      (["jobs"], ["workloads"])):
+            with self.subTest(users=users):
+                self.assertEqual(len(shared(None, None, users).rows), 2)
+        for users in ((["jobs"], ["job:one"]), (["job:one"], ["jobs"]), (["session", "job:one"], ["job:one"])):
+            with self.subTest(users=users), self.assertRaisesRegex(doors.DoorError, "overlapping"):
+                shared(None, None, users)
 
     def test_match_takes_only_the_small_pattern_language(self):
         def match(pattern):
@@ -174,7 +224,7 @@ class DoorV2(unittest.TestCase):
             with self.subTest(name=name), self.assertRaisesRegex(doors.DoorError, "headers"):
                 listed(name, **changes)
 
-    def test_add_plan_shows_rules_and_rows_without_them(self):
+    def test_add_plan_shows_rules_address_and_plain_http(self):
         def plan(door):
             with redirect_stdout(StringIO()) as out:
                 door_cli.Pipeline(door_cli.Host(config.site(), "/nonexistent"), "/records").plan(door, False)
@@ -184,6 +234,11 @@ class DoorV2(unittest.TestCase):
         checked = plan(with_rules({"query": "any"}))
         self.assertNotIn("content not checked", checked)
         self.assertIn('{"query": "any"}', checked)
+        usual = plan(doors.parse(definition()))
+        self.assertNotIn("Address:", usual)
+        self.assertNotIn("unencrypted", usual)
+        self.assertIn("connect to 192.0.2.20,", plan(doors.parse(dict(definition(), address="192.0.2.20"))))
+        self.assertIn("unencrypted", plan(doors.parse(dict(definition(), upstream="http://10.20.0.5:3000"))))
 
     def test_credential_shapes(self):
         for auth, expected in (
@@ -220,6 +275,38 @@ class DoorV2(unittest.TestCase):
         ):
             with self.subTest(delta=delta), self.assertRaises(doors.DoorError):
                 doors.parse(dict(definition(), **delta))
+
+    def test_plain_http_goes_only_to_a_private_address_with_a_port(self):
+        for upstream in ("http://10.20.0.5:3000", "http://172.31.0.1:65535"):
+            with self.subTest(upstream=upstream):
+                self.assertEqual(doors.parse(dict(definition(), upstream=upstream)).upstream, upstream)
+        for host in ("reports.example.invalid:80", "192.0.2.20:80", "172.32.0.1:80", "127.0.0.1:80", "169.254.1.1:80",
+                     "0.0.0.0:80", "10.20.0.5", "10.20.0.5:0", "10.20.0.5:65536", "10.20.0.5:80/a",
+                     "10.20.5:80", "10.20.0.05:80", "a@10.20.0.5:80"):
+            with self.subTest(host=host), self.assertRaisesRegex(doors.DoorError, "plain http|IPv4"):
+                doors.parse(dict(definition(), upstream=f"http://{host}"))
+
+    def test_add_refuses_plain_http_to_an_address_the_site_does_not_list(self):
+        pipeline = door_cli.Pipeline(door_cli.Host(config.site(), "/nonexistent"), "/records")
+        pipeline.check_add(doors.parse(dict(definition(), upstream="http://10.20.0.5:3000")))
+        with self.assertRaisesRegex(ValueError, "10.30.0.5 .*lan_cidrs"):
+            pipeline.check_add(doors.parse(dict(definition(), upstream="http://10.30.0.5:3000")))
+
+    def test_address_is_a_fixed_ip_for_a_named_https_upstream(self):
+        door = doors.parse(dict(definition(), address="192.0.2.20"))
+        self.assertEqual((door.address, door.upstream), ("192.0.2.20", definition()["upstream"]))
+        for address in ("reports.example.invalid", "192.0.2.20:443", "192.0.2.0/24", "", None, 7, "127.0.0.1", "0.0.0.0",
+                        "169.254.1.1", "224.0.0.1", "255.255.255.255", "::1"):
+            with self.subTest(address=address), self.assertRaisesRegex(doors.DoorError, "^address: "):
+                doors.parse(dict(definition(), address=address))
+        for upstream in ("https://192.0.2.20", "https://[2001:db8::1]", "http://10.20.0.5:80", "unix:/run/example/local.sock"):
+            with self.subTest(upstream=upstream), self.assertRaisesRegex(doors.DoorError, "address: needs an https"):
+                doors.parse(dict(definition(), address="192.0.2.20", upstream=upstream))
+
+    def test_address_changes_the_version(self):
+        versions = {tokens.door_version(doors.parse(dict(definition(), **extra)))
+                    for extra in ({}, {"address": "192.0.2.20"}, {"address": "192.0.2.21"})}
+        self.assertEqual(len(versions), 3)
 
     def test_only_a_bounded_whole_number_raises_the_body_limit(self):
         self.assertEqual(doors.parse(definition()).max_body, 16 * 1024 * 1024)

@@ -21,7 +21,7 @@ from common import config, doors, paths, request_rules, tokens, workload  # noqa
 from common.httpmini import HttpError, Request, connection_headers, read_request, response_head, send_json  # noqa: E402
 from common.log import Log  # noqa: E402
 from common.peer import accepting_uid, peer_uid as kernel_peer_uid  # noqa: E402
-from manifest.schema import ManifestError, ManifestIndex, load_dir  # noqa: E402
+from manifest.schema import ManifestError, ManifestIndex, load_dir, narrow_rules  # noqa: E402
 
 MAX_BODY = doors.MAX_BODY
 LARGE_BODIES = 2  # requests over MAX_BODY held in memory at once, for all callers together
@@ -118,9 +118,12 @@ def _operator_uid() -> int | None:
     return _uid(config.site().operator)
 
 
-def _approval_digest(name: str, row_id: str, revision: str, claims: dict, req: Request, headers: dict) -> str:
-    envelope = [name, row_id, revision, claims["sub"], claims["uid"], req.method, req.target,
-                headers, hashlib.sha256(req.body).hexdigest()]
+def _approval_digest(name: str, row: doors.DoorRow, revision: str, claims: dict, req: Request, headers: dict) -> str:
+    body = req.body
+    if row.tier != "free":
+        body, headers = request_rules.approved_part(row.rules, body, headers)
+    envelope = [name, row.id, revision, claims["sub"], claims["uid"], req.method, req.target,
+                headers, hashlib.sha256(body).hexdigest()]
     return hashlib.sha256(json.dumps(envelope, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
@@ -162,6 +165,9 @@ class Gate:
         return claims, toks
 
     def authorize(self, req: Request, uid: int):
+        """Check everything but the content. Returns the rows this caller may use for the method and path; when there
+        are several, request_rules.choose finds the one for the request's body. The last value has the job's own rules
+        by row ID, read from the installed job file, so a change also counts for passes issued before it."""
         claims, toks = self._claims(req, uid)
         if any(not 0x21 <= ord(c) <= 0x7e or c == "#" for c in req.target):
             raise HttpError(400, "invalid request target")
@@ -178,8 +184,8 @@ class Gate:
         door = self.catalog().get(name)
         if door is None:
             raise HttpError(404, "no such door")
-        row = next((r for r in door.rows if r.matches(req.method, inner)), None)
-        if row is None:
+        rows = [r for r in door.rows if r.matches(req.method, inner)]
+        if not rows:
             raise HttpError(404, "no matching door row")
         if name not in tokens.scopes(claims):
             raise HttpError(403, "door not in pass scope")
@@ -214,10 +220,10 @@ class Gate:
             current = tokens.door_context(door, cls, grant)
         except doors.DoorError:
             raise HttpError(403, "installed grant no longer admits the selected rows") from None
-        if (row.id not in signed["rows"] or row.id not in current["rows"]
-                or not tokens.same_params(signed["params"], current["params"])):
+        rows = [r for r in rows if r.id in signed["rows"] and r.id in current["rows"]]
+        if not rows or not tokens.same_params(signed["params"], current["params"]):
             raise HttpError(403, "row or parameters not granted by both pass and installed grant")
-        return claims, door, row, revision, toks[0]
+        return claims, door, rows, revision, toks[0], grant.get("rules", {})
 
     def _send(self, req: Request, headers: dict[str, str], token: str, sent: Callable[[], None]):
         c = http.client.HTTPConnection(*self.agw, timeout=self.timeout)
@@ -235,7 +241,7 @@ class Gate:
             raise
 
     def forward(self, conn: socket.socket, req: Request, headers: dict[str, str], token: str,
-                sent: Callable[[], None], max_answer: int = MAX_BODY) -> int:
+                sent: Callable[[], None], max_answer: int = MAX_BODY, more_headers: tuple[str, ...] = ()) -> int:
         try:
             c, resp = self._send(req, headers, token, sent)
         except ListenerNotAgw:
@@ -246,7 +252,7 @@ class Gate:
             return 502
         try:
             out = [(paths.HOP_HEADER_NAME, "agentgateway")]
-            out.extend((h, v) for h in RESPONSE_HEADERS if (v := resp.getheader(h)) is not None)
+            out.extend((h, v) for h in (*RESPONSE_HEADERS, *more_headers) if (v := resp.getheader(h)) is not None)
             if (resp.getheader("content-type") or "").partition(";")[0] == "text/event-stream":
                 conn.sendall(response_head(resp.status, out))
                 sent = 0
@@ -327,8 +333,8 @@ class Gate:
             # Only an authorized call to a door that raises its limit may send a large body. authorize runs again after
             # the upload, so a grant removed meanwhile still denies it.
             nonlocal slot
-            _, door, row, _, _ = self.authorize(head, uid)
-            if size > (door.max_body if row.rules is None else request_rules.max_bytes(row.rules)):
+            _, door, rows, *_ = self.authorize(head, uid)
+            if size > max(door.max_body if r.rules is None else request_rules.max_bytes(r.rules) for r in rows):
                 return 0
             slot = self.large.acquire(blocking=False)
             if not slot:
@@ -337,22 +343,39 @@ class Gate:
 
         try:
             req = read_request(conn, MAX_BODY, larger, admit if relayed else None)
-            claims, door, row, revision, token = self.authorize(req, uid)
+            claims, door, rows, revision, token, job_rules = self.authorize(req, uid)
+            try:
+                row, read = request_rules.choose(rows, req)
+            except HttpError as e:
+                raise HttpError(e.status, f"door {door.name}: {e.msg}") from None
             hop = connection_headers(req.headers)
             credential_header = (door.auth.header or "").lower()
-            listed = (row.rules or {}).get("headers", ())
-            headers = {h: v for h in (*REQUEST_HEADERS, *listed) if h not in hop and h != credential_header
+            passed = (*REQUEST_HEADERS, *request_rules.header_names(row.rules))
+            headers = {h: v for h in passed if h not in hop and h != credential_header
                        and (v := req.header(h)) is not None}
             if door.doc.get("api_mode") == "anthropic_messages":
                 headers["anthropic-version"] = (req.header("anthropic-version") if "anthropic-version" not in hop
                                                 else None) or "2023-06-01"
                 if "anthropic-beta" not in hop and (beta := req.header("anthropic-beta")) is not None:
                     headers["anthropic-beta"] = beta
+            card = {}
             if row.rules is not None:
                 try:
-                    request_rules.check(row.rules, req, headers)
+                    calls, given = request_rules.check(row.rules, req, headers, read)
                 except HttpError as e:
                     raise HttpError(e.status, f"door {door.name}, row {row.id}: {e.msg}") from None
+            if row.id in job_rules:
+                try:
+                    narrowed = narrow_rules(row.rules, job_rules[row.id], door.auth, door.max_body)
+                    request_rules.check(narrowed, req, headers, read)
+                except HttpError as e:
+                    raise HttpError(e.status, f"door {door.name}, row {row.id}, job rules: {e.msg}") from None
+                except request_rules.RuleError:
+                    raise HttpError(403, f"door {door.name}, row {row.id}: the job's rules do not fit the door") \
+                        from None
+            if row.rules is not None and row.tier != "free":
+                shown = request_rules.card(row.rules, given, req.query)
+                card = {key: value for key, value in (("calls", calls), ("shown", shown)) if value}
             params = claims["tctx"][door.name]["params"]
             if door.upstream.startswith("unix:"):
                 # Local adapters learn who called and the authenticated parameters, never the pass itself.
@@ -363,8 +386,8 @@ class Gate:
             replay = None if APPROVAL_HEADER.lower() in hop else req.header(APPROVAL_HEADER)
             try:
                 result = door_wire.decide((row.id, row.tier), claims["sub"],
-                                          _approval_digest(door.name, row.id, revision, claims, req, headers),
-                                          approval=replay, summary=f"{req.method} {req.path}")
+                                          _approval_digest(door.name, row, revision, claims, req, headers),
+                                          approval=replay, summary=f"{req.method} {req.path}", **card)
             except door_wire.ProtocolError:
                 raise HttpError(403, "door approval denied or unavailable") from None
             verdict = result["verdict"]
@@ -374,7 +397,8 @@ class Gate:
             if verdict != "allow":
                 raise HttpError(403, "door approval denied")
             conn.settimeout(self.timeout)
-            status = self.forward(conn, req, headers, token, free_slot, door.max_answer)
+            status = self.forward(conn, req, headers, token, free_slot, door.max_answer,
+                                  request_rules.answer_headers(row.rules))
             self.log.event("pass", uid=uid, cls=tokens.job_class(claims), row=row.id, status=status,
                            txn=claims.get("txn"))
         except HttpError as e:

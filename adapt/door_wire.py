@@ -11,8 +11,10 @@ class ProtocolError(Exception):
 
 
 def decide(row: tuple[str, str], caller: str, request_digest: str, *,
-           approval: str | None = None, summary: str | None = None) -> dict:
-    """Authorize the gate's exact request or return its pending approval card."""
+           approval: str | None = None, summary: str | None = None,
+           calls: list[str] | None = None, shown: list[str] | None = None) -> dict:
+    """Authorize the gate's exact request or return its pending approval card. `calls` (the tool, method or GraphQL
+    fields) and `shown` (lines of field values) are for the card, and are sent only when there are any."""
     row_id, tier = row
     if tier == 'free' and approval is None:
         return {'verdict': 'allow'}
@@ -20,6 +22,7 @@ def decide(row: tuple[str, str], caller: str, request_digest: str, *,
         reply = wire.exchange(paths.APPROVE_SOCKET, {
             'v': 1, 'op': 'decide', 'row': row_id, 'tier': tier, 'caller': caller,
             'args_sha256': request_digest, 'approval': approval, 'summary': summary,
+            **({'calls': calls} if calls else {}), **({'shown': shown} if shown else {}),
         }, timeout=10)
     except (OSError, ValueError, RecursionError) as error:
         raise ProtocolError('approval unavailable') from error
