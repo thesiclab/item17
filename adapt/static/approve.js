@@ -381,7 +381,8 @@ Page.prototype.showHome = function () {
 Page.prototype.homeWaiting = function (sec) {
   var self = this;
   sec.appendChild(this.el("h2", "Waiting"));
-  return Promise.all([this.api("/api/reviews", {}), this.api("/api/pending", {})]).then(function (both) {
+  var pending = this.api("/api/pending", {}).catch(function () { return {}; });     // lost: the list without a batch
+  return Promise.all([this.api("/api/reviews", {}), pending]).then(function (both) {
     var a = both[0], cards = a.reviews || [], batch = both[1].ok === true ? both[1].batch : [];
     if (a.ok !== true) return sec.appendChild(self.el("p", "Not available: " + self.refusal(a), "bad"));
     if (!cards.length) return sec.appendChild(self.el("p", "Nothing waits for a touch."));

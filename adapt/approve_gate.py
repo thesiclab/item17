@@ -319,34 +319,31 @@ class Gate:
         return {"id": rid, "who": printable(who, 120), "operation": printable(operation, 620),
                 "tier": r["tier"] or "touch"}
 
+    def _waiting(self, now: int, until: int | None) -> list:
+        """The requests that wait for the operator, by id. With the window open (until), Window items run by
+        themselves and are left out."""
+        opened = until is not None and until > now
+        return [(rid, r) for rid, r in sorted(self.requests.items())
+                if r["state"] in LIVE and r["not_after"] > now
+                and not (opened and (r["kind"] == "window-open" or r["tier"] == "window"))]
+
     def op_reviews(self, body: dict) -> dict:
-        """Every waiting request as a card. With the window open, Window items run by themselves and are left out."""
+        """Every waiting request as a card."""
         self._keys(body, set())
         now = self.now()
         until = (self._window() or {}).get("not_after")
-        out = []
         with self.lock:
-            for rid, r in self.requests.items():
-                if r["state"] not in LIVE or r["not_after"] <= now:
-                    continue
-                if until and until > now and (r["kind"] == "window-open" or r["tier"] == "window"):
-                    continue
-                out.append(self._review(rid, r))
-        out.sort(key=lambda c: c["id"])
+            out = [self._review(rid, r) for rid, r in self._waiting(now, until)]
         return {"v": 1, "ok": True, "at": now, "window_until": until, "reviews": out}
 
     def op_pending(self, body: dict) -> dict:
         """The waiting requests with what a signer needs: the batch a touch would cover now."""
         self._keys(body, set())
         now = self.now()
+        until = (self._window() or {}).get("not_after")
         with self.lock:
-            out = []
-            for rid, r in sorted(self.requests.items()):
-                if r["state"] not in LIVE or r["not_after"] <= now:
-                    continue
-                row = {"request": rid, "kind": r["kind"], "title": r["title"], "not_after": r["not_after"],
-                       "tier": r["tier"]}
-                out.append(row)
+            out = [{"request": rid, "kind": r["kind"], "title": r["title"], "not_after": r["not_after"],
+                    "tier": r["tier"]} for rid, r in self._waiting(now, until)]
             batch = self._batch_ids(now)
         return {"v": 1, "ok": True, "pending": out[:200], "batch": batch}
 

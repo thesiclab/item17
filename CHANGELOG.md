@@ -4,6 +4,7 @@
 
 - The wallet uses the same error text for every RPC failure. When the RPC answers with an error, `item17-wallet` prints one error line and exits with code 2.
 - `item17-wallet setup` uses the same error text for every rehearsal failure. `addons/wallet/docs/wallet.md` says that the rehearsal needs Foundry v1.1.0 or newer.
+- While the window is open, a leftover Window item no longer sends a tap on a phone alert to the home page. When only the question about the batch gets no answer, the home page still lists what waits, without the batch button ([#308](https://github.com/thesiclab/item17/issues/308)).
 - The approval page's button for several requests now says how many it approves, and leaves out those that need a touch of their own. Before, one such request made the whole batch fail. A tap on a phone alert opens what waits at that moment, and no longer misses a Window item without a window request ([#308](https://github.com/thesiclab/item17/issues/308)).
 - `item17-wallet setup` starts its rehearsal fork ten blocks behind the newest one, so it no longer fails when the RPC cannot serve that block yet. When the fork does not start, setup shows why ([#312](https://github.com/thesiclab/item17/issues/312)).
 - A root service can send the exact document it wants approved with `root/ask`. The approval page shows it as plain text and offers no Approve button when its hash is not the one to be signed. See `docs/approve.md` ([#298](https://github.com/thesiclab/item17/issues/298)).
