@@ -33,6 +33,7 @@ enabled = true
 [classes]
 read_everything = ["backup"]
 on_failure = "site-alert@%n.service"
+privileged_code_dir = "/usr/local/lib/site-code"
 
 [classes.state_binds]
 sample-reader = ["/srv/state/notes"]
@@ -628,6 +629,48 @@ consumes_queue = true
         out = self.run_native("klass", "remove", "report-writer", installed=True)
         self.assertIn("groupdel q-reports", out)
         self.assertNotIn("q-letters", out)
+
+    def test_a_privileged_class_runs_the_sites_own_code_only_from_a_trusted_folder(self):
+        self.install_with_site(SITE)
+        self.job.write_text('''schema = 1
+class = "backup"
+uid = 20042
+enabled = false
+command = ["/usr/bin/python3", "-I", "/usr/local/lib/site-code/backup/run.py"]
+
+[sandbox]
+read_everything = true
+private_network = false
+ip_address_allow = ["192.0.2.7"]
+''')
+        code = self.root / "usr/local/lib/site-code"
+        folder, script, other = code / "backup", code / "backup/run.py", code / "shared.py"
+
+        def refused(path):
+            before = self.host()
+            out = self.run_native("klass", "add", self.job, expected=1, installed=True)
+            self.assertIn(f"{path}: must be a", out)
+            self.assertEqual(self.host(), before)
+
+        out = self.run_native("klass", "add", self.job, expected=1, installed=True)
+        self.assertIn("site-code: No such file or directory", out)
+        folder.mkdir(parents=True)
+        for file in (script, other):
+            file.write_text("pass\n")
+            file.chmod(0o644)
+        for path in (code, folder, script, other):        # one the class does not name counts too
+            mode = path.stat().st_mode & 0o777
+            for writable in (0o020, 0o002):
+                with self.subTest(path=path.name, writable=oct(writable)):
+                    path.chmod(mode | writable)
+                    refused(path)
+            path.chmod(mode)
+        link = folder / "link.py"
+        link.symlink_to(other)
+        refused(link)
+        link.unlink()
+        self.run_native("klass", "add", self.job, installed=True)
+        self.assertTrue((self.etc / "jobs/backup.toml").is_file())
 
     def run_undo(self, pattern):
         undo = max(self.state.glob(pattern))

@@ -110,6 +110,8 @@ SCHEMA: dict[str, dict[str, tuple[str, Any]]] = {
         "state_binds": ("pathtable", {}),
         # Exact read-only legacy data binds for classes with release code roots (normal sandbox rules still apply).
         "release_data_binds": ("pathtable", {}),
+        # One more folder of root-owned code that classes with read_everything or a rotating credential may run.
+        "privileged_code_dir": ("path", ""),
         # Private installer owns these classes; the core parser recognizes only the listed extension keys.
         "site_managed": ("site_managed", {}),
     },
@@ -336,6 +338,11 @@ def parse(doc: dict, source: str = "site.toml") -> "Site":
     for folder in op["job_code_dirs"]:
         if site.holds_protected(folder):
             raise SiteError(f"{source}: operator.job_code_dirs: {folder} holds the operator's home or a path no job may bind")
+    code_dir = out["classes"]["privileged_code_dir"]
+    if code_dir and (not code_dir.startswith("/") or code_dir.startswith("//") or "*" in code_dir
+                     or os.path.normpath(code_dir) != code_dir or site.holds_protected(code_dir)):
+        raise SiteError(f"{source}: classes.privileged_code_dir: must be a normalized absolute folder that does not hold "
+                        "the operator's home or a path no job may bind")
     from common import workload
     workload.cluster(site)
     return site

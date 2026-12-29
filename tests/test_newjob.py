@@ -121,6 +121,39 @@ class Grants(unittest.TestCase):
             with self.subTest(unit=bad), self.assertRaisesRegex(config.SiteError, "classes.on_failure"):
                 units(bad)
 
+    def test_check_reports_a_code_folder_that_others_can_change(self):
+        site = """schema = 1
+[site]
+name = "example"
+[classes]
+read_everything = ["report-reader"]
+privileged_code_dir = "/usr/local/lib/site-code"
+"""
+        manifest = """schema = 1
+class = "report-reader"
+uid = 20321
+command = ["/usr/local/lib/site-code/run"]
+[sandbox]
+read_everything = true
+private_network = false
+ip_address_allow = ["192.0.2.7"]
+"""
+        with tempfile.TemporaryDirectory() as tmp, config.using(config.loads(site)):
+            system = newjob.System(tmp)
+            code = Path(system.p("/usr/local/lib/site-code"))
+            jobs = Path(system.p("/etc/i17/jobs"))
+            for folder in (code, jobs):
+                folder.mkdir(parents=True)
+            (code / "run").write_text("")
+            (jobs / "report-reader.toml").write_text(manifest)
+            code.chmod(0o755)
+            (code / "run").chmod(0o755)
+            self.assertNotIn("must be a", "\n".join(newjob.check(system)))
+            for path in (code / "run", code.parent):       # a parent folder counts too
+                path.chmod(0o775)
+                self.assertIn(f"{path}: must be a", "\n".join(newjob.check(system)))
+                path.chmod(0o755)
+
     def test_monitor_is_read_as_seconds_for_a_watcher(self):
         scheduled = job() | {"schedule": {"on_calendar": ["daily"], "helpers": {"verify": {"on_calendar": ["weekly"]}}}}
         scheduled["helpers"]["verify"] = ["/bin/echo", "verify"]

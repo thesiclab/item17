@@ -54,6 +54,8 @@
   change and names each one with the reason. The undo of an update now shows the reasons too.
 - `[classes] on_failure` in `site.toml` names your own service to start when a job fails. See `docs/agent-jobs.md`
   ([#337](https://github.com/thesiclab/item17/issues/337)).
+- `[classes] privileged_code_dir` in `site.toml` names one more root-owned code folder for classes with `read_everything`
+  or a rotating credential. See `docs/agent-jobs.md` ([#340](https://github.com/thesiclab/item17/issues/340)).
 - `[classes] read_everything_hidden` accepts paths that start with `~`, like the other path settings.
 - Removing a job class deletes the groups it was installed with, also when `[classes] queue_names` changed since then.
 - After an update, uninstall checks the version file like the other installed files.

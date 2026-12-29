@@ -38,6 +38,16 @@ The folder stays read-only and cannot hold the job's command. It is refused when
 
 `[classes.site_managed.<class>]` names extra job file keys (`manifest_keys`, `sandbox_keys`) that your own installer handles; Item 17 then does not install, change or remove that class.
 
+A class with `read_everything` or a rotating credential runs only root-owned code from Item 17's own folder. To keep your own code for such a class, name one more folder in `site.toml`:
+
+```toml
+[classes]
+read_everything = ["backup"]
+privileged_code_dir = "/usr/local/lib/site-code"
+```
+
+The folder, its parent folders and everything in it must belong to root, with no write access for anyone else and no links. `klass add`, `newjob` and `newjob --check` check this and name the first path that fails.
+
 To hear about a failed job, name your own service in `site.toml`. Item 17 does not ship one:
 
 ```toml
