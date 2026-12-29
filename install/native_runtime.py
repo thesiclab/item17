@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import socket
+import subprocess
 import sys
 import time
 
@@ -21,7 +22,8 @@ def gateway_config(manifests, catalog):
     return text, hashlib.sha256(text.encode()).hexdigest() + "\n"
 
 
-def render_installed(root="", *, leaving=()):
+def load_installed(root="", *, leaving=()):
+    """The installed jobs, doors and seal names. Every door needs its seal, and every seal a door."""
     catalog = doors.load_dir(root + paths.DOORS_DIR, trusted=not root)
     manifests = schema.load_dir(root + paths.MANIFEST_DIR)
     names = sorted({door.auth.credential for door in catalog.values() if door.auth.credential})
@@ -33,6 +35,11 @@ def render_installed(root="", *, leaving=()):
     for path in store.iterdir():
         if path.name not in names and path.name not in leaving:
             raise ValueError(f"gateway seal without a door: {path.name}")
+    return manifests, catalog, names
+
+
+def render_installed(root="", *, leaving=()):
+    manifests, catalog, names = load_installed(root, leaving=leaving)
     if root:
         text, record = gateway_config(manifests, catalog)
         output = Path(root + paths.AGW_CONFIG)
@@ -110,6 +117,14 @@ def test_class(name):
                 raise SystemExit(f"door {name} TEST returned HTTP {status}; expected {test['expect']}")
 
 
+def check_installed(root):
+    """Refuse a set of jobs and doors in which a job's grant does not fit its door."""
+    from cli.klass import check_grants
+    manifests, catalog, _ = load_installed(root)
+    for manifest in manifests.values():
+        check_grants(manifest, catalog)
+
+
 def check_site(path, operator):
     fw = Path(__file__).resolve().parents[1]
     from cli.layout import installer_changes, site_text
@@ -129,14 +144,39 @@ def main():
     actions.add_parser("test-class").add_argument("name")
     render = actions.add_parser("render")
     render.add_argument("--root", default="")
+    render.add_argument("--leaving", action="append", default=[], help="a seal that may be there without a door")
+    actions.add_parser("check-installed").add_argument("--root", required=True)
+    test_doors = actions.add_parser("test-doors")
+    test_doors.add_argument("--root", default="")
+    test_doors.add_argument("names", nargs="+")
+    seal = actions.add_parser("seal")
+    seal.add_argument("--root", default="")
+    seal.add_argument("--secret-fd", type=int)
+    seal.add_argument("--source-undo", type=Path)
+    seal.add_argument("--source-undo-fd", type=int)
+    seal.add_argument("name")
     check = actions.add_parser("check-site")
     check.add_argument("site")
     check.add_argument("operator")
     args = parser.parse_args()
     if args.action == "render":
-        render_installed(args.root)
+        render_installed(args.root, leaving=args.leaving)
     elif args.action == "test-class":
         test_class(args.name)
+    elif args.action in ("check-installed", "test-doors", "seal"):
+        from cli import door
+        try:
+            if args.action == "check-installed":
+                check_installed(args.root)
+            elif args.action == "test-doors":
+                catalog = doors.load_dir(doors.doors_dir(args.root), trusted=not args.root)
+                for name in args.names:
+                    door.test(door.Host(config.site(), args.root), catalog[name])
+            else:
+                door.seal(door.Host(config.site(), args.root), args.name, args.secret_fd,
+                          args.source_undo, args.source_undo_fd)
+        except (OSError, ValueError, subprocess.SubprocessError, schema.ManifestError) as exc:
+            raise SystemExit(f"item17-native: {exc}") from None
     elif args.action == "check-site":
         if changed := check_site(args.site, args.operator):
             raise SystemExit(f"changed: {', '.join(changed)}")
