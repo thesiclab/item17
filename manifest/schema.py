@@ -746,9 +746,12 @@ def _agent(d, w: str, *, binds_ro, rms, publishes) -> dict:
         # Existing site-specific engine configuration is metadata; the manifest's command owns execution.
         _check_keys(d, {"engine", "python", "profile", "model", "dispatch_users"}, where)
         return dict(d)
-    _check_keys(d, {"engine", "brief", "time_limit_sec", "model", "notify"}, where)
-    if engine not in ("claude", "codex"):
-        raise ManifestError(f"{where}.engine: expected claude, codex, hermes or deterministic")
+    if engine not in ("claude", "codex", "watch"):
+        raise ManifestError(f"{where}.engine: expected claude, codex, hermes, deterministic or watch")
+    keys = {"engine", "brief", "time_limit_sec"}
+    if engine != "watch":
+        keys.update(("model", "notify"))
+    _check_keys(d, keys, where)
     brief = _req(d, "brief", str, where)
     if not ABS_PATH_RE.fullmatch(brief) or brief.startswith("//") or os.path.normpath(brief) != brief:
         raise ManifestError(f"{where}.brief: use an absolute, normalized file path")
@@ -764,7 +767,10 @@ def _agent(d, w: str, *, binds_ro, rms, publishes) -> dict:
     if model and not re.fullmatch(r"[A-Za-z0-9._:-]{1,64}", model):
         raise ManifestError(f"{where}.model: use 1–64 letters, digits, or . _ : - (or leave empty)")
     notify = _opt(d, "notify", bool, False, where)
-    if not publishes:
+    if engine == "watch":
+        if publishes:
+            raise ManifestError(f"{where}: watch jobs cannot publish")
+    elif not publishes:
         raise ManifestError(f"{where}: set io.publishes = true for the report")
     return {"engine": engine, "brief": brief, "time_limit_sec": limit, "model": model, "notify": notify}
 
@@ -1070,6 +1076,8 @@ def parse(data: dict, source: str = "") -> Manifest:
     raw = _strlist(creds, "raw", f"{w}.credentials")
     if policy is not None and raw:
         raise ManifestError(f"{w}.credentials.raw: site-managed classes cannot have raw credentials")
+    if raw and agent and agent["engine"] == "watch":
+        raise ManifestError(f"{w}.credentials.raw: watch jobs cannot have raw credentials")
     rotation = config.site().v("credentials", "rotating")
     rotating = ""
     for c in raw:
