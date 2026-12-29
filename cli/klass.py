@@ -340,6 +340,9 @@ def build_add(site, sysv, *, jobs=(), door_files=(), replace=False, template=Non
 
     store = Path(doors.cred_dir(root))
     missing = {name for name in seals(new_doors) if not (store / name).exists()}
+    # The gateway refuses such a seal too, but only after the jobs are stopped.
+    if stray := sorted({path.name for path in store.iterdir()} - seals(old_doors) - seals(new_doors)):
+        raise ValueError(f"gateway seal without a door: {', '.join(stray)}; add its door in the same run or move the seal away")
     if template and seals(new_doors) != missing:
         raise ValueError("Choose an unused seal name")
     if new_seal and not missing:

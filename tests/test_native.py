@@ -867,6 +867,20 @@ ip_address_allow = ["192.0.2.7"]
         self.assertEqual({r["name"] for r in self.route_rows()}, {"reports", "notes"})
         self.assertEqual(len(list(self.state.glob("undo-native-add-several-*.sh"))), 1)
 
+    def test_a_seal_without_a_door_is_refused_before_any_change(self):
+        self.install_shared_door()
+        stray = self.seals / "notes-reader"
+        stray.write_bytes(b"placed ahead of its door")
+        before = self.host_files()
+        changed = self.job_file("first-reader", 20051, extra='description = "changed"')
+        for args in ((changed, "--replace"), (self.job_file("third-reader", 20053),)):
+            out = self.run_native("klass", "add", *args, expected=1, installed=True)
+            self.assertIn("gateway seal without a door: notes-reader", out)
+            self.assertNotIn("systemctl stop", out)
+            self.assertEqual(self.host_files(), before)
+        self.run_native("klass", "add", changed, "--replace", "--doors", self.door_file("notes"), installed=True)
+        self.assertEqual(stray.read_bytes(), b"placed ahead of its door")
+
     def test_a_replaced_job_keeps_its_identity_and_loses_what_the_new_file_leaves_out(self):
         self.install_shared_door()
         before = self.host_files()
