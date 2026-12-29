@@ -157,7 +157,7 @@ max_bytes = 10
                 self.assertEqual(newjob.main(["report-writer", "--jobs-dir", f"{tmp}/jobs", "--root", tmp]), 1)
             self.assertIn(message, err.getvalue())
             with self.assertRaisesRegex(schema.ManifestError, message):
-                klass.build_install_class(config.site(), str(file), newjob.System(tmp))
+                klass.build_add(config.site(), newjob.System(tmp), jobs=[str(file)])
 
     def test_forward_reaches_a_tailnet_address_only_when_the_site_lists_it_alone(self):
         def forward(cidrs, address, to=None):
