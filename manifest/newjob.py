@@ -137,7 +137,7 @@ def main(argv=None) -> int:
         from cli.klass import check_grants
         check_grants(manifest, doors.load_dir(system.p(paths.DOORS_DIR), trusted=system.root == "/"), install=True)
         invocation = ["sudo", f"{site.fw_lib}/tools/item17-native", "klass", "add", str(file.resolve()),
-                      "--operator", site.operator]
+                      "--operator", site.operator, "--prefix", site.prefix]
         print(f"cd {shlex.quote(site.fw_lib)} && {shlex.join(invocation)}")
         return 0
     except (OSError, ValueError, config.SiteError, schema.ManifestError) as exc:

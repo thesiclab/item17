@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import pty
 import select
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -411,6 +412,24 @@ def parse(doc, *args, **kwargs):
         self.assertFalse(self.etc.exists() or self.fw.exists())
         self.run_undo("undo-native-uninstall-*.sh")
         self.assertEqual((self.etc / "site.toml").read_text(), site_text)
+
+    def test_the_command_newjob_prints_installs_the_job_under_an_own_name(self):
+        name = ("--prefix", "example")
+        self.run_native("install", "--gateway", self.gateway, *name)
+        self.fw = self.root / "usr/local/lib/example-fw"
+        self.run_native("door", "add", self.definition, *name, installed=True)
+        draft = self.root.parent / "jobs/report-writer/job.toml"
+        draft.parent.mkdir(parents=True)
+        draft.write_text(self.job.read_text().replace("trailcam", "example"))
+        printed = subprocess.run([sys.executable, "-B", str(self.fw / "manifest/newjob.py"), "report-writer",
+                                  "--jobs-dir", str(draft.parents[1]), "--root", str(self.root)],
+                                 env={**os.environ, "ITEM17_SITE": str(self.root / "etc/example/site.toml")},
+                                 capture_output=True, text=True, timeout=8)
+        self.assertEqual(printed.returncode, 0, printed.stderr)
+        command = shlex.split(printed.stdout.partition("&& ")[2])
+        self.assertEqual(command[:2], ["sudo", "/usr/local/lib/example-fw/tools/item17-native"])
+        self.run_native(*command[2:], installed=True)
+        self.assertTrue((self.root / "etc/example/jobs/report-writer.toml").is_file())
 
     def test_the_install_undo_removes_an_own_name(self):
         self.run_native("install", "--gateway", self.gateway, "--prefix", "example")
