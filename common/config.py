@@ -43,6 +43,7 @@ CRED_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
 WORD_RE = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,40}$")
 TZ_RE = re.compile(r"^$|^[A-Za-z0-9_+-]+(/[A-Za-z0-9_+-]+){0,2}$")
 UNIT_GLOB_RE = re.compile(r"^[A-Za-z0-9@._:*-]{1,128}$")
+FAILURE_UNIT_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,99}(@%n)?\.service")
 ABS_RE = re.compile(r"^/[A-Za-z0-9._/@+*-]*$")   # "*": a glob in protected_paths
 IDENTIFIER_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
@@ -97,6 +98,8 @@ SCHEMA: dict[str, dict[str, tuple[str, Any]]] = {
         "lan_cidrs": ("cidrlist", []),
     },
     "classes": {
+        # The site's own service that systemd starts when a job fails; "@%n" passes it the failed unit's name.
+        "on_failure": ("failure_unit", ""),
         "read_everything": ("wordlist", []),
         # host paths (beyond the fixed list) a read_everything class must never see; /root is always added
         "read_everything_hidden": ("pathlist", []),
@@ -167,7 +170,7 @@ def _check(kind: str, v: Any, where: str) -> Any:
         if not isinstance(v, bool):
             bad("must be a boolean")
         return v
-    if kind in ("str", "tz", "name", "prefix", "user", "word", "path"):
+    if kind in ("str", "tz", "name", "prefix", "user", "word", "path", "failure_unit"):
         if not isinstance(v, str):
             bad("must be a string")
         if kind == "tz" and not TZ_RE.fullmatch(v):
@@ -180,6 +183,8 @@ def _check(kind: str, v: Any, where: str) -> Any:
             bad("not a user name")
         if kind == "word" and not WORD_RE.fullmatch(v):
             bad("must be a short lower-case word")
+        if kind == "failure_unit" and v and not FAILURE_UNIT_RE.fullmatch(v):
+            bad("must be a service name such as site-alert.service or site-alert@%n.service")
         if kind == "path" and v and not (ABS_RE.fullmatch(v) or (v.startswith("~") and ABS_RE.fullmatch(v[1:] or "/"))):
             bad("must be an absolute path (or start with ~)")
         return v

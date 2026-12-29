@@ -32,6 +32,7 @@ enabled = true
 
 [classes]
 read_everything = ["backup"]
+on_failure = "site-alert@%n.service"
 
 [classes.state_binds]
 sample-reader = ["/srv/state/notes"]

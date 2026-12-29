@@ -52,6 +52,8 @@
   not the home itself.
 - An update reads the installed jobs and doors with the new version first. When it cannot read one, it stops before any
   change and names each one with the reason. The undo of an update now shows the reasons too.
+- `[classes] on_failure` in `site.toml` names your own service to start when a job fails. See `docs/agent-jobs.md`
+  ([#337](https://github.com/thesiclab/item17/issues/337)).
 - `[classes] read_everything_hidden` accepts paths that start with `~`, like the other path settings.
 - Removing a job class deletes the groups it was installed with, also when `[classes] queue_names` changed since then.
 - After an update, uninstall checks the version file like the other installed files.

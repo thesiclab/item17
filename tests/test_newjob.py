@@ -88,6 +88,39 @@ class Grants(unittest.TestCase):
         with self.assertRaisesRegex(schema.ManifestError, "fallback timer"):
             schema.parse(data)
 
+    def test_a_failed_job_starts_the_unit_the_site_names(self):
+        data = job() | {"after_run": "tidy", "io": {"consumes_queue": True}, "schedule": {"queue_trigger": "take"}}
+        data["helpers"].update(tidy=["/bin/echo", "tidy"], take=["/bin/echo", "take"])
+        watching = job() | {"schedule": {"path_changed": ["/srv/pub/notes/today.json"], "on_calendar": ["daily"]}}
+        always_on = job() | {"service": {"heartbeat_sec": 60}}
+
+        def units(unit=None):
+            setting = f'[classes]\non_failure = "{unit}"\n' if unit is not None else ""
+            with config.using(config.loads(f'schema = 1\n[site]\nname = "example"\n{setting}')):
+                m, service = schema.parse(data), schema.parse(always_on)
+                paths = generate.queue_path_unit(m) + generate.path_unit(schema.parse(watching))
+                return (generate.service(m), generate.service(m, "take"), paths, generate.service(service),
+                        "\n".join(generate.unit_properties(service)))
+
+        main, helper, path_units, service, shell = units("site-alert@%n.service")
+        self.assertIn("\nOnFailure=site-alert@%n.service i17-job-report-writer-tidy.service\n", main)
+        for text in (helper, service):
+            self.assertIn("\nOnFailure=site-alert@%n.service\n", text)
+        self.assertEqual(path_units.count("\nOnFailure=site-alert@%n.service\n"), 2)
+        self.assertIn("\nSuccessExitStatus=143\n", service)      # a normal stop of an always-on job
+        for text in (main, helper, shell):
+            self.assertNotIn("SuccessExitStatus", text)
+
+        main, helper, path_units, service, shell = units()
+        self.assertIn("\nOnFailure=i17-job-report-writer-tidy.service\n", main)
+        for text in (helper, path_units, service):
+            self.assertNotIn("OnFailure", text)
+        self.assertNotIn("SuccessExitStatus", service)
+
+        for bad in ("site-alert", "site-alert@%i.service", "a.service b.service", "a.service\\nExecStart=/bin/true"):
+            with self.subTest(unit=bad), self.assertRaisesRegex(config.SiteError, "classes.on_failure"):
+                units(bad)
+
     def test_monitor_is_read_as_seconds_for_a_watcher(self):
         scheduled = job() | {"schedule": {"on_calendar": ["daily"], "helpers": {"verify": {"on_calendar": ["weekly"]}}}}
         scheduled["helpers"]["verify"] = ["/bin/echo", "verify"]
