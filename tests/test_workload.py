@@ -12,6 +12,8 @@ import threading
 import time
 import unittest
 import uuid
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
@@ -21,7 +23,7 @@ import jwt
 from bridge import workload as relay
 from common import config, doors, workload
 from gate.server import Caps, Gate, caller_header, serve, workload_caps
-from mint.server import Mint, Refused
+from mint.server import Mint, Refused, serve as serve_mint
 from tests import TESTBOX_SITE
 from tests.fakes import FakeUpstream, wait_for
 from tests.helpers import TmpDir, quiet_log, signer
@@ -196,6 +198,40 @@ class WorkloadIdentityTest(unittest.TestCase):
             with config.using(self.cluster.site(self.tmp, {"bob": "agent-bob"})):   # alice removed from enrollment
                 self.assertEqual(gate_request(gate, "POST", "/agent-mail/v1/agents", token, body=b"{}")[0], 403)
         self.assertEqual(len(up.seen), 1)
+
+    def test_many_pods_can_call_at_the_same_moment(self):
+        self.catalog["stock"] = pod_door("stock")
+        gate_path, mint_path, stop = str(self.tmp / "gate.sock"), str(self.tmp / "refresh.sock"), threading.Event()
+        self.addCleanup(stop.set)
+
+        def review(cluster, token):
+            time.sleep(0.2)  # long enough for every call to be open at once
+            return self.cluster.review({"token": token, "audiences": [cluster.audience]})
+
+        self.enterContext(patch.object(workload, "review", review))
+        proofs = [self.cluster.token(account) for account in ("agent-alice", "agent-bob") for _ in range(32)]
+        with FakeUpstream() as up:
+            gate = self.gate(up, caps=Caps(workloads=(32, 600)))
+            for target, args in ((serve, (gate, gate_path, stop)),
+                                 (serve_mint, (self.mint, str(self.tmp / "mint.sock"), mint_path, stop))):
+                threading.Thread(target=target, args=args, daemon=True).start()
+            self.assertTrue(wait_for(gate_path) and wait_for(mint_path))
+            server = self.enterContext(relay.Relay(("127.0.0.1", 0), None, mint_path, gate_path))
+            threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
+            self.addCleanup(server.shutdown)
+            start = threading.Barrier(len(proofs))
+
+            def call(proof):
+                conn = http.client.HTTPConnection(*server.server_address, timeout=20)
+                try:
+                    start.wait(10)
+                    conn.request("GET", "/stock/read", headers={"Authorization": f"Bearer {proof}"})
+                    return conn.getresponse().status
+                finally:
+                    conn.close()
+
+            with ThreadPoolExecutor(len(proofs)) as pool:
+                self.assertEqual(Counter(pool.map(call, proofs)), {200: len(proofs)})
 
     def test_a_change_of_the_enrolled_workloads_needs_no_restart(self):
         file = self.tmp / "site.toml"

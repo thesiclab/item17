@@ -22,6 +22,7 @@ from common import config
 UNIT = "workload"           # req_wl of a workload pass
 PREFIX = "workload:"        # sub = <sub_prefix>workload:<name>; job class names cannot contain ':'
 PASS_TTL = 60
+MINT_REQUESTS = 32          # the relay's open requests at the mint, for all pods together: half of the mint's total
 REVIEW_PATH = "/apis/authentication.k8s.io/v1/tokenreviews"
 REVIEW_VERSION = "authentication.k8s.io/v1"
 MAX_REVIEW = 65536

@@ -15,11 +15,12 @@ import os
 import socket
 import ssl
 import sys
+import threading
 from contextlib import closing
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from common import config, doors, paths  # noqa: E402
+from common import config, doors, paths, workload  # noqa: E402
 
 MAX_BODY = doors.MAX_BODY
 # The gate drops the ones the door does not take.
@@ -43,7 +44,7 @@ def workload_pass(mint: str, proof: str) -> str | None:
         s.connect(mint)
         s.sendall(json.dumps({"op": "workload", "token": proof}).encode() + b"\n")
         with s.makefile("rb") as replies:
-            reply = json.loads(replies.readline(65536) or b"{}")
+            reply = json.loads(replies.read(65536) or b"{}")  # to the end: then the mint has freed the slot
     return reply.get("token") if isinstance(reply.get("token"), str) else None
 
 
@@ -95,7 +96,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         # the pass before reading it.
         body = self.rfile.read(size) if size <= MAX_BODY else self.pieces(size)
         try:
-            token = workload_pass(self.server.mint, proof)
+            with self.server.mint_slots:  # the mint refuses more at once, so the others wait here
+                token = workload_pass(self.server.mint, proof)
         except (OSError, ValueError):
             return self.refuse(503, "Item 17 mint unavailable")
         if token is None:
@@ -133,6 +135,7 @@ class Relay(http.server.ThreadingHTTPServer):
     def __init__(self, address, tls: ssl.SSLContext | None, mint: str, gate: str):
         super().__init__(address, Handler)
         self.tls, self.mint, self.gate = tls, mint, gate
+        self.mint_slots = threading.BoundedSemaphore(workload.MINT_REQUESTS)
 
     def handle_error(self, *_):
         pass  # error text from a client can hold token bytes

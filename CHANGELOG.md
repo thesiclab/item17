@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Many Kubernetes pods can call at the same moment without a 503 from the workload relay. The pods together use at most half of the mint's open requests ([#292](https://github.com/thesiclab/item17/issues/292)).
 - Changes to `[kubernetes.workloads]` in `site.toml` apply to the next request, without a restart ([#292](https://github.com/thesiclab/item17/issues/292)).
 - The workload relay for Kubernetes pods starts as installed; its service could not load the system's `jwt` package ([#292](https://github.com/thesiclab/item17/issues/292)).
 - A door file can set `max_answer_bytes` for answers up to 512 MiB, which the gate passes on in pieces instead of holding them. The workload relay carries larger uploads for a door with `max_body_bytes`, and the headers Git needs for a door that lists them. See Git over HTTP in `docs/doors.md` ([#291](https://github.com/thesiclab/item17/issues/291)).

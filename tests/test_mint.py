@@ -6,7 +6,7 @@ import threading
 import unittest
 from contextlib import contextmanager
 
-from common import doors, tokens
+from common import doors, tokens, workload
 from common.peer import PeerError, PeerInspector, parse_systemd_address, unit_from_cgroup
 from manifest.schema import UID_MIN, ManifestIndex, parse
 from mint.server import Mint, Refused, RefreshAdmission, serve
@@ -208,3 +208,9 @@ class TestMint(unittest.TestCase):
         self.assertFalse(slots.take(3))
         slots.give(1)
         self.assertTrue(slots.take(3))
+
+    def test_the_workload_relay_leaves_room_for_the_session_and_jobs(self):
+        slots = RefreshAdmission(shares={1: workload.MINT_REQUESTS})
+        self.assertEqual(sum(slots.take(1) for _ in range(100)), 32)
+        for uid in (2, 3, 4, 5):
+            self.assertEqual(sum(slots.take(uid) for _ in range(100)), 8)
