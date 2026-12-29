@@ -65,9 +65,22 @@ enabled = true
 read_everything = ["backup"]
 ```
 
-The installer sets everything else, such as the name, prefix and ports. It refuses a file that changes one of those, or that has a wrong value, names the setting and changes nothing.
+The installer sets everything else, such as the ports; the name and prefix come from [`--prefix`](#your-own-name). It refuses a file that changes one of those, or that has a wrong value, names the setting and changes nothing.
 
 The same settings can be changed later in `/etc/<prefix>/site.toml`; the next `klass add` uses them. An update keeps the file as it is, and so does the undo of an update. Both stop before any change when their version cannot read the file.
+
+## Your own name
+
+An install is called `trailcam` unless you choose another name with `item17-native install --prefix example`. The name becomes part of every folder, unit and account: `/etc/example`, `/usr/local/lib/example-fw`, `example-mint.service`. It is 1 to 15 lowercase letters and digits and starts with a letter; `job`, `pub` and `q` are taken. The installer changes nothing when an account or group has that name, or when one of the folders, units or accounts it would make already exists.
+
+With `--site FILE`, set both `name` and `prefix` under `[site]` to the same name. Give the same `--prefix` to every later `item17-native` command. The `item17` commands find the install by themselves:
+
+```sh
+cd /usr/local/lib/example-fw
+sudo ./tools/item17-native uninstall --operator "$(id -un)" --prefix example
+```
+
+`item17 install` and `trailcam item17 install` always make a new install under the name `trailcam`. Where other pages show `/usr/local/lib/trailcam-fw`, use the folder with your name. One host holds one install, whatever its name: the gateway port and the credential status service are the same for all.
 
 ## Release
 

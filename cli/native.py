@@ -383,6 +383,8 @@ if [[ "$SIMULATE" != 1 ]]; then
     check "port $AGW_PORT is unused" port_unused "$AGW_PORT"
 fi
 '''
+    if s.prefix not in profile.NATIVE_PROFILES:
+        b.checks += """check "no account or group is named $PREFIX" no_account "$PREFIX"\n"""
     b.checks = ABS_TABLE + b.checks
     b.plan = ["Install the Item 17 mint, gate, pinned agentgateway, encrypted credential store and per-job identity tools.",
               "Install framework and config under $LIB_NATIVE and $ETC; add units under $UNIT_DIR.",
@@ -1175,7 +1177,8 @@ def parser():
 
     def profile_args(sub):
         sub.add_argument("--operator", required=True)
-        sub.add_argument("--prefix", choices=profile.NATIVE_PROFILES, default=profile.DEFAULT_PROFILE, help=argparse.SUPPRESS)
+        sub.add_argument("--prefix", metavar="NAME", default=profile.DEFAULT_PROFILE,
+                         help="the install's name in its folders, units and accounts (default: %(default)s)")
         sub.add_argument("--decline-code", type=int, choices=(0, 3), default=0, help=argparse.SUPPRESS)
         sub.add_argument("--simulate", action="store_true")
         sub.add_argument("--root", type=Path)
@@ -1334,6 +1337,10 @@ def main(argv=None, *, repo):
         ap.error("--simulate and --root DIR are required together")
     if not config.USER_RE.fullmatch(a.operator):
         ap.error("--operator must be a Unix login name")
+    try:
+        profile.check_name(a.prefix)
+    except ValueError as e:
+        ap.error(f"--prefix: {e}")
     try:
         gateway = read_gateway(a.gateway, simulate) if a.action == "install" else None
         root = supplied_root.resolve(strict=True) if simulate else Path("/")

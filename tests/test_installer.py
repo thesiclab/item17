@@ -40,6 +40,9 @@ class InstallerTest(unittest.TestCase):
         for name in ("mint", "gate", "agw"):
             if name not in omit:
                 (units / f"{prefix}-{name}.service").touch()
+        framework = self.root / f"usr/local/lib/{prefix}-fw/mint"
+        framework.mkdir(parents=True, exist_ok=True)
+        (framework / "server.py").touch()
         etc = self.root / "etc" / prefix
         etc.mkdir(parents=True, exist_ok=True)
         (etc / "jobs").mkdir(exist_ok=True)
@@ -64,7 +67,7 @@ class InstallerTest(unittest.TestCase):
         self.assertFalse(installer.warning_path(self.home).exists())
 
     def test_real_markers_distinguish_current_and_legacy_installs(self):
-        self.host("mabus")
+        self.host("example")
         rc, stdout, _ = self.invoke("status", "--json")
         report = json.loads(stdout)
         self.assertEqual(rc, 0)
@@ -81,9 +84,31 @@ class InstallerTest(unittest.TestCase):
             self.assertEqual(self.invoke("approvals", "enroll", "hermes")[0], 0)
         stage.assert_called_once_with("enroll", ["hermes"], profile="item17")
 
+    def test_an_install_under_its_own_name_is_found_and_managed(self):
+        self.host("example", "v9.8.7")
+        with patch("cli.install_host.stage", return_value=0) as stage:
+            # A private build has the same layout but no owner record: it is reported and never managed.
+            self.assertTrue(json.loads(self.invoke("status", "--json")[1])["installed"])
+            for command in (("approvals", "enroll", "phone"), ("doors", "remove", "reports"), ("doors", "list", "--json")):
+                self.assertIn("requires the public Item 17 host profile", self.invoke(*command)[2])
+            stage.assert_not_called()
+            (self.root / "etc/example/native-owner").write_text(pwd.getpwuid(os.getuid()).pw_name + "\n")
+            self.assertEqual(self.invoke("approvals", "enroll", "phone")[0], 0)
+            stage.assert_called_once_with("enroll", ["phone"], profile="example")
+
+    def test_an_interrupted_install_under_its_own_name_is_not_installed_over(self):
+        (self.root / "usr/local/lib/example-native-install").mkdir(parents=True)
+        self.assertIsNone(installer.partial_profile(self.root))     # the undo records an uninstall leaves behind
+        (self.root / "etc/example").mkdir(parents=True)
+        self.assertEqual(installer.partial_profile(self.root), "example")
+        with patch("cli.install_host.install", side_effect=AssertionError("partial host must not elevate")):
+            rc, _, error = self.invoke("install", "--terminal")
+        self.assertEqual(rc, 1)
+        self.assertIn("incomplete", error)
+
     def test_partial_install_is_not_combined_or_overwritten(self):
         self.host("trailcam", "v9.8.7", omit=("gate",))
-        self.host("mabus", omit=("mint",))
+        self.host("example", omit=("mint",))
         with patch("cli.install_host.install", side_effect=AssertionError("partial host must not elevate")):
             rc, _, error = self.invoke("install", "--client", "trailcam")
         self.assertEqual(rc, 1)
