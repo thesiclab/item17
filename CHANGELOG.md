@@ -77,6 +77,9 @@
   the fields whose values it shows. An approval for an MCP or JSON-RPC call still fits when the client sends the same
   call again with a new `id`. See `docs/doors.md` and `docs/approve.md`
   ([#294](https://github.com/thesiclab/item17/issues/294)).
+- A door row with a stricter tier can cover part of a looser row's paths, and then decides those requests.
+  `path.contains` narrows a prefix to paths with one of the listed words, for example to require a window for some of
+  the free reads. See `docs/doors.md` ([#294](https://github.com/thesiclab/item17/issues/294)).
 
 ## 0.4.0 (2026-12-22)
 

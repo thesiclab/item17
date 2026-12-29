@@ -25,7 +25,7 @@ This example uses a reserved domain. Replace the destination and review the rows
 - `address` is optional and gives an `https` upstream with a host name a fixed IPv4 address, for example `"address": "192.0.2.20"`. The gateway connects there without looking the name up. The certificate must still be for the name in `upstream`, and the service gets that name as `Host`. Loopback, link-local, multicast and reserved addresses are refused. It needs no entry in `lan_cidrs`.
 - `auth.type` is `none`, `bearer` (the Authorization header), `header` (set `header` and optionally `prefix`), or `query` (set `param`). For authenticated doors, `credential` names a seal; it is never the credential value. OAuth, refresh, signing and lookups belong in a local adapter behind a Unix socket, not in the door file.
 - `users` can name `session` (the configured operator), `jobs` (installed classes whose manifests grant this door), `job:<class>` (a named class with a grant), or `workloads` (Kubernetes pods enrolled in `[kubernetes.workloads]`, see [agent mail](agent-mail.md#one-agent-per-kubernetes-pod)). A row can narrow that audience.
-- Every row needs a stable `<door>-…` ID, an explicit list of HTTP methods, one `path.exact`, `path.prefix` or `path.pattern`, and a `free`, `window`, or `touch` [tier](approve.md). Prefixes match whole path segments: `/reports` matches `/reports/monthly`, not `/reports-old`. In a pattern, `*` is exactly one whole segment: `{"pattern": "/api/sites/*/stats"}` matches `/api/sites/7/stats`, not `/api/sites/7/8/stats`. Rows with a method in common may match the same path only if no request can fit both, see [Several rows on one path](#several-rows-on-one-path). A request with no permitted row is denied.
+- Every row needs a stable `<door>-…` ID, an explicit list of HTTP methods, one `path.exact`, `path.prefix` or `path.pattern`, and a `free`, `window`, or `touch` [tier](approve.md). Prefixes match whole path segments: `/reports` matches `/reports/monthly`, not `/reports-old`. In a pattern, `*` is exactly one whole segment: `{"pattern": "/api/sites/*/stats"}` matches `/api/sites/7/stats`, not `/api/sites/7/8/stats`. Rows with a method in common may match the same path only in the cases under [Several rows on one path](#several-rows-on-one-path). A request with no permitted row is denied.
 - A row can have `rules` that limit the content of its requests, see [Request rules](#request-rules). Without them the gate checks the method and path only, and `door add` prints `content not checked` for every such row that is not a plain read.
 - `max_body_bytes` is optional and lets this one door take larger uploads: more than 16777216 (16 MiB) and at most 52428800 (50 MiB). Without it the gate accepts request bodies up to 16 MiB, the job command `tools/gw` sends up to 4 MiB and `item17-door` sends up to 1 MiB. Only the door file can raise the limit, and response limits do not change. A body over 16 MiB needs a `Content-Length`; the gate checks the pass before reading it and holds at most two such uploads at once, for all callers together. Another one gets status 429 and can be tried again later. Each upload over 16 MiB has 60 seconds to reach the gate. A job that calls `gw.request` itself should pass a longer `timeout` than the default 30 seconds. The Kubernetes workload relay keeps its own 16 MiB limit.
 - `test` is an optional safe read for enrollment and class TEST. It describes the expected HTTP status, not an extra grant.
@@ -159,7 +159,23 @@ Rows for the same method and path let one service have more than one tier, for e
 - Both rows have a `graphql` body, and no root field of the same kind, query or mutation, is in both. A document with fields from two rows is refused; send them separately.
 - No caller can use both rows, for example `"users": ["session"]` and `"users": ["job:report-writer"]`.
 
-So at most one row fits a request, and the order of the rows does not matter.
+- The looser row has a `prefix`, the other row has a stricter tier and covers only part of those paths, and every caller of the looser row may use the stricter one too. The stricter row then decides each request that fits both. This does not work for a row with an `mcp`, `rpc` or `graphql` body.
+
+So one row decides a request, and the order of the rows does not matter.
+
+The last case allows free reads with exceptions. `contains` narrows a `prefix` to paths that hold at least one of up to 50 words:
+
+```json
+{"id": "reports-read", "methods": ["GET"], "path": {"prefix": "/"}, "tier": "free"},
+{"id": "reports-private", "methods": ["GET"], "path": {"prefix": "/", "contains": ["secret", "token", "/keys"]}, "tier": "window"},
+{"id": "reports-members", "methods": ["GET"], "path": {"exact": "/members/"}, "tier": "window"}
+```
+
+- A word counts anywhere in the path, also inside a segment, in upper or lower case. `/keys` matches `/keys` and `/keysets/7`, not `/monkeys`. The query is not searched.
+- `contains` works only on a `window` or `touch` row, so it can only make a request need more, never less. A caller who may not use the stricter row is refused; the free row is not used instead.
+- The stricter row's own `rules` apply to the request, not the free row's.
+- `door add` shows the words and which rows a stricter row goes before.
+- New paths of the service that hold none of the words are free. List every read you know to be sensitive, and use a list of allowed paths instead where that is possible.
 
 ## Install and use
 

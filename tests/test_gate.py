@@ -508,6 +508,26 @@ class TestGate(unittest.TestCase):
         self.assertNotIn("mcp-session-id", headers)
         self.assertNotIn("mcp-session-id", self.up.seen.pop()["headers"])
 
+    def test_a_stricter_row_is_never_replaced_by_the_free_one(self):
+        doc = json.loads(json.dumps(self.door.doc))
+        doc["rows"].append({"id": "reports-private", "methods": ["GET"], "tier": "window",
+                            "path": {"prefix": "/reports", "contains": ["secret"]}})
+        self.catalog["reports"] = doors.parse(doc)
+        waiting = {"verdict": "needs_window", "request": "test-approval", "link": "https://example.invalid/approve"}
+        with patch.object(door_wire, "decide", return_value=waiting) as decide:
+            token = self.mint.mint_for(self.job, self.job.unit)
+            self.assertEqual(self.request(token, "/reports/reports/Secrets")[0], 423)
+            self.assertEqual(decide.call_args.args[0], ("reports-private", "window"))
+            # A job that was granted the free row only.
+            self.jobs["reporter"] = only_free = reporter(rows=["reports-read"])
+            only_free.uid = self.uid
+            decide.reset_mock()
+            token = self.mint.mint_for(only_free, only_free.unit)
+            self.assertEqual(self.request(token, "/reports/reports/secret")[0], 403)
+            decide.assert_not_called()
+        self.assertEqual(self.up.seen, [])
+        self.assertEqual(self.request(token, "/reports/reports/a?q=secret")[0], 200)
+
     def test_blocks_unexpected_gateway_listener_before_sending_pass(self):
         self.gate.agw_uid = self.uid + 1
         self.assertEqual(self.request()[0], 502)

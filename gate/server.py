@@ -180,7 +180,7 @@ class Gate:
         door = self.catalog().get(name)
         if door is None:
             raise HttpError(404, "no such door")
-        rows = [r for r in door.rows if r.matches(req.method, inner)]
+        rows = door.rows_for(req.method, inner)
         if not rows:
             raise HttpError(404, "no matching door row")
         if name not in tokens.scopes(claims):

@@ -244,9 +244,14 @@ def _calls(rules: dict) -> dict[tuple[str, str], dict]:
     return calls
 
 
+def lists_names(rules: dict | None) -> bool:
+    """Whether the body lists tools, methods or root fields, so that rows on one path can be told apart by it."""
+    return rules is not None and _kind(rules) in (*CALLS, "graphql")
+
+
 def separate(a: dict | None, b: dict | None) -> bool:
     """Whether no request can fit the rules of both rows."""
-    if a is None or b is None or _kind(a) not in (*CALLS, "graphql") or _kind(a) != _kind(b):
+    if not lists_names(a) or not lists_names(b) or _kind(a) != _kind(b):
         return False
     return _calls(a).keys().isdisjoint(_calls(b))
 
