@@ -105,6 +105,7 @@ def build_install_class(site, file, sysv):
     schema.check_units(dict(manifests, **{m.job_class: m}))
     catalog = doors.load_dir(sysv.p(paths.DOORS_DIR), trusted=sysv.root == "/")
     check_grants(m, catalog, install=True)
+    schema.check_privileged_code(m, sysv.root)
     files = class_files(m, site)
     b = _bundle(site, "add", m, files, files[sysusers_path(site, m)])
     for path, content in files.items():

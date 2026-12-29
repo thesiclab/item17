@@ -6,11 +6,15 @@ import http.client
 import io
 import json
 import os
+import re
+import shutil
 import socket
 import ssl
 import subprocess
+import sys
 import tempfile
 import threading
+import time
 import tomllib
 import unittest
 import urllib.error
@@ -285,6 +289,37 @@ class RpcErrors(unittest.TestCase):
                 self.assertEqual(len(lines), 2)
                 self.assert_same_text(lines[0], "lock up sweep failed: ")
                 self.assertEqual(lines[1], "lock up: swept 0.000005")
+
+    def test_the_lock_up_watcher_sweeps_after_an_error_text_with_unusual_characters(self):
+        class Wallet:
+            """The first check fails with the RPC's error, the second one sweeps."""
+            answers = [b'{"error": {"message": "busy \\ud800 \\u00e9"}}', b'{"result": "0x5"}']
+
+            def lockup_check(self, _path):
+                with patch.object(urllib.request, "urlopen", return_value=io.BytesIO(self.answers.pop(0))):
+                    return {"swept": evm.Rpc(FAKE_RPC).chain_id()}
+
+        w = Wallet()
+        out = io.TextIOWrapper(io.BytesIO(), encoding="utf-8")   # strict, like the signer's own output
+        with patch("sys.stdout", out):
+            server.lockup_watch(w, "unused", SimpleNamespace(wait=lambda _every: not w.answers))
+        self.assertEqual(out.buffer.getvalue().decode().splitlines(),
+                         [r"lock up sweep failed: busy \ud800 \xe9", "lock up: swept 5"])
+
+    def test_a_long_error_text_is_ready_quickly(self):
+        start = time.monotonic()
+        self.assertEqual(evm.without_address("0x" + "ab" * 20_000, FAKE_RPC), "0x" + "ab" * 20_000)
+        self.assertLess(time.monotonic() - start, 0.5)
+
+    def test_error_text_is_the_same_for_an_address_inside_other_text(self):
+        for text, want in (("seehttps://other.example/K2 now", "<address> now"),
+                           ("_https://other.example/K2", "<address>"),
+                           ("rpc.examplehttps://other.example/K2 now", "<address> now"),
+                           ("FAKE-PATH-KEYwss://other.example/K2", "<address>"),
+                           ("xrpc.exampley", "x<hidden>y"),
+                           ("https://a.example,https://b.example/K2", "<address>")):
+            with self.subTest(text):
+                self.assertEqual(evm.without_address(text, FAKE_RPC), want)
 
     def test_error_text_is_the_same_for_capitals_and_has_single_markers(self):
         rpc = evm.Rpc("https://RPC.Example/v2/FAKE-PATH-KEY?hidden=FAKE-QUERY-KEY")
@@ -617,6 +652,127 @@ class SignerDoorCheck(unittest.TestCase):
             finally:
                 srv.shutdown()
                 srv.server_close()
+
+
+class Installer(unittest.TestCase):
+    """A scratch copy of install.sh: every real path lies in a temp folder, and PATH holds only stand-ins for the
+    commands that change a system, plus the file tools named here."""
+    ADDON = Path(__file__).resolve().parents[1]
+    REAL = re.compile(r"/usr/local/lib/|/etc/|/var/lib/|/root\b|/dev/tty|/usr/bin/python3")
+    TOOLS = ("chmod", "cp", "dirname", "install", "mktemp", "mv", "rm", "rmdir", "sed")
+
+    def scratch(self, name):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        bin_, fw, src = root / "bin", root / f"usr/local/lib/{name}-fw", root / "release/addons/wallet"
+        for d in (bin_, fw / "tools", root / f"etc/{name}/doors", root / f"etc/{name}/jobs", root / f"etc/{name}-wallet",
+                  root / "etc/systemd/system", root / f"etc/credstore.encrypted/{name}-wallet", root / "var/lib",
+                  root / "dev"):
+            d.mkdir(parents=True)
+        skip = shutil.ignore_patterns("__pycache__", "vendor", "tests")
+        shutil.copytree(self.ADDON, src, ignore=skip)
+        for core in (fw, src.parents[1]):
+            for package in ("cli", "common", "manifest"):
+                shutil.copytree(self.ADDON.parents[1] / package, core / package, ignore=skip)
+        with (fw / "common/root_files.py").open("a") as f:
+            f.write("\n_check_owner = lambda *_: None\n")   # the scratch files are not root's
+        for seal in ("wallet-key", "wallet-door-secret"):
+            (root / f"etc/credstore.encrypted/{name}-wallet" / seal).write_text("fixture")
+        (root / f"etc/{name}-wallet/wallet.toml").write_text(f'safe = "{A1}"\nmodule_address = "{A2}"\n')
+        (root / "dev/tty").write_text("y\n")
+
+        for tool in self.TOOLS:
+            (bin_ / tool).symlink_to(shutil.which(tool))
+        log = f'echo "${{0##*/}} $*" >>"{root}/log"\n'
+        stand_ins = {"stat": "echo 0:0:755\n", "find": "", "chown": "", "getent": "exit 2\n", "userdel": log,
+                     "groupdel": log, "systemctl": log, "systemd-sysusers": log, "systemd-creds": "echo fixture\n"}
+        native = log + f'''case "$1 $2" in
+    "door add") cp "$3" "{root}/etc/{name}/doors/wallet.json" ;;
+    "klass add") cp "$3" "{root}/etc/{name}/jobs/wallet-subs.toml" ;;
+    "door remove") rm "{root}/etc/{name}/doors/$3.json" ;;
+    "klass remove") rm "{root}/etc/{name}/jobs/$3.toml" ;;
+esac
+'''
+        for path, body in [*((bin_ / k, v) for k, v in stand_ins.items()), (fw / "tools/item17-native", native)]:
+            path.write_text("#!/bin/bash\n" + body)
+            path.chmod(0o755)
+
+        script = src / "install.sh"
+        text = script.read_text().replace("#!/usr/bin/env bash\n", "")
+        for old, new in (("PATH=/usr/sbin:/usr/bin:/sbin:/bin", f"PATH={bin_}"), ("[[ $EUID == 0 ]]", "true"),
+                         ("-o root -g root ", "")):
+            self.assertIn(old, text)
+            text = text.replace(old, new)
+        text = self.REAL.sub(lambda m: sys.executable if m[0].endswith("python3") else f"{root}{m[0]}", text)
+        left = text.replace(str(root), "ROOT").replace(sys.executable, "PYTHON").replace("/dev/null", "NULL")
+        self.assertNotRegex(left, r"(?<![\w}])/(usr|etc|var|root|run|dev|bin|sbin)\b")
+        script.write_text(text)
+        return root, script
+
+    def run_script(self, script, *args):
+        return subprocess.run(["/bin/bash", str(script), *args], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, text=True, timeout=30, cwd="/")
+
+    def test_installs_and_uninstalls_under_the_name_of_the_item17_install(self):
+        for name, option in (("trailcam", []), ("example", ["--prefix", "example"])):
+            with self.subTest(name):
+                root, script = self.scratch(name)
+                units, addon = root / "etc/systemd/system", root / f"usr/local/lib/{name}-wallet"
+                p = self.run_script(script, "install", "--operator", "someone", *option, "--subscriptions")
+                self.assertEqual(p.returncode, 0, p.stdout)
+                service = (units / f"{name}-wallet.service").read_text()
+                self.assertIn(f"\nUser={name}-wallet\n", service)
+                self.assertIn(f" /usr/local/lib/{name}-wallet/tools/wallet.py serve "
+                              f"--lockup /var/lib/{name}-approve/gate/lockup.json\n", service)
+                self.assertIn(f"\nSocketGroup={name}-agw\n", (units / f"{name}-wallet.socket").read_text())
+                self.assertIn(f"\nu {name}-wallet ", (root / f"etc/sysusers.d/{name}-wallet.conf").read_text())
+                door = json.loads((root / f"etc/{name}/doors/wallet.json").read_text())
+                self.assertEqual(door["upstream"], f"unix:/run/{name}-wallet/signer.sock")
+                job = tomllib.loads((root / f"etc/{name}/jobs/wallet-subs.toml").read_text())
+                self.assertEqual(job["command"][-1], f"/usr/local/lib/{name}-wallet/jobs/wallet_subs/pay.py")
+                self.assertNotIn("@PREFIX@", "".join(f.read_text() for f in (*units.iterdir(), addon / "wallet.json")))
+
+                p = self.run_script(addon / "install.sh", "uninstall", "--operator", "someone", *option)
+                self.assertEqual(p.returncode, 0, p.stdout)
+                self.assertEqual([*units.iterdir(), *(root / "etc/sysusers.d").iterdir()], [])
+                self.assertFalse(addon.exists())
+                self.assertTrue((root / f"etc/{name}-wallet/wallet.toml").exists())
+                self.assertTrue((root / f"etc/credstore.encrypted/{name}-wallet/wallet-key").exists())
+                who = " ".join(["--operator someone", *option])
+                self.assertEqual((root / "log").read_text().replace(str(root), "").splitlines(), [
+                    f"systemd-sysusers /etc/sysusers.d/{name}-wallet.conf",
+                    "systemctl daemon-reload",
+                    f"systemctl start {name}-wallet.service",
+                    f"item17-native door add /usr/local/lib/{name}-wallet/wallet.json --secret-fd 3 {who}",
+                    f"systemctl enable {name}-wallet.socket {name}-wallet.service",
+                    f"item17-native klass add /usr/local/lib/{name}-wallet/examples/classes/wallet-subs/job.toml {who}",
+                    f"item17-native klass remove wallet-subs {who}",
+                    f"item17-native door remove wallet {who}",
+                    f"systemctl disable --now {name}-wallet.service {name}-wallet.socket",
+                    "systemctl daemon-reload"])
+
+    def test_refuses_a_name_item17_cannot_have(self):
+        root, script = self.scratch("example")
+        for name in ("Example", "../example", "job", ""):
+            with self.subTest(name):
+                p = self.run_script(script, "uninstall", "--operator", "someone", "--prefix", name)
+                self.assertEqual(p.returncode, 2, p.stdout)
+                self.assertIn("wallet: --prefix: the name must be", p.stdout)
+        self.assertFalse((root / "log").exists())
+
+    def test_installed_programs_find_item17_and_their_files_by_name(self):
+        for name in ("trailcam", "example"):
+            with self.subTest(name), tempfile.TemporaryDirectory() as d:
+                lib = Path(d).resolve()
+                skip = shutil.ignore_patterns("__pycache__", "vendor", "tests")
+                shutil.copytree(self.ADDON, lib / f"{name}-wallet", ignore=skip)
+                for package in ("client", "common"):
+                    shutil.copytree(self.ADDON.parents[1] / package, lib / f"{name}-fw" / package, ignore=skip)
+                program = ("import runpy, sys; m = runpy.run_path(sys.argv[1]); print(m['CORE']); "
+                           "print(m.get('NAME'))")
+                for path, told in (("tools/wallet.py", f"{name}-wallet"), ("jobs/wallet_subs/pay.py", "None")):
+                    p = subprocess.run([sys.executable, "-IB", "-c", program, str(lib / f"{name}-wallet" / path)],
+                                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=30)
+                    self.assertEqual(p.stdout.split(), [str(lib / f"{name}-fw"), told], p.stdout)
 
 
 class SubsJob(unittest.TestCase):

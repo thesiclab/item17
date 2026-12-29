@@ -3,7 +3,7 @@
   "door": "wallet",
   "service": "Wallet signer",
   "account": "wallet-signer",
-  "upstream": "unix:/run/trailcam-wallet/signer.sock",
+  "upstream": "unix:/run/@PREFIX@-wallet/signer.sock",
   "auth": {"type": "bearer", "credential": "wallet-door-secret"},
   "users": ["session", "job:wallet-subs"],
   "rows": [
