@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The sweep after a lock up goes on after an RPC error with unusual characters, which the wallet now shows as codes, and a long RPC error no longer slows the wallet down.
 - The wallet has a fixed error text for an RPC answer it cannot read, and the sweep after a lock up tries again at the next check. It computes the hash of each transaction it sends itself.
 - The wallet uses the same error text for every RPC failure. When the RPC answers with an error, `item17-wallet` prints one error line and exits with code 2.
 - `item17-wallet setup` uses the same error text for every rehearsal failure. `addons/wallet/docs/wallet.md` says that the rehearsal needs Foundry v1.1.0 or newer.
