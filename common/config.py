@@ -148,6 +148,8 @@ SCHEMA: dict[str, dict[str, tuple[str, Any]]] = {
         "listen": ("str", ""),                  # ip:port the relay serves pods on (TLS)
         "tls_cert": ("path", ""),
         "tls_key": ("path", ""),
+        "max_connections": ("int", 4),          # for each workload by itself, with the same bounds as in [operator]
+        "requests_per_minute": ("int", 60),
         "workloads": ("table", {}),             # name -> {namespace, service_account, uid}
     },
 }
@@ -315,8 +317,9 @@ def parse(doc: dict, source: str = "site.toml") -> "Site":
     op["job_code_dirs"] = [os.path.normpath("/" + p.lstrip("/")) for p in op["job_code_dirs"]]
     out["classes"]["read_everything_hidden"] = [_expand(p, home) for p in out["classes"]["read_everything_hidden"]]
     for key, most in (("max_connections", 32), ("requests_per_minute", 600)):
-        if not 1 <= op[key] <= most:
-            raise SiteError(f"{source}: operator.{key} must be from 1 to {most}")
+        for section in ("operator", "kubernetes"):
+            if not 1 <= out[section][key] <= most:
+                raise SiteError(f"{source}: {section}.{key} must be from 1 to {most}")
     if op["host_label"] is None:
         op["host_label"] = s["name"]
     approve = out["approve"]

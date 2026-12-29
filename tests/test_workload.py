@@ -19,7 +19,7 @@ import jwt
 
 from bridge import workload as relay
 from common import config, doors, workload
-from gate.server import Caps, Gate, caller_header, serve
+from gate.server import Caps, Gate, caller_header, serve, workload_caps
 from mint.server import Mint, Refused
 from tests import TESTBOX_SITE
 from tests.fakes import FakeUpstream, wait_for
@@ -206,6 +206,24 @@ class WorkloadIdentityTest(unittest.TestCase):
             calls = [gate_request(gate, "GET", "/stock/read", token)[0] for token in (alice, alice, alice, bob)]
             self.assertEqual(calls, [200, 200, 429, 200])
             self.assertEqual(gate_request(gate, "GET", "/stock/read", "not-a-pass")[0], 401)
+
+    def test_a_site_can_raise_the_limits_of_its_workloads(self):
+        self.catalog["stock"] = pod_door("stock")
+        enrolled = {"alice": "agent-alice"}
+        with FakeUpstream() as up:
+            for limits, allowed in (({}, 60), ({"max_connections": 8, "requests_per_minute": 300}, 300)):
+                with self.subTest(allowed=allowed):
+                    site = self.cluster.site(self.tmp, enrolled)
+                    if limits:
+                        site = config.parse({"schema": 1, **site.data, "kubernetes": site.data["kubernetes"] | limits})
+                    with config.using(site):
+                        caps = Caps(workloads=workload_caps(), clock=lambda: 0.0)
+                        self.assertEqual(caps.limits("workload:alice"), (limits.get("max_connections", 4), allowed))
+                        self.assertEqual(caps.limits(self.relay), (4, 60))
+                        gate = self.gate(up, caps=caps)
+                        caps.buckets["workload:alice"] = (1.0, 0.0)  # one request left in this minute
+                        token = self.issue(self.cluster.token("agent-alice"))["token"]
+                        self.assertEqual([gate_request(gate, "GET", "/stock/read", token)[0] for _ in range(2)], [200, 429])
 
     def start_relay(self, up):
         """The relay in front of a gate; only its TLS and its socket to the mint are left out."""

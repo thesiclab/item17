@@ -127,7 +127,8 @@ door user `workloads`; the `agent-mail` door does.
 
 The relay carries GET, POST, PUT and DELETE to any door that admits workloads; the door's rows decide which of them
 are allowed. The gate counts each workload by itself: 4 open calls and 60 requests a minute, and 64 and 6,000 for
-agent mail. A door with `"api_mode": "anthropic_messages"` also gets the pod's `Anthropic-Version` and
+agent mail. `max_connections` (at most 32) and `requests_per_minute` (at most 600) in `[kubernetes]` change the first
+two for every workload; the gate reads them when it starts, so restart `<prefix>-gate` after a change. A door with `"api_mode": "anthropic_messages"` also gets the pod's `Anthropic-Version` and
 `Anthropic-Beta` headers.
 
 The gate adds `X-<Prefix>-Door-Caller` to requests for local Unix-socket doors: base64url JSON

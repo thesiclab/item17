@@ -52,8 +52,10 @@ class SiteConfig(unittest.TestCase):
         self.assertEqual(caps("\n[operator]\nmax_connections = 16\nrequests_per_minute = 120"), (16, 120))
         for wrong in ("max_connections = 33", "max_connections = 0", "requests_per_minute = 601",
                       "requests_per_minute = 0", 'max_connections = "8"'):
-            with self.subTest(wrong=wrong), self.assertRaisesRegex(config.SiteError, wrong.split()[0]):
-                config.loads(minimal(f"\n[operator]\n{wrong}"))
+            for section in ("operator", "kubernetes"):
+                with self.subTest(section=section, wrong=wrong), \
+                        self.assertRaisesRegex(config.SiteError, f"{section}.{wrong.split()[0]}"):
+                    config.loads(minimal(f"\n[{section}]\n{wrong}"))
 
     def test_profile_rejects_unknown_and_unsafe_values(self):
         for extra in ('\n[provider]\nenabled = true', '\n[ports]\nunknown = 1234',

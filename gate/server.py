@@ -59,8 +59,9 @@ class Caps:
     """Concurrent connections and requests/minute (token bucket) per caller: a uid, or the name of a workload."""
 
     def __init__(self, default_conns=4, default_rpm=60, per_uid: dict[int, tuple[int, int]] | None = None,
-                 clock: Callable[[], float] = time.monotonic):
+                 clock: Callable[[], float] = time.monotonic, workloads: tuple[int, int] | None = None):
         self.default = (default_conns, default_rpm)
+        self.workloads = workloads or self.default
         self.per_uid = per_uid or {}
         self.clock = clock
         self.active: dict[int | str, int] = {}
@@ -68,7 +69,7 @@ class Caps:
         self.lock = threading.Lock()
 
     def limits(self, caller):
-        return self.per_uid.get(caller, self.default)
+        return self.workloads if isinstance(caller, str) else self.per_uid.get(caller, self.default)
 
     def acquire(self, caller: int | str) -> str | None:
         conns, rpm = self.limits(caller)
@@ -453,6 +454,11 @@ def session_caps() -> dict[int, tuple[int, int]]:
     return {} if uid is None else {uid: (operator["max_connections"], operator["requests_per_minute"])}
 
 
+def workload_caps() -> tuple[int, int]:
+    kubernetes = config.site().data["kubernetes"]
+    return kubernetes["max_connections"], kubernetes["requests_per_minute"]
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog=f"{paths.PREFIX}-gate")
     ap.add_argument("--socket", default=paths.GATE_SOCKET)
@@ -469,7 +475,7 @@ def main(argv=None) -> int:
     except KeyError:
         ap.error(f"missing {paths.PREFIX}-agw user")
     gate = Gate(KeysetCache(a.jwks).get, (host, int(port)), agw_uid=agw_uid,
-                caps=Caps(per_uid=caps_from_manifests(a.manifests) | session_caps()),
+                caps=Caps(per_uid=caps_from_manifests(a.manifests) | session_caps(), workloads=workload_caps()),
                 catalog=lambda: doors.load_dir(a.doors_dir), index=lambda: ManifestIndex.from_dir(a.manifests))
     serve(gate, a.socket)
     return 0

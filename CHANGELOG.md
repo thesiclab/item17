@@ -3,7 +3,7 @@
 ## Unreleased
 
 - A door file can set `max_answer_bytes` for answers up to 512 MiB, which the gate passes on in pieces instead of holding them. The workload relay carries larger uploads for a door with `max_body_bytes`, and the headers Git needs for a door that lists them. See Git over HTTP in `docs/doors.md` ([#291](https://github.com/thesiclab/item17/issues/291)).
-- The gate counts each Kubernetes workload by itself, so a busy pod no longer uses up the limits of the others. The workload relay also carries PUT and DELETE, and passes `Anthropic-Version` and `Anthropic-Beta` to a door with `api_mode` `anthropic_messages` ([#292](https://github.com/thesiclab/item17/issues/292)).
+- The gate counts each Kubernetes workload by itself, so a busy pod no longer uses up the limits of the others. `max_connections` (4, at most 32) and `requests_per_minute` (60, at most 600) in `[kubernetes]` set the limits of every workload. The workload relay also carries PUT and DELETE, and passes `Anthropic-Version` and `Anthropic-Beta` to a door with `api_mode` `anthropic_messages` ([#292](https://github.com/thesiclab/item17/issues/292)).
 - `site.toml` can raise the session's limits at the gate: `max_connections` (4, at most 32) and `requests_per_minute` (60, at most 600) in `[operator]`. See `docs/trailcam-native.md` ([#293](https://github.com/thesiclab/item17/issues/293)).
 - The wallet has a fixed error text for an RPC answer it cannot read, and the sweep after a lock up tries again at the next check. It computes the hash of each transaction it sends itself.
 - The wallet uses the same error text for every RPC failure. When the RPC answers with an error, `item17-wallet` prints one error line and exits with code 2.
