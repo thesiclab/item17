@@ -945,7 +945,8 @@ class Gate:
         if calls and not (isinstance(calls, list) and all(isinstance(c, str) for c in calls)
                           and set(calls) <= request_rules.call_names(row.rules)):
             raise Bad("bad_shape", "calls")
-        if shown and not (isinstance(shown, list) and len(shown) <= av.SUMMARY_LINES - 2 and "show" in (row.rules or {})
+        if shown and not (isinstance(shown, list) and len(shown) <= av.SUMMARY_LINES - 2
+                          and request_rules.shows_lines(row.rules)
                           and all(av._printable(x, 1, av.SUMMARY_CHARS) and x.isascii() for x in shown)):
             raise Bad("bad_shape", "shown")
         actions = [action]

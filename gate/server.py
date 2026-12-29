@@ -323,7 +323,7 @@ class Gate:
             card = {}
             if row.rules is not None:
                 try:
-                    calls, given = request_rules.check(row.rules, req, headers, read)
+                    calls, given, answers = request_rules.check(row.rules, req, headers, read)
                 except HttpError as e:
                     raise HttpError(e.status, f"door {door.name}, row {row.id}: {e.msg}") from None
             if row.id in job_rules:
@@ -336,7 +336,7 @@ class Gate:
                     raise HttpError(403, f"door {door.name}, row {row.id}: the job's rules do not fit the door") \
                         from None
             if row.rules is not None and row.tier != "free":
-                shown = request_rules.card(row.rules, given, req.query)
+                shown = request_rules.card(row.rules, given, req.query, answers)
                 card = {key: value for key, value in (("calls", calls), ("shown", shown)) if value}
             params = claims["tctx"][door.name]["params"]
             if door.upstream.startswith("unix:"):

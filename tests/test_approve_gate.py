@@ -592,6 +592,12 @@ class Reviews(Base):
         self.assertEqual(card["operation"], "reports-create: POST /reports: make")
         self.assertEqual(self.summary(rid), ["POST /reports: make", "session:operator", 'n = "Week 3"'])
 
+    def test_card_can_say_that_a_request_holds_an_answer(self):
+        self.rules["reports-create"] = {"body": {"mcp": {"tools": ["make"], "answers": True}}}
+        line = "answers to a question from the service, not shown"
+        rid = self.door({**decide_msg("reports-create"), "calls": ["make"], "shown": [line]})["request"]
+        self.assertEqual(self.summary(rid), ["POST /reports: make", "session:operator", line])
+
     def test_card_refuses_words_the_row_does_not_allow(self):
         call = {"body": {"mcp": {"tools": ["make"]}}}
         for rules, extra in (

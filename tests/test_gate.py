@@ -466,6 +466,32 @@ class TestGate(unittest.TestCase):
         status, body = send(call='"id": "again"', meta='{"progressToken": 7}', Mcp_Session_Id="two", **approved)
         self.assertEqual((status, self.up.seen.pop()["body"]), (200, body))
 
+    def test_approval_covers_the_answer_to_a_question(self):
+        rules = {"body": {"mcp": {"tools": ["make"], "answers": True}}}
+        session = self.share_path(**rules)
+        asked = self.approvals()
+
+        def send(tool="make", call=1, approved=False, **answer):
+            body = json.dumps({"jsonrpc": "2.0", "id": call, "method": "tools/call",
+                               "params": {"name": tool, "arguments": {"n": 1}, **answer}}).encode()
+            headers = {"Content-Type": "application/json", **({APPROVAL_HEADER: "test-approval"} if approved else {})}
+            return self.request(session, "/reports/mcp", "POST", body=body, headers=headers)[0]
+
+        yes, no = ({"q": {"action": action}} for action in ("accept", "decline"))
+        self.assertEqual(send("look", inputResponses=yes), 403)  # this row has no opt-in
+        self.assertEqual(asked, [])
+        self.assertEqual(send(), 423)
+        self.assertEqual(send(approved=True, inputResponses=yes, requestState="s"), 403)
+        self.assertEqual(send(inputResponses=yes, requestState="s"), 423)
+        self.assertEqual([card for _, card in asked], [{"calls": ["make"]}, {
+            "calls": ["make"], "shown": ["answers to a question from the service, not shown"]}])
+        for change in ({}, {"inputResponses": no, "requestState": "s"}, {"inputResponses": yes, "requestState": "t"},
+                       {"inputResponses": yes}):
+            with self.subTest(change=change):
+                self.assertEqual(send(call=2, approved=True, **change), 403)
+        self.assertEqual(self.up.seen, [])
+        self.assertEqual(send(call=2, approved=True, inputResponses=yes, requestState="s"), 200)
+
     def test_approval_of_an_rpc_call_leaves_out_only_the_id(self):
         self.set_rules("reports-delete", {"body": {"rpc": {"methods": ["get", "drop"]}}})
         session = self.mint.handle_request(self.uid, {"op": "issue"})["token"]

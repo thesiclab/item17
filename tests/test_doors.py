@@ -134,12 +134,14 @@ class DoorV2(unittest.TestCase):
             field({"list": {"text": 1, "optional": True}, "size": [0, 1]}), field({"fields": {}, "more": 1}),
             *({"body": {"mcp": body}} for body in (
                 None, {}, {"tools": []}, {"tools": "a"}, {"tools": ["a", "a"]}, {"tools": [1]}, {"tools": [["a"]]},
-                {"handshake": False}, {"methods": ["a"]}, {"arguments": {}}, {"tools": ["a"], "arguments": []},
+                {"handshake": False}, {"answers": True}, {"tools": ["a"], "answers": False},
+                {"handshake": True, "answers": True},
+                {"methods": ["a"]}, {"arguments": {}}, {"tools": ["a"], "arguments": []},
                 {"tools": ["a"], "arguments": {"b": {"any": True}}}, {"tools": ["a"], "arguments": {"a": {}}},
                 {"tools": ["a"], "arguments": {"a": {"any": True, "optional": True}}})),
             *({"body": {"rpc": body}} for body in (
                 {}, {"methods": []}, {"tools": ["a"]}, {"methods": ["a"], "handshake": True},
-                {"methods": ["a"], "params": {"b": {"any": True}}})),
+                {"methods": ["a"], "params": {"b": {"any": True}}}, {"methods": ["a"], "answers": True})),
         ):
             with self.subTest(rules=rules), self.assertRaisesRegex(doors.DoorError, "reports-write.rules"):
                 with_rules(rules)
@@ -309,6 +311,9 @@ class DoorV2(unittest.TestCase):
         checked = plan(with_rules({"query": "any"}))
         self.assertNotIn("content not checked", checked)
         self.assertIn('{"query": "any"}', checked)
+        question = "may answer questions of the service"
+        self.assertIn(question, plan(with_rules({"body": {"mcp": {"tools": ["a"], "answers": True}}})))
+        self.assertNotIn(question, plan(with_rules({"body": {"mcp": {"tools": ["a"]}}})))
         words = plan(self.tiered(({"prefix": "/"}, "free", {}),
                                  ({"prefix": "/", "contains": ["secret", "/keys"]}, "window", {})))
         self.assertIn("only paths with one of: secret, /keys", words)

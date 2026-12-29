@@ -25,6 +25,7 @@ ARGUMENT_MAX = 1024 * 1024  # the longest GraphQL argument, as JSON, that a card
 CALLS = {"mcp": ("tools", "arguments"), "rpc": ("methods", "params")}
 HANDSHAKE = ("initialize", "notifications/initialized", "ping", "tools/list", "server/discover")
 OPERATIONS = ("query", "mutation")  # what a graphql body can allow, each with a list of root fields
+ANSWERS = ("inputResponses", "requestState")  # how an MCP client answers a question the service asked about a tool call
 MCP_SESSION = "mcp-session-id"  # the one header of an MCP answer that goes back to the caller
 MCP_HEADERS = (MCP_SESSION, "mcp-protocol-version", "mcp-method", "mcp-name")
 MCP_VALUE = re.compile(r"[!-~]{1,128}")
@@ -124,11 +125,15 @@ def _show_arguments(show, calls) -> None:
 
 def _named_calls(kind: str, body) -> None:
     names, inner = CALLS[kind]
-    keys = {names, inner} | ({"handshake"} if kind == "mcp" else set())
-    if not isinstance(body, dict) or not body.keys() <= keys or not body.keys() & (keys - {inner}):
+    flags = ("handshake", "answers") if kind == "mcp" else ()
+    keys = {names, inner, *flags}
+    if not isinstance(body, dict) or not body.keys() <= keys or not body.keys() & {names, "handshake"}:
         raise RuleError(f"body.{kind}: expected {', '.join(sorted(keys))}")
-    if body.get("handshake", True) is not True:
-        raise RuleError(f"body.{kind}.handshake: expected true, or leave it out")
+    for flag in flags:
+        if body.get(flag, True) is not True:
+            raise RuleError(f"body.{kind}.{flag}: expected true, or leave it out")
+    if "answers" in body and names not in body:
+        raise RuleError(f"body.{kind}.answers: needs {names}")
     listed = body.get(names, [])
     if (not isinstance(listed, list) or names in body and not listed
             or not all(isinstance(n, str) and 1 <= len(n) <= 200 and n.isprintable() for n in listed)
@@ -266,6 +271,10 @@ def lists_names(rules: dict | None) -> bool:
     return rules is not None and _kind(rules) in (*CALLS, "graphql")
 
 
+def takes_answers(rules: dict | None) -> bool:
+    return rules is not None and _kind(rules) == "mcp" and "answers" in rules["body"]["mcp"]
+
+
 def separate(a: dict | None, b: dict | None) -> bool:
     """Whether no request can fit the rules of both rows."""
     if not lists_names(a) or not lists_names(b) or _kind(a) != _kind(b):
@@ -296,10 +305,10 @@ def choose(rows, req: Request):
 
 
 def check(rules: dict, req: Request, headers: dict[str, str],
-          read: tuple[object, str] | None = None) -> tuple[list[str], object]:
+          read: tuple[object, str] | None = None) -> tuple[list[str], object, bool]:
     """Raise HttpError unless the row's rules allow the request. `headers` are the ones the gate will send on, and
-    `read` is the body when `choose` read it. Returns the tool, method or GraphQL fields the request calls, and the
-    arguments or JSON body for `card`."""
+    `read` is the body when `choose` read it. Returns the tool, method or GraphQL fields the request calls, the
+    arguments or JSON body for `card`, and whether an MCP client answers a question of the service."""
     if len(req.body) > max_bytes(rules):
         raise HttpError(413, "body too large")
     query, body, no_secrets = rules.get("query", {}), rules.get("body"), "no_secrets" in rules
@@ -327,23 +336,31 @@ def check(rules: dict, req: Request, headers: dict[str, str],
             _refuse_secrets(texts, "body")
         if kind == "json":
             _check_value(_ready(body["json"]), doc, "body")
-            return [], doc
+            return [], doc, False
         if kind == "graphql":
             fields, texts, given = _graphql(doc)
             if no_secrets:
                 _refuse_secrets(texts, "body.query")
             if unlisted := fields - _calls(rules).keys():
                 raise _unlisted(*min(unlisted))
-            return sorted(name for _, name in fields), given
+            return sorted(name for _, name in fields), given, False
         what, name, given, where = _call(kind, doc)
         rule = _calls(rules).get((what, name))
         if rule is None:
             raise _unlisted(what, name)
         _check_value(_ready(rule), given, where)
+        answers = [field for field in ANSWERS if what == "tool" and field in doc["params"]]
+        if answers and not takes_answers(rules):
+            raise HttpError(403, f"body.params.{answers[0]} is not allowed")
         if kind == "mcp":
             _check_mcp_headers(headers, doc["method"], name if what == "tool" else None)
-        return [name], given
-    return [], None
+        return [name], given, bool(answers)
+    return [], None, False
+
+
+def shows_lines(rules: dict | None) -> bool:
+    """Whether `card` can return lines for this row."""
+    return rules is not None and ("show" in rules or takes_answers(rules))
 
 
 def call_names(rules: dict | None) -> set[str]:
@@ -351,17 +368,18 @@ def call_names(rules: dict | None) -> set[str]:
     return {name for _, name in _calls(rules)} if rules and _kind(rules) in (*CALLS, "graphql") else set()
 
 
-def card(rules: dict, given, query: str) -> list[str]:
-    """The lines an approval card shows for a row with `show`: ASCII only, and a text always in quotes with its own
-    quotes escaped, so a value cannot look like the card's own words. What is cut or left out is stated."""
+def card(rules: dict, given, query: str, answers: bool = False) -> list[str]:
+    """The lines an approval card shows for a row with `show`, or for an answer to a question: ASCII only, and a text
+    always in quotes with its own quotes escaped, so a value cannot look like the card's own words. What is cut or left
+    out is stated."""
     if "show" not in rules:
-        return []
+        return _hidden(0, "field", answers)
     if _kind(rules) == "graphql":
         return _argument_lines(rules["show"], *given)
     lines = []
     if isinstance(given, dict):
         lines = [_card_line(name, given[name]) for name in rules["show"] if name in given]
-        lines += _hidden(len(given) - len(lines), "field")
+        lines += _hidden(len(given) - len(lines), "field", answers)
     elif given is not None:
         lines.append("The arguments have no field names and are not shown")
     if query:
@@ -369,8 +387,11 @@ def card(rules: dict, given, query: str) -> list[str]:
     return lines
 
 
-def _hidden(count: int, what: str) -> list[str]:
-    return [f"{count} more {what}{'s' if count > 1 else ''}, not shown"] if count else []
+def _hidden(count: int, what: str, answers: bool = False) -> list[str]:
+    parts = [f"{count} more {what}{'s' if count > 1 else ''}"] if count else []
+    if answers:
+        parts.append("answers to a question from the service")
+    return [f"{' and '.join(parts)}, not shown"] if parts else []
 
 
 def _argument_lines(show: list[str], calls: list[tuple[str, dict]], known: dict) -> list[str]:
@@ -613,6 +634,8 @@ def _ready(rule: dict) -> dict:
 OPTIONAL = {"any": True, "optional": True}
 MESSAGE = _ready({"fields": {"jsonrpc": {"in": ["2.0"]}, "method": {"text": 200}, "id": OPTIONAL, "params": OPTIONAL}})
 TOOL_CALL = _ready({"fields": {"name": {"text": 200}, "arguments": OPTIONAL,
+                               "inputResponses": {"fields": {}, "more": True, "optional": True},
+                               "requestState": {"text": READ_BYTES, "optional": True},
                                "_meta": {"fields": {}, "more": True, "optional": True}}})
 GRAPHQL = _ready({"fields": {"query": {"text": graphql.MAX_LENGTH}, "variables": OPTIONAL, "operationName": OPTIONAL}})
 

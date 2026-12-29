@@ -115,6 +115,7 @@ class Grants(unittest.TestCase):
             (field({"list": {"text": 9}, "size": [1, 2]}), field({"list": {"text": 10}, "size": [1, 2]}), "text allows more"),
             (field({"fields": {}}), field({"fields": {}, "more": True}), "fields allows more"),
             (one, {"body": {"mcp": {"tools": ["a", "b"]}}}, "does not list 'b'"), (one, {"body": {"mcp": {"handshake": True}}}, "handshake"),
+            (one, {"body": {"mcp": {"answers": True}}}, "answers: the door does not allow it"),
             (one, {"body": {"mcp": {"arguments": {"a": {"any": True}}}}}, "any allows more"),
             (one, {"body": {"mcp": {"arguments": {"b": {"any": True}}}}}, "names from tools"),
             ({"body": {"rpc": {"methods": ["a"]}}}, {"body": {"rpc": {"methods": ["b"]}}}, "does not list 'b'"),

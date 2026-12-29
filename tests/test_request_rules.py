@@ -184,6 +184,23 @@ class RequestRules(unittest.TestCase):
             (call({"name": "search", "tool": "delete"}), 403), (call({"name": "search"}, method="tools/list"), 403),
             (call({"name": "search"}, method="search"), 403), (call({"name": "search"}, method="resources/read"), 403)))
 
+    def test_mcp_answers_need_the_opt_in(self):
+        def result(more, method="tools/call", name="send", **body):
+            params = {"name": name, "arguments": {}, **more}
+            message = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
+            return status({"body": {"mcp": {"tools": ["send"], **body}}}, body=json.dumps(message).encode())
+
+        both = {"inputResponses": {"q": {"action": "accept"}}, "requestState": "sealed"}
+        for more in (both, {"inputResponses": {}}, {"requestState": "sealed"}):
+            with self.subTest(more=more):
+                self.assertEqual(result(more), 403)
+                self.assertEqual(result(more, answers=True), 200)
+                self.assertEqual(result(more, name="drop", answers=True), 403)
+        for more in ({"inputResponses": []}, {"inputResponses": None}, {"requestState": 1}, {"requestState": {}},
+                     {"InputResponses": {}}, {"answers": {}}):
+            with self.subTest(more=more):
+                self.assertEqual(result(more, answers=True), 403)
+
     def test_mcp_handshake(self):
         def result(method, body, **more):
             message = {"jsonrpc": "2.0", "method": method, **more}

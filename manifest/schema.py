@@ -349,8 +349,9 @@ def narrow_rules(door: dict | None, job, auth, max_body: int) -> dict:
         (operation, fields), = given.items()
         _listed(fields, listed.get(operation, ()), f"body.graphql.{operation}")
     else:
-        if "handshake" in given and "handshake" not in listed:
-            raise request_rules.RuleError(f"body.{kind}.handshake: the door does not allow it")
+        for flag in ("handshake", "answers"):
+            if flag in given and flag not in listed:
+                raise request_rules.RuleError(f"body.{kind}.{flag}: the door does not allow it")
         _listed(given.get(names, ()), listed.get(names, ()), f"body.{kind}.{names}")
         rules = {name: rule for name, rule in listed.get(inner, {}).items() if name in given.get(names, ())}
         for name, rule in given.get(inner, {}).items():
