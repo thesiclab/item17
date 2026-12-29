@@ -252,6 +252,27 @@ class Request(Base):
         _, lines = self.summary({}, findings=[f"doubt {i}" for i in range(1, 21)])
         self.assertEqual(lines[4:10], [f"Finding {i}: doubt {i}" for i in range(1, 6)] + ["15 more"])
 
+    def test_unusual_characters_in_the_review_are_shown_as_codes(self):
+        text = "Prints one line." + "\u2800" * 150 + "The end."
+        _, lines = self.summary({}, what=text, findings=[text, "caf\u00e9\u00a0\U0001f600"])
+        for line, label in ((lines[3], "Reviewer: "), (lines[4], "Finding 1: ")):
+            self.assertTrue(line.startswith(label + "Prints one line.\\u2800\\u2800"), line)
+            self.assertNotIn("\u2800", line)
+            self.assertNotIn("The end.", line)
+        self.assertEqual(lines[5], "Finding 2: caf\\xe9\\xa0\\U0001f600")
+
+    def test_a_cut_never_leaves_half_a_code(self):
+        for char, code in (("\u00e9", "\\xe9"), ("\u2800", "\\u2800"), ("\U0001f600", "\\U0001f600")):
+            for pad in range(len(code)):
+                with self.subTest(code, pad=pad):
+                    _, lines = self.summary({}, what="a" * pad + char * 300)
+                    self.assertEqual(lines[3].removeprefix("Reviewer: " + "a" * pad).replace(code, ""), "…")
+
+    def test_ordinary_english_in_the_review_is_unchanged(self):
+        text = "It doesn’t restart “ssh” – it only edits C:\\temp and /etc/motd — nothing else…"
+        _, lines = self.summary({}, what=text, findings=[text])
+        self.assertEqual(lines[3:5], [f"Reviewer: {text}", f"Finding 1: {text}"])
+
     def test_long_review_texts_still_fit_the_approval_message(self):
         _, lines = self.summary({}, what="\U0001f600" * 400, findings=["\U0001f600" * 200] * 20)
         self.assertTrue(lines[3].endswith("…"))
@@ -273,7 +294,7 @@ class Run(Base):
         self.assertEqual(step["output"].splitlines(), [f"line {i}" for i in range(80, 100)])
         self.assertEqual((self.root / "state" / run / "script.out").stat().st_mode & 0o077, 0)
 
-    def test_a_run_is_done_only_when_systemd_confirms_exit_0(self):
+    def test_a_run_is_done_or_failed_only_when_systemd_confirms_its_end(self):
         table = "          Finished with result: success\n" \
                 "Main processes terminated with: code=exited, status=0/SUCCESS\n" \
                 "               Service runtime: 12ms\n"
@@ -282,6 +303,13 @@ class Run(Base):
                 ("exit 0, systemd 256", 0, table.replace("  ", ""), "done"),
                 ("exit 0, systemd 258", 0, table, "done"),
                 ("exit 4", 4, None, "failed"),
+                ("exit 1", 1, None, "failed"),
+                ("exit 4, systemd 258", 4, table.replace("status=0/SUCCESS", "status=4/NOPERMISSION"), "failed"),
+                ("killed", 255, "Finished with result: signal\n"
+                                "Main processes terminated with: code=killed/status=KILL\n", "failed"),
+                ("time limit", 1, "Finished with result: timeout\n"
+                                  "Main processes terminated with: code=exited/status=143\n", "failed"),
+                ("connection lost, code 1", 1, "Failed to query unit state: Connection reset by peer\n", "unknown"),
                 ("connection lost", 0, LOST, "unknown"),
                 ("ended by a signal", 0, LOST + "Main processes terminated with: code=killed/status=PIPE\n", "unknown"),
                 ("no text", 0, "", "unknown")):
