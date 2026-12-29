@@ -7,6 +7,7 @@ import secrets
 import socket
 import ssl
 import subprocess
+import sys
 import threading
 import time
 import unittest
@@ -224,6 +225,15 @@ class WorkloadIdentityTest(unittest.TestCase):
                         caps.buckets["workload:alice"] = (1.0, 0.0)  # one request left in this minute
                         token = self.issue(self.cluster.token("agent-alice"))["token"]
                         self.assertEqual([gate_request(gate, "GET", "/stock/read", token)[0] for _ in range(2)], [200, 429])
+
+    def test_the_relay_starts_with_the_flags_in_its_unit(self):
+        repo = Path(__file__).resolve().parents[1]
+        unit = (repo / "agent_mail/templates/workload-relay.service").read_text()
+        start, = (line.removeprefix("ExecStart=").split() for line in unit.splitlines() if line.startswith("ExecStart="))
+        command = [sys.executable, *(arg.replace("@FW_LIB@", str(repo)) for arg in start[1:])]
+        done = subprocess.run(command, env={**os.environ, config.ENV: str(TESTBOX_SITE)}, capture_output=True, text=True,
+                              timeout=30)
+        self.assertEqual(done.stderr, 'set [kubernetes] listen = "ip:port" in site.toml\n')  # it read its settings
 
     def start_relay(self, up):
         """The relay in front of a gate; only its TLS and its socket to the mint are left out."""
