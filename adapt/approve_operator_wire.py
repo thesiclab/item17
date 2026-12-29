@@ -33,9 +33,9 @@ def _invalid(_):
     raise ValueError("invalid number")
 
 
-def send(conn: socket.socket, doc: dict) -> None:
+def send(conn: socket.socket, doc: dict, limit: int = MAX_PACKET) -> None:
     raw = json.dumps(doc, separators=(",", ":"), allow_nan=False).encode("utf-8")
-    if len(raw) > MAX_PACKET:
+    if len(raw) > limit:
         raise ValueError("approval message too large")
     conn.sendall(raw + b"\n")
     conn.shutdown(socket.SHUT_WR)
@@ -63,13 +63,15 @@ def receive(conn: socket.socket, timeout: int) -> dict:
     return doc
 
 
-def exchange(path: str, request: dict, *, expected_uid: int = 0, timeout: int = TIMEOUT) -> dict:
+def exchange(path: str, request: dict, *, expected_uid: int = 0, timeout: int = TIMEOUT,
+             limit: int = MAX_PACKET) -> dict:
+    """limit: the longest request to send. The answer always stops at MAX_PACKET."""
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
         conn.settimeout(timeout)
         conn.connect(path)
         if peer_uid(conn) != expected_uid:
             raise PermissionError("untrusted approval actor")
-        send(conn, request)
+        send(conn, request, limit)
         return receive(conn, timeout)
 
 
