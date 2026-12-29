@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The gate counts each Kubernetes workload by itself, so a busy pod no longer uses up the limits of the others. The workload relay also carries PUT and DELETE, and passes `Anthropic-Version` and `Anthropic-Beta` to a door with `api_mode` `anthropic_messages` ([#292](https://github.com/thesiclab/item17/issues/292)).
 - `site.toml` can raise the session's limits at the gate: `max_connections` (4, at most 32) and `requests_per_minute` (60, at most 600) in `[operator]`. See `docs/trailcam-native.md` ([#293](https://github.com/thesiclab/item17/issues/293)).
 - The wallet has a fixed error text for an RPC answer it cannot read, and the sweep after a lock up tries again at the next check. It computes the hash of each transaction it sends itself.
 - The wallet uses the same error text for every RPC failure. When the RPC answers with an error, `item17-wallet` prints one error line and exits with code 2.

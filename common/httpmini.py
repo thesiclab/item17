@@ -171,12 +171,15 @@ def parse_head(head: bytes) -> tuple[str, str, str, list[tuple[str, str]]]:
     return method, target, version, headers
 
 
-def read_request(sock: socket.socket, max_body: int, larger: Callable[[Request, int], float] | None = None) -> Request:
-    """`larger` gets the request head and its Content-Length when that is over max_body, before the body is read, and
+def read_request(sock: socket.socket, max_body: int, larger: Callable[[Request, int], float] | None = None,
+                 admit: Callable[[Request], None] | None = None) -> Request:
+    """`admit` gets the request head before the body is read and raises HttpError to refuse it. `larger` gets the request head and its Content-Length when that is over max_body, before the body is read, and
     returns how many seconds the whole body may take, 0 to refuse it (or raises HttpError)."""
     r = Reader(sock)
     method, target, version, headers = parse_head(r.read_head())
     req = Request(method, target, version, headers)
+    if admit:
+        admit(req)
     cl = req.header_all("content-length")
     te = req.header_all("transfer-encoding")
     if cl and te:

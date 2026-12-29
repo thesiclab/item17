@@ -119,11 +119,16 @@ operator session pass, a job pass, or a pod workload pass. All rows are `free`. 
 `unix:/run/<prefix>-agent-mail/agw.sock`, reachable only by the gateway.
 
 A pod's sidecar sends the same request over TLS to the workload relay (`[kubernetes] listen`) with
-`Authorization: Bearer <projected token>` and nothing else. The relay trades the token at the mint
+`Authorization: Bearer <projected token>` and no name of its own. The relay trades the token at the mint
 (`{"op": "workload", "token"}` on the refresh socket, from the relay's own account only) for a pass of at most 60
 seconds with `sub = <sub prefix>workload:<name>` and `req_wl = "workload"`, and forwards to the gate. The gate admits a
 workload pass only from the relay's account and only while the name is still enrolled. Doors admit workloads with the
 door user `workloads`; the `agent-mail` door does.
+
+The relay carries GET, POST, PUT and DELETE to any door that admits workloads; the door's rows decide which of them
+are allowed. The gate counts each workload by itself: 4 open calls and 60 requests a minute, and 64 and 6,000 for
+agent mail. A door with `"api_mode": "anthropic_messages"` also gets the pod's `Anthropic-Version` and
+`Anthropic-Beta` headers.
 
 The gate adds `X-<Prefix>-Door-Caller` to requests for local Unix-socket doors: base64url JSON
 `{"kind": "session"|"job"|"workload", "id": <operator login | class | workload name>}`. Callers cannot set it.

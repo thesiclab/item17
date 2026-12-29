@@ -1,5 +1,6 @@
 """Kubernetes workload identity against a stand-in TokenReview server (a real HTTPS server with its own CA)."""
 import base64
+import http.client
 import json
 import os
 import secrets
@@ -11,14 +12,16 @@ import unittest
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from unittest.mock import patch
 
 import jwt
 
+from bridge import workload as relay
 from common import config, doors, workload
-from gate.server import Gate, caller_header
+from gate.server import Caps, Gate, caller_header, serve
 from mint.server import Mint, Refused
 from tests import TESTBOX_SITE
-from tests.fakes import FakeUpstream
+from tests.fakes import FakeUpstream, wait_for
 from tests.helpers import TmpDir, quiet_log, signer
 from tests.test_gate import gate_request
 
@@ -117,6 +120,15 @@ def mail_door(prefix="tbx"):
     return doors.parse(json.loads(text.replace("@PREFIX@", prefix)))
 
 
+def pod_door(name, **changes):
+    return doors.parse({"v": 2, "door": name, "service": name, "account": "reader", "auth": {"type": "none"},
+                        "users": ["workloads"], "upstream": f"unix:/run/fixture/{name}.sock",
+                        "rows": [{"id": f"{name}-items", "methods": ["GET", "POST", "PUT", "DELETE"],
+                                  "path": {"prefix": "/items"}, "tier": "free"},
+                                 {"id": f"{name}-read", "methods": ["GET"], "path": {"exact": "/read"}, "tier": "free"}],
+                        **changes})
+
+
 class WorkloadIdentityTest(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(self.enterContext(TmpDir()))
@@ -180,6 +192,63 @@ class WorkloadIdentityTest(unittest.TestCase):
             with config.using(self.cluster.site(self.tmp, {"bob": "agent-bob"})):   # alice removed from enrollment
                 self.assertEqual(gate_request(gate, "POST", "/agent-mail/v1/agents", token, body=b"{}")[0], 403)
         self.assertEqual(len(up.seen), 1)
+
+    def gate(self, up, **options):
+        return Gate(self.signer.keyset, ("127.0.0.1", up.port), catalog=lambda: self.catalog, log=quiet_log(),
+                    index=lambda: None, peer_uid=lambda _: self.relay, relay_uid=lambda: self.relay, **options)
+
+    def test_each_workload_has_its_own_limits(self):
+        self.catalog["stock"] = pod_door("stock")
+        with FakeUpstream() as up:
+            gate = self.gate(up, caps=Caps(default_conns=1, default_rpm=2, clock=lambda: 0.0))
+            alice, bob = (self.issue(self.cluster.token(f"agent-{name}"))["token"] for name in ("alice", "bob"))
+            calls = [gate_request(gate, "GET", "/stock/read", token)[0] for token in (alice, alice, alice, bob)]
+            self.assertEqual(calls, [200, 200, 429, 200])
+            self.assertEqual(gate_request(gate, "GET", "/stock/read", "not-a-pass")[0], 401)
+
+    def start_relay(self, up):
+        """The relay in front of a gate; only its TLS and its socket to the mint are left out."""
+        path, stop = str(self.tmp / "gate.sock"), threading.Event()
+        threading.Thread(target=serve, args=(self.gate(up), path, stop), daemon=True).start()
+        self.addCleanup(stop.set)
+        self.assertTrue(wait_for(path))
+        self.enterContext(patch.object(relay, "workload_pass", lambda _, proof: self.issue(proof)["token"]))
+        server = self.enterContext(relay.Relay(("127.0.0.1", 0), None, "", path))
+        threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        self.address = server.server_address
+
+    def pod(self, method, path, body=None, headers=None):
+        conn = http.client.HTTPConnection(*self.address, timeout=10)
+        try:
+            conn.request(method, path, body, {"Authorization": f"Bearer {self.cluster.token('agent-alice')}",
+                                              **(headers or {})})
+            response = conn.getresponse()
+            return response.status, response.read()
+        finally:
+            conn.close()
+
+    def test_the_relay_passes_the_anthropic_headers_to_an_anthropic_door_only(self):
+        self.catalog |= {"model": pod_door("model", api_mode="anthropic_messages"), "stock": pod_door("stock")}
+        sent = {"Anthropic-Version": "2024-01-01", "Anthropic-Beta": "example", "X-Other": "dropped"}
+        with FakeUpstream() as up:
+            self.start_relay(up)
+            for door, expected in (("model", ("2024-01-01", "example", None)), ("stock", (None, None, None))):
+                with self.subTest(door=door):
+                    self.assertEqual(self.pod("POST", f"/{door}/items", b"{}", sent)[0], 200)
+                    got = up.seen.pop()["headers"]
+                    self.assertEqual(tuple(got.get(name.lower()) for name in sent), expected)
+
+    def test_put_and_delete_reach_only_a_row_that_lists_them(self):
+        self.catalog["stock"] = pod_door("stock")
+        with FakeUpstream() as up:
+            self.start_relay(up)
+            for method in ("PUT", "DELETE"):
+                with self.subTest(method=method):
+                    self.assertEqual(self.pod(method, "/stock/read")[0], 404)
+                    self.assertEqual(up.seen, [])
+                    self.assertEqual(self.pod(method, "/stock/items/7")[0], 200)
+                    self.assertEqual(up.seen.pop()["method"], method)
 
 
 if __name__ == "__main__":

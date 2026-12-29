@@ -55,7 +55,7 @@ Every key is optional. `"rules": {}` allows no query and no body.
 | `max_bytes` | Largest body: at most 8388608 (8 MiB), or the door's own upload limit with `"body": "any"` | 1048576 (1 MiB) |
 | `no_secrets` | `true` refuses a query or body with text that looks like a key. Not possible with `"body": "any"` | off |
 | `query` | Named fields, or `"any"` | no query allowed |
-| `headers` | More headers to pass on, by lower-case name, each with an allowed value. Not the credential's header, `Host`, length, connection or Item 17 headers. `authorization` only with `auth.type` `none`. The Kubernetes workload relay passes on only `Content-Type` and `Accept`: a row that requires another listed header refuses workloads, and an optional one is dropped | only the usual headers pass |
+| `headers` | More headers to pass on, by lower-case name, each with an allowed value. Not the credential's header, `Host`, length, connection or Item 17 headers. `authorization` only with `auth.type` `none`. The Kubernetes workload relay passes on only `Content-Type`, `Accept`, `Anthropic-Version` and `Anthropic-Beta`: a row that requires another listed header refuses workloads, and an optional one is dropped | only the usual headers pass |
 | `body` | `{"json": <allowed value>}`, or `"any"`, which checks only the size | no body allowed |
 
 | Allowed value | Accepts |

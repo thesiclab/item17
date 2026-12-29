@@ -22,7 +22,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from common import config, paths  # noqa: E402
 
 MAX_BODY = 16 * 1024 * 1024
-REQUEST_HEADERS = ("Content-Type", "Accept")
+# The gate drops the ones the door does not take.
+REQUEST_HEADERS = ("Content-Type", "Accept", "Anthropic-Version", "Anthropic-Beta")
 
 
 class UnixConnection(http.client.HTTPConnection):
@@ -103,7 +104,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             while chunk := response.read1(65536):
                 self.wfile.write(chunk)
 
-    do_GET = do_POST = forward
+    do_GET = do_POST = do_PUT = do_DELETE = forward  # the gate checks the method against the door's rows
 
 
 class Relay(http.server.ThreadingHTTPServer):

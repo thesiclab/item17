@@ -56,38 +56,38 @@ class ListenerNotAgw(Exception):
 
 
 class Caps:
-    """Per-uid concurrent connections and requests/minute (token bucket)."""
+    """Concurrent connections and requests/minute (token bucket) per caller: a uid, or the name of a workload."""
 
     def __init__(self, default_conns=4, default_rpm=60, per_uid: dict[int, tuple[int, int]] | None = None,
                  clock: Callable[[], float] = time.monotonic):
         self.default = (default_conns, default_rpm)
         self.per_uid = per_uid or {}
         self.clock = clock
-        self.active: dict[int, int] = {}
-        self.buckets: dict[int, tuple[float, float]] = {}
+        self.active: dict[int | str, int] = {}
+        self.buckets: dict[int | str, tuple[float, float]] = {}
         self.lock = threading.Lock()
 
-    def limits(self, uid):
-        return self.per_uid.get(uid, self.default)
+    def limits(self, caller):
+        return self.per_uid.get(caller, self.default)
 
-    def acquire(self, uid: int) -> str | None:
-        conns, rpm = self.limits(uid)
+    def acquire(self, caller: int | str) -> str | None:
+        conns, rpm = self.limits(caller)
         now = self.clock()
         with self.lock:
-            if self.active.get(uid, 0) >= conns:
-                return "too many connections for this uid"
-            tokens_, last = self.buckets.get(uid, (float(rpm), now))
+            if self.active.get(caller, 0) >= conns:
+                return "too many connections for this caller"
+            tokens_, last = self.buckets.get(caller, (float(rpm), now))
             tokens_ = min(float(rpm), tokens_ + (now - last) * rpm / 60.0)
             if tokens_ < 1.0:
-                self.buckets[uid] = (tokens_, now)
-                return "rate limit for this uid"
-            self.buckets[uid] = (tokens_ - 1.0, now)
-            self.active[uid] = self.active.get(uid, 0) + 1
+                self.buckets[caller] = (tokens_, now)
+                return "rate limit for this caller"
+            self.buckets[caller] = (tokens_ - 1.0, now)
+            self.active[caller] = self.active.get(caller, 0) + 1
             return None
 
-    def release(self, uid: int) -> None:
+    def release(self, caller: int | str) -> None:
         with self.lock:
-            self.active[uid] = max(0, self.active.get(uid, 0) - 1)
+            self.active[caller] = max(0, self.active.get(caller, 0) - 1)
 
 
 class KeysetCache:
@@ -148,7 +148,7 @@ class Gate:
         self.operator_uid = operator_uid
         self.relay_uid = relay_uid
 
-    def authorize(self, req: Request, uid: int):
+    def _claims(self, req: Request, uid: int) -> tuple[dict, list[str]]:
         toks = req.header_all(paths.TOKEN_HEADER)
         if len(toks) != 1 or paths.TOKEN_HEADER in connection_headers(req.headers):
             raise HttpError(401, f"exactly one {paths.TOKEN_HEADER_NAME} required")
@@ -158,7 +158,10 @@ class Gate:
             raise HttpError(401, f"token: {e}") from None
         if claims["uid"] != uid:
             raise HttpError(403, "caller uid does not own this pass")
+        return claims, toks
 
+    def authorize(self, req: Request, uid: int):
+        claims, toks = self._claims(req, uid)
         if any(not 0x21 <= ord(c) <= 0x7e or c == "#" for c in req.target):
             raise HttpError(400, "invalid request target")
         if not req.path.startswith("/"):
@@ -272,7 +275,10 @@ class Gate:
         except OSError:
             return
         caps = self.mail_caps if _is_mail(conn) else self.caps
-        why = caps.acquire(uid)
+        # Every workload arrives with the relay's uid, so those calls are counted by the name in the pass (admit below).
+        relayed = uid == self.relay_uid()
+        counted = None if relayed else uid
+        why = None if relayed else caps.acquire(uid)
         if why:
             send_json(conn, 429, {"error": why, "hop": "gate"})
             _finish(conn)
@@ -284,6 +290,14 @@ class Gate:
             if slot:
                 slot = False
                 self.large.release()
+
+        def admit(head: Request) -> None:
+            nonlocal counted
+            claims, _ = self._claims(head, uid)
+            caller = tokens.job_class(claims) if claims["req_wl"] == workload.UNIT else uid
+            if why := caps.acquire(caller):
+                raise HttpError(429, why)
+            counted = caller
 
         def larger(head: Request, size: int) -> float:
             # Only an authorized call to a door that raises its limit may send a large body. authorize runs again after
@@ -298,7 +312,7 @@ class Gate:
             return LARGE_SECONDS
 
         try:
-            req = read_request(conn, MAX_BODY, larger)
+            req = read_request(conn, MAX_BODY, larger, admit if relayed else None)
             claims, door, row, revision, token = self.authorize(req, uid)
             hop = connection_headers(req.headers)
             credential_header = (door.auth.header or "").lower()
@@ -357,7 +371,8 @@ class Gate:
             free_slot()
             if refused:
                 _finish(conn)
-            caps.release(uid)
+            if counted is not None:
+                caps.release(counted)
 
 
 def _is_mail(conn: socket.socket) -> bool:
