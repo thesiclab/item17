@@ -214,7 +214,7 @@ def main(argv=None) -> int:
         if a.cmd == "serve":
             return cmd_serve(a)
         return cmd_simple(a)
-    except (OSError, confmod.ConfError, setup.ForkError, subprocess.CalledProcessError) as e:
+    except (OSError, confmod.ConfError, evm.RpcError, setup.ForkError, subprocess.CalledProcessError) as e:
         p.error(str(e))
 
 

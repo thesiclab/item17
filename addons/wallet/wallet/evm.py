@@ -8,10 +8,12 @@ a private key.
 
 from __future__ import annotations
 
+import http.client
 import json
 import re
 import secrets
 import time
+import urllib.parse
 import urllib.request
 
 from cryptography.hazmat.primitives import hashes
@@ -343,6 +345,16 @@ def domain_separator(name: str | None, version: str | None, chain_id: int, contr
 
 
 # ---------------------------------------------------------------- JSON-RPC
+def without_address(text: str, url: str) -> str:
+    """`text` with every URL, and the parts of `url` that name the host or can hold a key, taken out."""
+    text = re.sub(r"\w+://\S+", "<address>", text)
+    u = urllib.parse.urlsplit(url)
+    parts = [u.hostname, u.username, u.password, *u.path.split("/"), *re.split("[&=]", u.query)]
+    for s in sorted(filter(None, parts), key=len, reverse=True):
+        text = text.replace(s, "<hidden>").replace(urllib.parse.unquote(s), "<hidden>")
+    return text
+
+
 class RpcError(RuntimeError):
     def __init__(self, message: str, data: str | None = None):
         super().__init__(message)
@@ -358,14 +370,21 @@ class Rpc:
     def call(self, method: str, *params):
         self._id += 1
         body = json.dumps({"jsonrpc": "2.0", "id": self._id, "method": method, "params": list(params)}).encode()
-        # Public RPCs behind Cloudflare (the Base Sepolia default) refuse urllib's default User-Agent (error 1010).
-        req = urllib.request.Request(
-            self.url, body, {"content-type": "application/json", "user-agent": "item17-wallet/1"})
-        with urllib.request.urlopen(req, timeout=self.timeout) as r:
-            out = json.loads(r.read())
+        try:
+            # Public RPCs behind Cloudflare (the Base Sepolia default) refuse urllib's default User-Agent (error 1010).
+            req = urllib.request.Request(
+                self.url, body, {"content-type": "application/json", "user-agent": "item17-wallet/1"})
+            with urllib.request.urlopen(req, timeout=self.timeout) as r:
+                answer = r.read()
+        except (ValueError, http.client.InvalidURL):
+            raise OSError("the RPC address, or one it redirects to, is not a valid URL") from None
+        except (OSError, http.client.HTTPException) as e:
+            raise OSError(without_address(str(e), self.url)) from None
+        out = json.loads(answer)
         if "error" in out:
             e = out["error"]
-            raise RpcError(str(e.get("message", e)), e.get("data") if isinstance(e, dict) else None)
+            raise RpcError(without_address(str(e.get("message", e)), self.url),
+                           e.get("data") if isinstance(e, dict) else None)
         return out["result"]
 
     def chain_id(self) -> int:
@@ -413,7 +432,7 @@ def send_tx(rpc: Rpc, key: Key, to: str | None, data: bytes = b"", value: int = 
         try:
             gas = int(int(rpc.call("eth_estimateGas", tx), 16) * 1.25) + 10_000
         except RpcError as e:
-            raise TxFailed(f"{e} {e.data or ''}".strip()) from None
+            raise TxFailed(without_address(f"{e} {e.data or ''}".strip(), rpc.url)) from None
     nonce = int(rpc.call("eth_getTransactionCount", key.address, "pending"), 16)
     base = int(rpc.call("eth_getBlockByNumber", "latest", False).get("baseFeePerGas", "0x0"), 16)
     try:

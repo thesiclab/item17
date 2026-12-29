@@ -9,13 +9,11 @@ Allowance Module and says why. Without anvil on the box it keeps Roles and says 
 from __future__ import annotations
 
 import os
-import re
 import shutil
 import socket
 import subprocess
 import tempfile
 import time
-import urllib.parse
 
 from wallet import conf as confmod, evm, safe as S
 
@@ -29,16 +27,6 @@ def anvil() -> str | None:
 
 class ForkError(RuntimeError):
     """anvil did not start; the message says why, without the RPC's address or a key in it."""
-
-
-def _without_address(text: str, url: str) -> str:
-    """anvil's output with every URL, and the parts of `url` that name the host or can hold a key, taken out."""
-    text = re.sub(r"\w+://\S+", "<address>", text)
-    u = urllib.parse.urlsplit(url)
-    secrets = [u.hostname, u.username, u.password, *u.path.split("/"), *re.split("[&=]", u.query)]
-    for s in sorted(filter(None, secrets), key=len, reverse=True):
-        text = text.replace(s, "<hidden>").replace(urllib.parse.unquote(s), "<hidden>")
-    return text
 
 
 class ForkNode:
@@ -66,7 +54,7 @@ class ForkNode:
                     self.proc.kill()
                     self.proc.wait()
                     self.log.seek(0)
-                    out = _without_address(self.log.read().decode(errors="replace"), url)
+                    out = evm.without_address(self.log.read().decode(errors="replace"), url)
                     self.log.close()
                     why = "no answer in 90 s" if code is None else f"exit code {code}"
                     raise ForkError(f"anvil fork did not start ({why}):\n{out}") from None
@@ -148,7 +136,7 @@ def choose_module(c: confmod.Conf, say=print) -> str:
     try:
         failed = rehearse_roles(node.rpc, c, node.fund_token)
     except (evm.RpcError, evm.TxFailed, RuntimeError) as e:
-        failed = [f"the rehearsal itself failed: {e}"]
+        failed = [f"the rehearsal itself failed: {evm.without_address(str(e), c.rpc)}"]
     finally:
         node.close()
     if failed:
