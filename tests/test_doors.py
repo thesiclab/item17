@@ -99,15 +99,22 @@ class DoorV2(unittest.TestCase):
             with_rules({"query": {"a": {"in": ["1"]}}}), with_rules({"query": {"a": {"in": ["2"]}}}))}
         self.assertEqual(len(versions), 5)
 
-    def test_rules_that_are_not_enforced_yet_are_refused(self):
-        for rules, message in (
-            ({"body": {"mcp": {"tools": ["a"]}}}, "mcp is not supported yet"),
-            ({"body": {"rpc": {"methods": ["a"]}}}, "rpc is not supported yet"),
-            ({"body": {"graphql": {"query": ["a"]}}}, "graphql is not supported yet"),
-            ({"show": ["a"]}, "show is not supported yet"),
-        ):
-            with self.subTest(rules=rules), self.assertRaisesRegex(doors.DoorError, message):
-                with_rules(rules)
+    def test_show_names_fields_of_a_body_the_gate_reads(self):
+        fields = {"fields": {"title": {"text": 9}, "note": {"text": 9, "optional": True}}}
+        rpc = {"rpc": {"methods": ["get", "make"], "params": {"get": {"fields": {}}, "make": fields}}}
+        for body in ({"json": fields}, rpc, {"mcp": {"tools": ["make"], "arguments": {"make": fields}}}):
+            with self.subTest(body=body):
+                with_rules({"body": body, "show": ["title", "note"]})
+                for show in (["other"], [], "title", None, ["title", "title"], [1], ["a b"], ["\u00e9"]):
+                    with self.subTest(show=show), self.assertRaisesRegex(doors.DoorError, "show"):
+                        with_rules({"body": body, "show": show})
+        anything = {"json": {"any": True}}
+        with_rules({"body": anything, "show": [f"f{i}" for i in range(8)]})
+        for rules in ({}, {"body": "any"}, {"body": {"graphql": {"query": ["a"]}}}, {"body": {"json": {"text": 9}}}):
+            with self.subTest(rules=rules), self.assertRaisesRegex(doors.DoorError, "show"):
+                with_rules({**rules, "show": ["a"]})
+        with self.assertRaisesRegex(doors.DoorError, "show"):
+            with_rules({"body": anything, "show": [f"f{i}" for i in range(9)]})
 
     def test_malformed_rules_are_refused(self):
         def field(value):
@@ -125,9 +132,52 @@ class DoorV2(unittest.TestCase):
             field({"int": [2, 1]}), field({"int": [1]}), field({"int": [False, True]}),
             field({"list": {"text": 1}}), field({"list": {"text": 1}, "size": [-1, 1]}),
             field({"list": {"text": 1, "optional": True}, "size": [0, 1]}), field({"fields": {}, "more": 1}),
+            *({"body": {"mcp": body}} for body in (
+                None, {}, {"tools": []}, {"tools": "a"}, {"tools": ["a", "a"]}, {"tools": [1]}, {"tools": [["a"]]},
+                {"handshake": False}, {"methods": ["a"]}, {"arguments": {}}, {"tools": ["a"], "arguments": []},
+                {"tools": ["a"], "arguments": {"b": {"any": True}}}, {"tools": ["a"], "arguments": {"a": {}}},
+                {"tools": ["a"], "arguments": {"a": {"any": True, "optional": True}}})),
+            *({"body": {"rpc": body}} for body in (
+                {}, {"methods": []}, {"tools": ["a"]}, {"methods": ["a"], "handshake": True},
+                {"methods": ["a"], "params": {"b": {"any": True}}})),
         ):
             with self.subTest(rules=rules), self.assertRaisesRegex(doors.DoorError, "reports-write.rules"):
                 with_rules(rules)
+
+    def test_rows_share_a_path_only_when_no_request_fits_both(self):
+        def mcp(*tools, **more):
+            return {"body": {"mcp": {**({"tools": list(tools)} if tools else {}), **more}}}
+
+        def rpc(*methods):
+            return {"body": {"rpc": {"methods": list(methods)}}}
+
+        def shared(first, second, users=(["session"], ["session"])):
+            doc = definition()
+            del doc["test"]
+            doc["users"] = ["session", "jobs", "workloads"]
+            doc["rows"] = [{"id": f"reports-{i}", "methods": ["POST"], "path": {"exact": "/mcp"}, "tier": tier,
+                            "users": who, **({} if rules is None else {"rules": rules})}
+                           for i, (rules, tier, who) in enumerate(zip((first, second), ("free", "window"), users))]
+            return doors.parse(doc)
+
+        for first, second in ((mcp("a", handshake=True), mcp("b")), (mcp(handshake=True), mcp("a", "tools/list")),
+                              (rpc("a"), rpc("b", "c"))):
+            with self.subTest(first=first, second=second):
+                self.assertEqual([row.tier for row in shared(first, second).rows], ["free", "window"])
+        anything = {"body": {"json": {"any": True}}}
+        for first, second in ((mcp("a", "b"), mcp("b")), (mcp("a", handshake=True), mcp("b", handshake=True)),
+                              (rpc("a"), rpc("a")), (mcp("a"), rpc("b")), (mcp("a"), anything), (anything, anything),
+                              (mcp("a"), {"body": "any"}), (mcp("a"), {}), (mcp("a"), None), (None, None)):
+            for rows in ((first, second), (second, first)):
+                with self.subTest(rows=rows), self.assertRaisesRegex(doors.DoorError, "overlapping"):
+                    shared(*rows)
+        for users in ((["session"], ["jobs"]), (["session"], ["job:one"]), (["job:one"], ["job:two"]),
+                      (["jobs"], ["workloads"])):
+            with self.subTest(users=users):
+                self.assertEqual(len(shared(None, None, users).rows), 2)
+        for users in ((["jobs"], ["job:one"]), (["job:one"], ["jobs"]), (["session", "job:one"], ["job:one"])):
+            with self.subTest(users=users), self.assertRaisesRegex(doors.DoorError, "overlapping"):
+                shared(None, None, users)
 
     def test_match_takes_only_the_small_pattern_language(self):
         def match(pattern):

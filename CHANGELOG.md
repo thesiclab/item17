@@ -73,8 +73,17 @@
 - A door row can have `rules` for the content of a request: its size, query fields, extra headers, JSON body and text
   that looks like a key. The gate checks them before it asks for approval and before it sends anything. Doors without
   rules work as before. See `docs/doors.md` ([#294](https://github.com/thesiclab/item17/issues/294)).
-- `rules` is now a reserved word under `[routes.<door>]` in a job file and is refused, because job rules are not
-  supported yet. An adapter parameter with that name needs a new name before the update
+- A job file can narrow the request rules of a door's rows with `[routes.<door>.rules.<row>]`, and never widen them. An
+  adapter parameter with the name `rules` needs a new name before the update. See `docs/agent-jobs.md`
+  ([#294](https://github.com/thesiclab/item17/issues/294)).
+- A door row's `rules` can allow named MCP tools or JSON-RPC methods, with rules for their arguments. Rows with
+  different tiers can share one method and path when no request fits both. MCP rows pass on the session headers. See
+  `docs/doors.md` ([#294](https://github.com/thesiclab/item17/issues/294)).
+- A door row's `rules` can allow named root fields of a GraphQL query or mutation. See `docs/doors.md`
+  ([#294](https://github.com/thesiclab/item17/issues/294)).
+- The approval card names the tool, method or GraphQL fields a request calls, and `show` in a door row's `rules` lists
+  the fields whose values it shows. An approval for an MCP or JSON-RPC call still fits when the client sends the same
+  call again with a new `id`. See `docs/doors.md` and `docs/approve.md`
   ([#294](https://github.com/thesiclab/item17/issues/294)).
 
 ## 0.4.0 (2026-12-22)
