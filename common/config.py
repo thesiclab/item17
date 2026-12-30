@@ -40,6 +40,9 @@ PREFIX_RE = re.compile(r"^[a-z][a-z0-9]{0,14}$")
 NAME_RE = re.compile(r"^[a-z][a-z0-9-]{0,30}[a-z0-9]$|^[a-z]$")
 USER_RE = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
 CRED_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
+# Optional provider tag; exclude CLI options, URL paths and systemd specifiers.
+MODEL_RE = re.compile(r"(?:[a-z0-9][a-z0-9._-]{0,63}/[A-Za-z0-9]|(?!\.{1,2}$)[A-Za-z0-9._:])"
+                      r"[A-Za-z0-9._:-]{0,63}(?:\[1m\])?")
 WORD_RE = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,40}$")
 TZ_RE = re.compile(r"^$|^[A-Za-z0-9_+-]+(/[A-Za-z0-9_+-]+){0,2}$")
 UNIT_GLOB_RE = re.compile(r"^[A-Za-z0-9@._:*-]{1,128}$")
@@ -84,6 +87,9 @@ SCHEMA: dict[str, dict[str, tuple[str, Any]]] = {
         "forbidden_bind_paths": ("pathlist", ["~/.claude", "~/.config", "~/.ssh", "~/.local", "~/.gnupg"]),
         # folders under /srv/pub/<operator> the operator itself writes (the nightly check accepts its named entry there)
         "export_writes": ("wordlist", []),
+    },
+    "models": {
+        "default": ("model", ""),
     },
     "python": {
         "bin": ("path", "/usr/bin/python3"),
@@ -176,7 +182,7 @@ def _check(kind: str, v: Any, where: str) -> Any:
         if not isinstance(v, bool):
             bad("must be a boolean")
         return v
-    if kind in ("str", "tz", "name", "prefix", "user", "word", "path", "failure_unit"):
+    if kind in ("str", "tz", "name", "prefix", "user", "word", "model", "path", "failure_unit"):
         if not isinstance(v, str):
             bad("must be a string")
         if kind == "tz" and not TZ_RE.fullmatch(v):
@@ -189,6 +195,8 @@ def _check(kind: str, v: Any, where: str) -> Any:
             bad("not a user name")
         if kind == "word" and not WORD_RE.fullmatch(v):
             bad("must be a short lower-case word")
+        if kind == "model" and v and not MODEL_RE.fullmatch(v):
+            bad("expected a model ID or provider/model")
         if kind == "failure_unit" and v and not FAILURE_UNIT_RE.fullmatch(v):
             bad("must be a service name such as site-alert.service or site-alert@%n.service")
         if kind == "path" and v and not (ABS_RE.fullmatch(v) or (v.startswith("~") and ABS_RE.fullmatch(v[1:] or "/"))):

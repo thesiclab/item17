@@ -30,6 +30,13 @@ class Watch(unittest.TestCase):
                 self.assertIn("RuntimeMaxSec=300", lines)
                 self.assertIn("PrivateNetwork=yes", lines)
 
+    def test_watch_ignores_configured_model(self):
+        data = watch()
+        expected = [generate.service(schema.parse(data), helper) for helper in (None, "test")]
+        with config.using(config.loads('schema = 1\n[site]\nname = "fixture"\nprefix = "lab"\n'
+                                       '[models]\ndefault = "sample/reader"\n')):
+            self.assertEqual([generate.service(schema.parse(data), helper) for helper in (None, "test")], expected)
+
     def test_brief_must_be_safe_and_in_scope(self):
         data = watch()
         data["sandbox"]["bind_read_only"] = ["/srv/jobs/input"]

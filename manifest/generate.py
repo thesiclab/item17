@@ -364,6 +364,10 @@ def _service(m: Manifest, helper: str | None, *, test_release: bool, shell: bool
     current = layout["JOBS_CURRENT"] + "/"
     target = layout["JOBS_RUN"]
     release_bound = bool(m.code_roots)
+    model_key = f"{_env()}_MODEL"
+    if (not m.agent or m.agent["engine"] != "watch") and model_key not in m.environment:
+        if default := config.site().v("models", "default"):
+            L.append(f"Environment={model_key}={default}")
     for k, v in sorted(m.environment.items()):
         if v.startswith(current):
             v = target + "/" + v[len(current):]
@@ -375,10 +379,10 @@ def _service(m: Manifest, helper: str | None, *, test_release: bool, shell: bool
               f"Environment={p}_AGENT_BRIEF={a['brief']}",
               f"Environment={p}_AGENT_TIME_LIMIT={a['time_limit_sec']}",
               f"Environment={p}_PUB_DIR=/srv/pub/{m.job_class}"]
-        if a["model"]:
-            L.append(f"Environment={p}_AGENT_MODEL={a['model']}")
-        if a["notify"]:
-            L.append(f"Environment={p}_AGENT_NOTIFY=1")
+    if m.agent and m.agent.get("model"):
+        L.append(f"Environment={_env()}_AGENT_MODEL={m.agent['model']}")
+    if m.agent and m.agent.get("notify"):
+        L.append(f"Environment={_env()}_AGENT_NOTIFY=1")
     if m.long_running:
         L.append(f"Environment={_env()}_HEARTBEAT={m.heartbeat}")
     elif not m.private_network:

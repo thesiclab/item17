@@ -36,6 +36,57 @@ class SiteConfig(unittest.TestCase):
                 self.assertIn(f"LoadCredential=run-token:/run/{prefix}-mint/mint.sock", text)
                 self.assertEqual(paths.DOORS_DIR, f"/etc/{prefix}/doors")
 
+    def test_site_default_reaches_job_and_test_without_changing_other_unit_settings(self):
+        for agent in ({}, {"agent": {"engine": "deterministic"}}):
+            job = {"schema": 1, "class": "sample-job", "uid": 20042, "command": ["/bin/true"],
+                   "helpers": {"test": ["/bin/true"]}, "schedule": {"on_calendar": ["daily"]}, **agent}
+            for helper in (None, "test"):
+                def render(extra="", **fields):
+                    with config.using(config.loads(minimal('prefix = "box"\n' + extra))):
+                        return generate.service(schema.parse(job | fields), helper).splitlines()
+
+                extra = '[models]\ndefault = "example/current"\n'
+                with self.subTest(agent=agent, helper=helper):
+                    before = render()
+                    self.assertFalse(any(line.startswith("Environment=BOX_MODEL=") for line in before))
+                    after = render(extra)
+                    after.remove("Environment=BOX_MODEL=example/current")
+                    self.assertEqual(before, after)
+                    override = {"environment": {"BOX_MODEL": "custom:v2"}}
+                    self.assertEqual(render(extra, **override), render(**override))
+                    self.assertIn("Environment=BOX_MODEL=custom:v2", render(extra, **override))
+
+    def test_agent_model_stays_distinct_from_site_default_and_engine(self):
+        site = config.loads(minimal('prefix = "box"\n[models]\ndefault = "example/default"'))
+        with config.using(site):
+            for engine in ("claude", "codex", "hermes"):
+                for choice in ("other/native-v2.1", "legacy:2", "_local", ".alias", ":tag", "example/native[1m]"):
+                    with self.subTest(engine=engine, choice=choice):
+                        agent = {"engine": engine, "model": choice}
+                        if engine != "hermes":
+                            agent.update(brief="/usr/local/etc/task", time_limit_sec=120)
+                        job = schema.parse({"schema": 1, "class": "sample-job", "uid": 20042,
+                                            "command": ["/bin/true"], "io": {"publishes": True}, "agent": agent})
+                        lines = generate.service(job).splitlines()
+                        self.assertIn("Environment=BOX_AGENT_MODEL=" + choice, lines)
+                        self.assertIn("Environment=BOX_MODEL=example/default", lines)
+                        if engine != "hermes":
+                            self.assertIn("Environment=BOX_AGENT_ENGINE=" + engine, lines)
+
+    def test_model_fields_refuse_unsafe_or_malformed_selections(self):
+        profile = {"schema": 1, "site": {"name": "fixture", "prefix": "lab"}}
+        job = {"schema": 1, "class": "sample-job", "uid": 20042, "command": ["/bin/true"]}
+        with config.using(config.parse(profile)):
+            for value in ("%n", "-option", "../reader", "x/../y", "x//y", "p/", "/model", "a b", "m\\n", "m\n",
+                          ".", "..", "p/..", "p/-option", "m[any]", "a" * 65, "m/" + "x" * 65, False):
+                with self.subTest(value=value):
+                    with self.assertRaisesRegex(config.SiteError, "models.default"):
+                        config.parse(profile | {"models": {"default": value}})
+                    with self.assertRaisesRegex(schema.ManifestError, "environment"):
+                        schema.parse(job | {"environment": {"LAB_MODEL": value}})
+                    with self.assertRaisesRegex(schema.ManifestError, "agent.model"):
+                        schema.parse(job | {"agent": {"engine": "hermes", "model": value}})
+
     def test_environment_override_applies_only_to_its_site(self):
         with patch.dict(os.environ, {"TBX_DOORS_DIR": "/tmp/fixture-doors"}):
             with config.using(TESTBOX_SITE):
