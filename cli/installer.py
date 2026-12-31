@@ -216,11 +216,11 @@ def configure_client(home, client, *, prompt, remote=False, io=None):
     return 0
 
 
-def configure_phone(hostname, listen, devices=(), *, profile, output=None):
+def configure_phone(hostname, listen, devices=(), *, profile, output=None, window=()):
     if not hostname or not listen:
         raise ValueError("Enter the HTTPS hostname and its private IPv4 address")
     args = [f"--phone-hostname={hostname}", f"--listen={listen}", *(f"--device={d}" for d in devices)]
-    rc = install_host.stage("phone", args, profile=profile, output=output)
+    rc = install_host.stage("phone", args, profile=profile, output=output, window=window)
     if rc == 0:
         print(f"Phone approval page: https://{hostname}. Enroll with item17 approvals enroll LABEL.")
     return rc
@@ -335,6 +335,8 @@ def parser():
     setup.add_argument("--remote", action="store_true", help="connect only the Hermes client to a remote host")
     where = setup.add_mutually_exclusive_group()
     where.add_argument("--page", action="store_true", help="set up in a page in your browser (default on a desktop)")
+    where.add_argument("--no-browser", action="store_true",
+                       help="serve the page for the program that started setup, without opening a browser")
     where.add_argument("--terminal", action="store_true", help="set up in this terminal")
     commands.add_parser("secure", allow_abbrev=False).add_argument("--undo", metavar="ID")
     phone = commands.add_parser("approve-phone", allow_abbrev=False)
@@ -407,7 +409,7 @@ def main(argv=None, *, root=Path("/"), home=None):
             notice.show()
             from cli import setup_page
             if setup_page.wanted(args):
-                rc = setup_page.run(root, home, args.client)
+                rc = setup_page.run(root, home, args.client, browser=not args.no_browser)
             else:
                 rc = install(root, home, args.client, args.remote)
         else:

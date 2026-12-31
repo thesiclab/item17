@@ -4,6 +4,9 @@ The page listens on 127.0.0.1 at a random port and a random one-time path while 
 operating account's own browser: a request must name this exact host and port, carry the path token, come from a
 socket owned by this account and, to change anything, come from the page's own origin. Admin rights come from the
 system password window (pkexec), so the password never passes through the page.
+
+With --no-browser the program that started setup, such as Trailcam, shows the steps instead of a browser. It reads
+`state` and posts `answer` like the page does; docs/install-contract.md lists the steps.
 """
 
 import html
@@ -46,11 +49,22 @@ class Closed(ValueError):
 
 def wanted(args):
     """The page by default on a desktop session; the terminal with --terminal, for --remote, or without a desktop."""
-    if args.page:
+    if args.page or args.no_browser:
         return True
     if args.terminal or args.remote:
         return False
     return bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")) and bool(shutil.which("xdg-open"))
+
+
+def password_window(browser):
+    """The command that asks in the system password window, or () to ask with sudo in the terminal."""
+    if not os.path.exists(install_host.PKEXEC):
+        return ()
+    if browser:
+        return (install_host.PKEXEC,)
+    # Without a window pkexec would ask in the terminal, over the screen of the program that shows the steps.
+    desktop = os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")
+    return (install_host.PKEXEC, "--disable-internal-agent") if desktop and "SSH_CONNECTION" not in os.environ else ()
 
 
 def gateway_port():
@@ -74,7 +88,7 @@ def port_user(port):
     return out[start + 3:out.find('"', start + 3)] if start >= 0 else ""
 
 
-def computer_checks():
+def computer_checks(window):
     port = gateway_port()
     holder = port_user(port)
     python = subprocess.run(["/usr/bin/python3", "-I", "-c", "import tomllib, cryptography, jwt"],
@@ -87,12 +101,12 @@ def computer_checks():
         {"ok": holder is None, "label": "Item 17's private connection point is " + ("free" if holder is None else "taken"),
          "sub": "" if holder is None else
          (f"A program called {holder} is using it." if holder else "Another program is using it.")},
-        {"ok": True, "label": "A password window is available" if os.path.exists(install_host.PKEXEC) else
+        {"ok": True, "label": "A password window is available" if window else
          "Your computer will ask for the password in the terminal window", "sub": ""},
     ]
     detail = [f"kernel {platform.release()} {platform.machine()}",
               f"127.0.0.1:{port} " + ("free (gateway)" if holder is None else f"in use by {holder or 'unknown'}"),
-              "pkexec " + ("found" if os.path.exists(install_host.PKEXEC) else "missing, sudo in the terminal")]
+              "password window (pkexec)" if window else "sudo in the terminal"]
     return items, detail
 
 
@@ -112,8 +126,10 @@ def tilde(path, home):
 class Page:
     """The io object installer.install() talks to, answered by the browser instead of the terminal."""
 
-    def __init__(self, home, client):
+    def __init__(self, home, client, browser=True):
         self.home = home
+        self.browser = browser
+        self.window = password_window(browser)
         self.client = client
         self.name = CLIENT_NAMES.get(client, "")
         self.lock = threading.Condition()
@@ -134,7 +150,7 @@ class Page:
             self.seen = time.monotonic()
             self.lock.notify_all()
             return {"seq": self.seq, "screen": self.screen, "data": self.data, "log": self.lines[-400:],
-                    "client": self.name, "final": self.final}
+                    "client": self.name, "final": self.final, "notice": notice.TEXT.strip()}
 
     def reply(self, seq, choice, fields):
         with self.lock:
@@ -191,7 +207,7 @@ class Page:
         if self.ask("welcome")[0] != "yes":
             return False
         while True:
-            items, detail = computer_checks()
+            items, detail = computer_checks(self.window)
             choice = self.ask("check", items=items, ready=all(i["ok"] for i in items), detail=detail)[0]
             if choice == "again":
                 continue
@@ -205,8 +221,7 @@ class Page:
             present = installer.host_status(Path("/"))[2]
             if self.ask("half-done", present=present, prefix=prefix)[0] != "yes":
                 return 3
-            rc = self.elevate(lambda p, output: install_host.stage("rollback", [], profile=p, output=output),
-                              prefix, "rollback")
+            rc = self.elevate(lambda p, **kw: install_host.stage("rollback", [], profile=p, **kw), prefix, "rollback")
             if rc == 0:
                 return 0 if self.ask("undone")[0] == "yes" else 3
             if rc == 3:
@@ -216,14 +231,19 @@ class Page:
         while True:
             with self.lock:
                 self.lines = []
-            self.show("working", what=what, pkexec=os.path.exists(install_host.PKEXEC))
-            rc = step(prefix, output=self.output)
+            # sudo asks on the terminal, so the program that shows the steps there has to hand it over first.
+            if not self.browser and not self.window and self.ask("password", what=what)[0] != "yes":
+                return 3
+            self.show("working", what=what, pkexec=bool(self.window))
+            rc = step(prefix, output=self.output, window=self.window)
             if rc == 0:
                 if what in ("install", "refresh"):
                     self.ask("tested")
                 return 0
             if rc in (126, 127):  # pkexec: the password window was closed or the password was not accepted
                 screen = "no-admin"
+                if rc == 127 and not self.browser:
+                    self.window = ()  # no password window here, or it refused: the next try asks in the terminal
             elif what == "install" and installer.partial_profile(Path("/")):
                 rc = self.repair(prefix)  # stopped partway: offer its saved undo, then start again
                 if rc:
@@ -358,15 +378,18 @@ def serve(page):
     return server
 
 
-def run(root, home, client):
-    page = Page(home, client)
+def run(root, home, client, browser=True):
+    page = Page(home, client, browser)
     server = serve(page)
     url = f"{page.origin}/s/{page.token}/"
     try:
-        print("Item 17 setup is open in your browser. Keep this window open until setup finishes.", flush=True)
-        print(f"If the page did not open, open this address in your browser: {url}", flush=True)
-        subprocess.Popen(["xdg-open", url], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                         stderr=subprocess.DEVNULL, start_new_session=True)
+        if browser:
+            print("Item 17 setup is open in your browser. Keep this window open until setup finishes.", flush=True)
+            print(f"If the page did not open, open this address in your browser: {url}", flush=True)
+            subprocess.Popen(["xdg-open", url], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, start_new_session=True)
+        else:
+            print(f"Item 17 setup steps: {url}", flush=True)
         try:
             return installer.install(root, home, client, io=page)
         except KeyboardInterrupt:

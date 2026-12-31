@@ -9,9 +9,9 @@ import tempfile
 import threading
 import unittest
 from argparse import Namespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
-from cli import installer, notice, setup_page
+from cli import install_host, installer, notice, setup_page
 
 
 class PageServerTest(unittest.TestCase):
@@ -119,7 +119,7 @@ class PageFlowTest(unittest.TestCase):
     def test_closed_password_window_offers_try_again_then_installs(self):
         calls = []
 
-        def install(prefix, output):
+        def install(prefix, output, window):
             calls.append(prefix)
             return 126 if len(calls) == 1 else 0
         self.drive([("welcome", "yes"), ("check", "yes"), ("plan", "yes"), ("no-admin", "again"), ("tested", "yes"), ("phone", "no")])
@@ -129,11 +129,41 @@ class PageFlowTest(unittest.TestCase):
         self.assertEqual(self.page.screen, "done")
         self.assertTrue((self.home / "state/item17/setup-complete.json").is_file())
 
+    def client_page(self, env):
+        """The steps as a program that shows them itself gets them, on a computer with pkexec."""
+        with patch.dict(os.environ, env, clear=True), patch("os.path.exists", return_value=True):
+            self.page = setup_page.Page(self.home, "trailcam", browser=False)
+        self.page.close = lambda: None
+        self.seen = []
+
+    def test_client_without_a_desktop_hands_over_the_terminal_before_sudo(self):
+        for env in ({}, {"DISPLAY": "localhost:10.0", "SSH_CONNECTION": "192.0.2.1 1 192.0.2.2 22"}):
+            self.client_page(env)
+            self.drive([("password", "no")])
+            step = Mock(return_value=0)
+            self.assertEqual(self.page.elevate(step, "trailcam"), 3)
+            step.assert_not_called()
+            self.drive([("password", "yes"), ("tested", "yes")])
+            self.assertEqual(self.page.elevate(step, "trailcam"), 0)
+            command = install_host.root_command("install", [], "trailcam", page=True, window=step.call_args.kwargs["window"])
+            self.assertEqual(command[0], "/usr/bin/sudo")
+
+    def test_client_without_a_password_window_asks_in_the_terminal_on_the_next_try(self):
+        self.client_page({"WAYLAND_DISPLAY": "wayland-0"})
+        windows = []
+
+        def step(prefix, output, window):
+            windows.append(window)
+            return 127 if window else 0
+        self.drive([("no-admin", "again"), ("password", "yes"), ("tested", "yes")])
+        self.assertEqual(self.page.elevate(step, "trailcam"), 0)
+        self.assertEqual(windows, [(install_host.PKEXEC, "--disable-internal-agent"), ()])
+
     def test_partial_install_is_undone_with_its_saved_undo_before_installing(self):
         (self.root / "etc/trailcam").mkdir(parents=True)
         stages = []
 
-        def stage(action, args, *, profile, output):
+        def stage(action, args, *, profile, output, window):
             stages.append(action)
             (self.root / "etc/trailcam").rmdir()
             return 0
@@ -143,14 +173,14 @@ class PageFlowTest(unittest.TestCase):
         self.assertEqual(stages, ["rollback"])
 
     def test_page_is_the_desktop_default_and_terminal_stays_available(self):
-        args = Namespace(page=False, terminal=False, remote=False)
+        args = Namespace(page=False, no_browser=False, terminal=False, remote=False)
         with patch.dict(os.environ, {"DISPLAY": ":0"}), patch("shutil.which", return_value="/usr/bin/xdg-open"):
             self.assertTrue(setup_page.wanted(args))
-            self.assertFalse(setup_page.wanted(Namespace(page=False, terminal=True, remote=False)))
-            self.assertFalse(setup_page.wanted(Namespace(page=False, terminal=False, remote=True)))
+            self.assertFalse(setup_page.wanted(Namespace(page=False, no_browser=False, terminal=True, remote=False)))
+            self.assertFalse(setup_page.wanted(Namespace(page=False, no_browser=False, terminal=False, remote=True)))
         with patch.dict(os.environ, {}, clear=True):
             self.assertFalse(setup_page.wanted(args))
-            self.assertTrue(setup_page.wanted(Namespace(page=True, terminal=False, remote=False)))
+            self.assertTrue(setup_page.wanted(Namespace(page=True, no_browser=False, terminal=False, remote=False)))
 
 
 if __name__ == "__main__":

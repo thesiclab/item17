@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `item17 install --no-browser` serves the setup steps to the program that started it, such as Trailcam, without opening a browser. Without a system password window it waits before `sudo` asks in the terminal. See `docs/install-contract.md` ([#366](https://github.com/thesiclab/item17/issues/366)).
 - The gateway starts faster with many doors: systemd decrypts each sealed credential once per start instead of once per command. The checks before and after the start stay the same. New installs get this; an update does not replace the gateway unit yet ([#338](https://github.com/thesiclab/item17/issues/338)).
 - `addons/scripts/install.sh` installs and removes the script runner with its door and reviewer job, under any name Item 17 is installed with. See `addons/scripts/docs/scripts.md` ([#298](https://github.com/thesiclab/item17/issues/298)).
 - The approval page shows the exact script and undo of a script run, with the review, and the approval covers that text ([#298](https://github.com/thesiclab/item17/issues/298)).
