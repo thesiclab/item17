@@ -45,7 +45,7 @@ Reports host installation, not the presence of the CLI on `PATH`. Does not eleva
 
 On a desktop session (`DISPLAY` or `WAYLAND_DISPLAY` set and `xdg-open` present) setup opens a page in the browser at `http://127.0.0.1:<random port>/s/<random token>/`. The page answers only the installing account's browser on that exact address and only changes from its own origin. It closes when setup ends or after 10 minutes without the page. Admin rights come from `pkexec` (the system password window), or `sudo` in the launching terminal when `pkexec` is missing. `--terminal`, `--remote` or no desktop session use the terminal prompts below. Moving keys stays a terminal step (`item17 secure`).
 
-`--no-browser` is for a client that shows the steps itself. See [Setup steps for a client](#setup-steps-for-a-client).
+`--no-browser` is for a client that shows the steps itself, and cannot be combined with `--remote`. See [Setup steps for a client](#setup-steps-for-a-client).
 
 On a new machine this installs the host suite (mint, gate, agentgateway, encrypted credentials and per-job identity support), runs one live pipe TEST, then scans as the operator and offers migration now or later. It saves undo before host changes. Supplying `--client` also records setup for that client at `${XDG_CONFIG_HOME:-$HOME/.config}/item17/clients/<client>.json`. The record is `{"schema":1,"client":"trailcam"}` or the equivalent for Hermes; the client itself owns runtime transport and any client-private configuration.
 
@@ -62,6 +62,7 @@ On a host that was previously set up, `--client` only sets up that client, with 
 
 | `screen` | `data` | `choice` |
 | --- | --- | --- |
+| `loading` (before the first step) | | none |
 | `welcome`, `resume`, `connect` (`text`), `undone`, `tested` | | `yes`, `no` (`tested` has only `yes`) |
 | `check` | `items` (`ok`, `label`, `sub`), `ready`, `detail` | `yes` when `ready`, `again`, `no` |
 | `plan` | `version`, `prefix` | `yes`, `no` |
@@ -76,7 +77,7 @@ On a host that was previously set up, `--client` only sets up that client, with 
 | `done` | `phone`, `keys` (a count or null), `note`, `undo` | none |
 | `stopped`, `unsupported` (`machine`), `error` (`text`) | | none |
 
-`what` is `install`, `refresh`, `rollback` or `phone`. `password` comes only with `--no-browser`, when there is no system password window: `sudo` asks in the terminal after `yes`, so stop drawing there first. Take the terminal back when `log` has a line that starts with `==> ` or `screen` is no longer `working`. No step carries a password or a key. `findings` and `log` can hold paths and names from the computer, so do not pass them to an agent.
+`what` is `install`, `refresh`, `rollback` or `phone`. `password` comes only with `--no-browser`, when there is no system password window: `sudo` asks in the terminal right after `yes`, so stop drawing there first. It follows a `working` step in which setup downloads what it needs, and another `working` step follows it. Take the terminal back when `log` has a line that starts with `==> ` or `screen` is no longer `working`. No step carries a password or a key. `findings` and `log` can hold paths and names from the computer, so do not pass them to an agent.
 
 ### Remote pairing and transport
 

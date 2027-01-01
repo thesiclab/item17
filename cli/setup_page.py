@@ -47,6 +47,10 @@ class Closed(ValueError):
     pass
 
 
+class Declined(Exception):
+    """The user stopped at the password step; root was not started."""
+
+
 def wanted(args):
     """The page by default on a desktop session; the terminal with --terminal, for --remote, or without a desktop."""
     if args.page or args.no_browser:
@@ -227,23 +231,33 @@ class Page:
             if rc == 3:
                 return 3
 
+    def admin(self, what):
+        """How root is asked for, right before it starts: downloads are done by then."""
+        # sudo asks on the terminal, so the program that shows the steps there has to hand it over first.
+        if not self.browser and not self.window:
+            if self.ask("password", what=what)[0] != "yes":
+                raise Declined
+            self.show("working", what=what, pkexec=False)
+        return self.window
+
     def elevate(self, step, prefix, what="install"):
         while True:
             with self.lock:
                 self.lines = []
-            # sudo asks on the terminal, so the program that shows the steps there has to hand it over first.
-            if not self.browser and not self.window and self.ask("password", what=what)[0] != "yes":
-                return 3
             self.show("working", what=what, pkexec=bool(self.window))
-            rc = step(prefix, output=self.output, window=self.window)
+            try:
+                rc = step(prefix, output=self.output, admin=lambda: self.admin(what))
+            except Declined:
+                return 3
             if rc == 0:
                 if what in ("install", "refresh"):
                     self.ask("tested")
                 return 0
             if rc in (126, 127):  # pkexec: the password window was closed or the password was not accepted
                 screen = "no-admin"
-                if rc == 127 and not self.browser:
-                    self.window = ()  # no password window here, or it refused: the next try asks in the terminal
+                # 127 is also a refused password; only without a password window does the next try use the terminal.
+                if not self.browser and any("No authentication agent found" in line for line in self.lines):
+                    self.window = ()
             elif what == "install" and installer.partial_profile(Path("/")):
                 rc = self.repair(prefix)  # stopped partway: offer its saved undo, then start again
                 if rc:

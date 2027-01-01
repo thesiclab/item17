@@ -7,9 +7,10 @@ from pathlib import Path
 import re
 import tempfile
 import threading
+import time
 import unittest
 from argparse import Namespace
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 from cli import install_host, installer, notice, setup_page
 
@@ -100,9 +101,9 @@ class PageFlowTest(unittest.TestCase):
             for screen, choice in answers:
                 while True:
                     with self.page.lock:
-                        self.page.seen = 1e18
                         if self.page.answer is None and self.page.screen == screen and self.page.seq not in self.seen:
                             self.seen.append(self.page.seq)
+                            self.page.seen = time.monotonic()  # a screen that never comes ends in Closed after IDLE
                             break
                         self.page.lock.wait(0.05)
                 self.page.reply(self.page.seq, choice, {})
@@ -119,7 +120,7 @@ class PageFlowTest(unittest.TestCase):
     def test_closed_password_window_offers_try_again_then_installs(self):
         calls = []
 
-        def install(prefix, output, window):
+        def install(prefix, output, admin):
             calls.append(prefix)
             return 126 if len(calls) == 1 else 0
         self.drive([("welcome", "yes"), ("check", "yes"), ("plan", "yes"), ("no-admin", "again"), ("tested", "yes"), ("phone", "no")])
@@ -139,31 +140,78 @@ class PageFlowTest(unittest.TestCase):
     def test_client_without_a_desktop_hands_over_the_terminal_before_sudo(self):
         for env in ({}, {"DISPLAY": "localhost:10.0", "SSH_CONNECTION": "192.0.2.1 1 192.0.2.2 22"}):
             self.client_page(env)
+            windows = []
+
+            def step(prefix, output, admin):
+                windows.append(admin())
+                return 0
             self.drive([("password", "no")])
-            step = Mock(return_value=0)
             self.assertEqual(self.page.elevate(step, "trailcam"), 3)
-            step.assert_not_called()
+            self.assertEqual(windows, [])
             self.drive([("password", "yes"), ("tested", "yes")])
             self.assertEqual(self.page.elevate(step, "trailcam"), 0)
-            command = install_host.root_command("install", [], "trailcam", page=True, window=step.call_args.kwargs["window"])
+            command = install_host.root_command("install", [], "trailcam", page=True, window=windows[0])
             self.assertEqual(command[0], "/usr/bin/sudo")
 
-    def test_client_without_a_password_window_asks_in_the_terminal_on_the_next_try(self):
-        self.client_page({"WAYLAND_DISPLAY": "wayland-0"})
-        windows = []
+    def test_client_keeps_the_terminal_until_the_download_is_done(self):
+        self.client_page({})
+        (self.root / "item17.tar").touch()
+        events = []
 
-        def step(prefix, output, window):
-            windows.append(window)
-            return 127 if window else 0
-        self.drive([("no-admin", "again"), ("password", "yes"), ("tested", "yes")])
-        self.assertEqual(self.page.elevate(step, "trailcam"), 0)
-        self.assertEqual(windows, [(install_host.PKEXEC, "--disable-internal-agent"), ()])
+        def root(command, **kwargs):
+            events.append((command[0], len(self.seen)))
+            raise OSError
+        self.drive([("password", "yes")])
+        with patch("cli.install_host.REPO", self.root / "framework"), \
+                patch("cli.install_host.release", return_value={"version": "v1.2.3", "sha256": ""}), \
+                patch("cli.install_host._download", side_effect=lambda *_: events.append(("download", len(self.seen)))), \
+                patch("cli.install_host.subprocess.Popen", side_effect=root), self.assertRaises(OSError):
+            self.page.elevate(install_host.install, "trailcam")
+        self.assertEqual(events, [("download", 0), ("/usr/bin/sudo", 1)])
+
+    def test_only_a_missing_password_window_moves_the_next_try_to_the_terminal(self):
+        window = (install_host.PKEXEC, "--disable-internal-agent")
+        for error, answers, expected in (
+                ("Not authorized", [("no-admin", "again"), ("tested", "yes")], [window, window]),
+                ("No authentication agent found.", [("no-admin", "again"), ("password", "yes"), ("tested", "yes")],
+                 [window, ()])):
+            self.client_page({"WAYLAND_DISPLAY": "wayland-0"})
+            windows = []
+
+            def step(prefix, output, admin):
+                windows.append(admin())
+                if len(windows) > 1:
+                    return 0
+                output("Error executing command as another user: " + error)
+                return 127
+            self.drive(answers)
+            self.assertEqual(self.page.elevate(step, "trailcam"), 0)
+            self.assertEqual(windows, expected, error)
+
+    def test_no_browser_reaches_the_page_and_is_refused_with_remote(self):
+        with patch.dict(os.environ, {}, clear=True), patch("cli.setup_page.run", return_value=0) as run:
+            self.assertEqual(installer.main(["install", "--client", "trailcam", "--no-browser"],
+                                            root=self.root, home=self.home), 0)
+            self.assertIs(run.call_args.kwargs["browser"], False)
+            run.reset_mock()
+            with self.assertRaises(SystemExit) as refused:
+                installer.main(["install", "--client", "hermes", "--remote", "--no-browser"], root=self.root, home=self.home)
+            self.assertEqual(refused.exception.code, 2)
+            run.assert_not_called()
+
+    def test_no_browser_prints_the_address_and_opens_nothing(self):
+        for browser in (True, False):
+            with patch("cli.installer.install", return_value=0), patch("cli.setup_page.subprocess.Popen") as opened, \
+                    patch("builtins.print") as printed:
+                self.assertEqual(setup_page.run(self.root, self.home, "trailcam", browser=browser), 0)
+            self.assertEqual(opened.called, browser)
+            self.assertIn("http://127.0.0.1:", printed.call_args.args[0])
 
     def test_partial_install_is_undone_with_its_saved_undo_before_installing(self):
         (self.root / "etc/trailcam").mkdir(parents=True)
         stages = []
 
-        def stage(action, args, *, profile, output, window):
+        def stage(action, args, *, profile, output, admin):
             stages.append(action)
             (self.root / "etc/trailcam").rmdir()
             return 0

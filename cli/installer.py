@@ -216,11 +216,11 @@ def configure_client(home, client, *, prompt, remote=False, io=None):
     return 0
 
 
-def configure_phone(hostname, listen, devices=(), *, profile, output=None, window=()):
+def configure_phone(hostname, listen, devices=(), *, profile, output=None, admin=None):
     if not hostname or not listen:
         raise ValueError("Enter the HTTPS hostname and its private IPv4 address")
     args = [f"--phone-hostname={hostname}", f"--listen={listen}", *(f"--device={d}" for d in devices)]
-    rc = install_host.stage("phone", args, profile=profile, output=output, window=window)
+    rc = install_host.stage("phone", args, profile=profile, output=output, admin=admin)
     if rc == 0:
         print(f"Phone approval page: https://{hostname}. Enroll with item17 approvals enroll LABEL.")
     return rc
@@ -373,6 +373,8 @@ def main(argv=None, *, root=Path("/"), home=None):
     args = cli.parse_args(argv)
     if args.action == "install" and args.remote and args.client != "hermes":
         cli.error("--remote requires --client hermes")
+    if args.action == "install" and args.remote and args.no_browser:
+        cli.error("--remote pairs in the terminal; it cannot be used with --no-browser")
     home = home or Path.home()
     try:
         if args.action == "status":
