@@ -201,22 +201,25 @@ except (OSError, ValueError, subprocess.SubprocessError):
 PKEXEC = "/usr/bin/pkexec"
 
 
-def root_command(action, args, profile, page=False):
-    # The setup page asks for admin rights in the system password window and sends the stage on stdin, so that
-    # window shows a short command. The terminal keeps sudo.
-    if page and os.path.exists(PKEXEC):
-        return [PKEXEC, "/usr/bin/python3", "-ISB", "-", action, str(os.getuid()), profile, "pipe", *args]
+def root_command(action, args, profile, page=False, window=()):
+    # The setup page asks for admin rights in the system password window (`window` is its pkexec command) and sends
+    # the stage on stdin, so that window shows a short command. The terminal keeps sudo.
+    if page and window:
+        return [*window, "/usr/bin/python3", "-ISB", "-", action, str(os.getuid()), profile, "pipe", *args]
     return ["/usr/bin/sudo", "--", "/usr/bin/python3", "-ISB", "-c", STAGE, action, str(os.getuid()), profile,
             "pipe" if page else "tty", *args]
 
 
-def _start(action, args, profile, output):
-    """Start the root stage. With `output`, root's lines go to that callable instead of the terminal."""
+def _start(action, args, profile, output, admin):
+    """Start the root stage. With `output`, root's lines go to that callable instead of the terminal.
+
+    `admin` is called right before the password is asked and returns the password window's command, or ()."""
     if output is None:
         # stdin stays the terminal: with sudo's default use_pty, any other stdin makes root-side /dev/tty prompts fail.
         return subprocess.Popen(root_command(action, args, profile), cwd="/"), None
-    output("Waiting for the system password window.")
-    command = root_command(action, args, profile, page=True)
+    window = admin() if admin else ()
+    output("Waiting for the system password window." if window else "Waiting for your password in the terminal.")
+    command = root_command(action, args, profile, page=True, window=window)
     piped = "-" in command
     proc = subprocess.Popen(command, cwd="/", stdin=subprocess.PIPE if piped else subprocess.DEVNULL,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
@@ -239,20 +242,20 @@ def _finish(proc, relay):
     return rc
 
 
-def stage(action, args, *, profile, output=None):
-    proc, relay = _start(action, args, profile, output)
+def stage(action, args, *, profile, output=None, admin=None):
+    proc, relay = _start(action, args, profile, output, admin)
     with proc:
         return _finish(proc, relay)
 
 
-def secret_stage(action, args, *, profile, payload=(), capture=False, output=None):
+def secret_stage(action, args, *, profile, payload=(), capture=False, output=None, admin=None):
     """Move bytes (or whole files) over a UID-checked local socket, outside sudo I/O and the terminal."""
     address = uuid.uuid4().hex
     with socket.socket(socket.AF_UNIX) as listener:
         listener.bind("\0item17-" + address)
         listener.listen(1)
         listener.settimeout(0.25)
-        proc, relay = _start(action, [*args, address], profile, output)
+        proc, relay = _start(action, [*args, address], profile, output, admin)
         with proc:
             while True:
                 try:
@@ -304,18 +307,19 @@ def release():
     return json.loads(path.read_text())
 
 
-def refresh(profile, output=None):
+def refresh(profile, output=None, admin=None):
     """Replace the installed host software with this CLI's release; doors and keys stay."""
     info = release()
     fd = os.open(REPO.parent / "item17.tar", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as framework:
         if not stat.S_ISREG(os.fstat(framework.fileno()).st_mode):
             raise ValueError("Item 17 release archive is not a regular file")
-        rc, _ = secret_stage("refresh", [info["version"], info["sha256"]], profile=profile, payload=(framework,), output=output)
+        rc, _ = secret_stage("refresh", [info["version"], info["sha256"]], profile=profile, payload=(framework,),
+                             output=output, admin=admin)
         return rc
 
 
-def install(profile, output=None):
+def install(profile, output=None, admin=None):
     release_info = release()
     (output or (lambda text: print(text, flush=True)))("Preparing the pinned Item 17 gateway release.")
     fd = os.open(REPO.parent / "item17.tar", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
@@ -324,5 +328,5 @@ def install(profile, output=None):
             raise ValueError("Item 17 release archive is not a regular file")
         _download(gateway, GATEWAY_URL, GATEWAY_LIMIT)
         rc, _ = secret_stage("install", [release_info["version"], release_info["sha256"], preflight.AGW_SHA256],
-                             profile=profile, payload=(framework, gateway), output=output)
+                             profile=profile, payload=(framework, gateway), output=output, admin=admin)
         return rc

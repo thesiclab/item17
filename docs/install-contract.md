@@ -41,15 +41,43 @@ Reports host installation, not the presence of the CLI on `PATH`. Does not eleva
 }
 ```
 
-## `item17 install [--client {trailcam,hermes}] [--remote] [--page | --terminal]`
+## `item17 install [--client {trailcam,hermes}] [--remote] [--page | --no-browser | --terminal]`
 
 On a desktop session (`DISPLAY` or `WAYLAND_DISPLAY` set and `xdg-open` present) setup opens a page in the browser at `http://127.0.0.1:<random port>/s/<random token>/`. The page answers only the installing account's browser on that exact address and only changes from its own origin. It closes when setup ends or after 10 minutes without the page. Admin rights come from `pkexec` (the system password window), or `sudo` in the launching terminal when `pkexec` is missing. `--terminal`, `--remote` or no desktop session use the terminal prompts below. Moving keys stays a terminal step (`item17 secure`).
+
+`--no-browser` is for a client that shows the steps itself, and cannot be combined with `--remote`. See [Setup steps for a client](#setup-steps-for-a-client).
 
 On a new machine this installs the host suite (mint, gate, agentgateway, encrypted credentials and per-job identity support), runs one live pipe TEST, then scans as the operator and offers migration now or later. It saves undo before host changes. Supplying `--client` also records setup for that client at `${XDG_CONFIG_HOME:-$HOME/.config}/item17/clients/<client>.json`. The record is `{"schema":1,"client":"trailcam"}` or the equivalent for Hermes; the client itself owns runtime transport and any client-private configuration.
 
 On a host that was previously set up, `--client` only sets up that client, with no sudo, service changes, scan, or migration. Without `--client`, an installed host is left untouched. If this release's host install succeeded but its initial setup was interrupted, re-run the same install command as the installing account to resume client setup, scanning, migration and phone setup without reinstalling the host. Deferring migration or phone setup completes initial setup; either can be run later. A matching client record is success without a prompt.
 
 `--remote` is valid only with `--client hermes`. It pairs the local client to a remote host for approvals and Sas Mode, without local host detection, service changes or scan. On successful pairing the registration is `{"schema":1,"client":"hermes","remote":true}` in the same `clients/hermes.json` file. The plugin does not show the local scan warning in this mode.
+
+### Setup steps for a client
+
+`item17 install --client NAME --no-browser` serves the same steps as the browser page and opens no browser. It prints one line `Item 17 setup steps: http://127.0.0.1:<port>/s/<token>/`. Keep that address private: with it, any program of the installing account can answer.
+
+- `GET state` returns `{"seq", "screen", "data", "log", "client", "final", "notice"}`. Ask about once a second; setup counts as abandoned after 10 minutes without it. Show `notice` with the first question. When `final` is true, setup is over.
+- `POST answer` with `Content-Type: application/json`, the page's own `Origin` and `{"seq", "choice", "fields"}` answers the current step. `409` means that step is no longer current.
+
+| `screen` | `data` | `choice` |
+| --- | --- | --- |
+| `loading` (before the first step) | | none |
+| `welcome`, `resume`, `connect` (`text`), `undone`, `tested` | | `yes`, `no` (`tested` has only `yes`) |
+| `check` | `items` (`ok`, `label`, `sub`), `ready`, `detail` | `yes` when `ready`, `again`, `no` |
+| `plan` | `version`, `prefix` | `yes`, `no` |
+| `refresh` | `version` | `yes`, `no` |
+| `half-done` | `present`, `prefix` | `yes`, `no` |
+| `password` | `what` | `yes`, `no` |
+| `working` | `what`, `pkexec` | none |
+| `no-admin`, `failed` | `what` | `again`, `no` |
+| `keys` | `findings` (`path`, `line`, `type`) | `leave`, `terminal` |
+| `keys-terminal` | | `next`, `back` |
+| `phone` | `hostname`, `listen`, `tailscale` | `yes` with the fields `hostname` and `listen`, `no` |
+| `done` | `phone`, `keys` (a count or null), `note`, `undo` | none |
+| `stopped`, `unsupported` (`machine`), `error` (`text`) | | none |
+
+`what` is `install`, `refresh`, `rollback` or `phone`. `password` comes only with `--no-browser`, when there is no system password window: `sudo` asks in the terminal right after `yes`, so stop drawing there first. It follows a `working` step in which setup downloads what it needs, and another `working` step follows it. Take the terminal back when `log` has a line that starts with `==> ` or `screen` is no longer `working`. No step carries a password or a key. `findings` and `log` can hold paths and names from the computer, so do not pass them to an agent.
 
 ### Remote pairing and transport
 
