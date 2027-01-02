@@ -180,7 +180,7 @@ class Manifest:
     after_run: str = ""
     # [sandbox.hardening_opt_out] name -> reason; names from HARDENING_OPT_OUTS (generate.EXTRA_HARDENING)
     hardening_opt_out: dict = field(default_factory=dict)
-    agent: dict | None = None   # [agent]: headless model runner for a one-shot job
+    agent: dict | None = None   # [agent]: deterministic job or model runner
     rotating_credential: str = ""   # [credentials] rotating in site.toml, not a grant in the manifest
     source: str = ""
     raw: dict = field(default_factory=dict, repr=False)
@@ -691,6 +691,9 @@ def _check_framework_code(argv, where: str) -> None:
     and a path with "..", "." or a link out of the tree is refused."""
     if not isinstance(argv, list) or not argv or not all(isinstance(a, str) for a in argv):
         raise ManifestError(f"{where}: a non-empty list of strings")
+    program = argv[2] if argv[0] == _v('PY') and len(argv) >= 3 else argv[0]
+    if "$" in program:
+        raise ManifestError(f"{where}: privileged program path must be literal")
     prefixes = [_v('READ_EVERYTHING_CODE_PREFIX')]
     if site_code := config.site().v("classes", "privileged_code_dir"):
         prefixes.append(site_code + "/")
@@ -707,7 +710,8 @@ def check_privileged_code(m: "Manifest", root: str = "/") -> None:
     """When a privileged class runs code from [classes] privileged_code_dir: that folder, its parents and everything in
     it are real folders and files that belong to root and that no one else can write to."""
     folder = config.site().v("classes", "privileged_code_dir")
-    if not folder or not (m.read_everything or m.rotating_credential) or not any(
+    privileged = m.read_everything or m.rotating_credential or (m.agent and not m.private_network)
+    if not folder or not privileged or not any(
             _within(a, folder) for argv in (m.command, *m.helpers.values(), m.stop_post) for a in argv):
         return
     owner = 0 if root == "/" else os.geteuid()      # a simulation has no root-owned files
@@ -855,6 +859,8 @@ def _check_release_paths(m: Manifest, w: str, custom_unit: bool) -> None:
         where = f"{w}.environment.{key}"
         if value.startswith(current):
             rel = value[len(current):]
+            if m.agent and not m.private_network and value not in s.v("classes", "release_data_binds").get(m.job_class, ()):
+                raise ManifestError(f"{where}: backup input needs an exact release_data_binds grant")
             if not enabled or custom_unit:
                 raise ManifestError(f"{where}: release data requires an enabled jobs store and a standard job sandbox")
             if "test" not in m.helpers:
@@ -1057,17 +1063,32 @@ def parse(data: dict, source: str = "") -> Manifest:
         routes[name] = _route(name, d, f"{w}.routes.{name}")
     agent = None
     if "agent" in data:
-        if not private_network or forward:
-            raise ManifestError(f"{w}.sandbox: [agent] needs private_network = true and no forwarders")
         agent = _agent(data["agent"], w, binds_ro=binds_ro, rms=rms, publishes=publishes)
         if agent["engine"] == "watch" and any(
                 _within(p, "/srv/pub") or _within("/srv/pub", p.rstrip("/")) for p in binds_rw):
             raise ManifestError(f"{w}.sandbox: watch jobs cannot write publication folders")
         if agent["engine"] == "deterministic":
-            if "test" not in helpers or not on_cal:
-                raise ManifestError(f"{w}.agent: deterministic jobs need a calendar and a TEST helper")
-        if agent["engine"] != "hermes" and (queue_trigger or any(k in data for k in ("service", "stop_post", "after_run"))):
-            raise ManifestError(f"{w}.agent: one-shot jobs cannot have a service, stop hook or queue helper trigger")
+            if "test" not in helpers:
+                raise ManifestError(f"{w}.agent: deterministic jobs need a TEST helper")
+            if queue_start == "json" and queue_trigger:
+                raise ManifestError(f"{w}.schedule: only one JSON queue consumer per job")
+            if "stop_post" in data or "after_run" in data:
+                raise ManifestError(f"{w}.agent: deterministic jobs cannot have stop hooks or after_run")
+        else:
+            if not private_network or forward:
+                raise ManifestError(f"{w}.sandbox: model jobs need private_network = true and no forwarders")
+            if agent["engine"] != "hermes" and (queue_trigger or any(k in data for k in ("service", "stop_post", "after_run"))):
+                raise ManifestError(f"{w}.agent: one-shot jobs cannot have a service, stop hook or queue helper trigger")
+    backup_network = config.site().v("classes", "backup_network")
+    direct_backup = not private_network and (agent is not None or cls in backup_network)
+    if direct_backup:
+        if not agent or agent["engine"] != "deterministic" or set(ip_allow) != set(backup_network.get(cls, ())):
+            raise ManifestError(f"{w}.sandbox: deterministic backup needs the exact [classes.backup_network] list for {cls}")
+        if (policy is not None or not on_cal or "service" in data or forward or path_changed or queue_start
+                or queue_trigger or tf["on_boot_sec"] or any(t["on_boot_sec"] for t in helper_schedules.values())
+                or binds_ro or binds_rw or code_roots or hardening_opt_out):
+            raise ManifestError(f"{w}.sandbox: backup network requires a scheduled one-shot without extra triggers, "
+                                "binds, code roots or hardening opt-outs")
     adapters = _strlist(data, "adapters", w, doors.NAME_RE)
     if adapters:
         raise ManifestError(f"{w}.adapters: declare each installed adapter as a [routes.<door>] grant")
@@ -1092,11 +1113,8 @@ def parse(data: dict, source: str = "") -> Manifest:
             if rotating:
                 raise ManifestError(f"{w}.credentials.raw: at most one rotating credential per class")
             rotating = c
-    if rotating:
-        for what, argv in [("command", command)] + [(f"helpers.{h}", c) for h, c in helpers.items()]:
-            _check_framework_code(argv, f"{w}.{what}")
-        if data.get("stop_post"):
-            raise ManifestError(f"{w}.stop_post: not allowed with a rotating credential")
+    if rotating and data.get("stop_post"):
+        raise ManifestError(f"{w}.stop_post: not allowed with a rotating credential")
     if read_everything:
         # Privileged readers must be explicitly named and run only root-owned framework code.
         if cls not in _v('READ_EVERYTHING_CLASSES'):
@@ -1105,7 +1123,8 @@ def parse(data: dict, source: str = "") -> Manifest:
             raise ManifestError(f"{w}.sandbox.read_everything: needs private_network = false")
         if binds_ro or binds_rw:
             raise ManifestError(f"{w}.sandbox.read_everything: no binds (it reads in place, read-only)")
-        # every command the unit runs with CAP_DAC_READ_SEARCH: the main command, the helpers and ExecStopPost=
+    if rotating or read_everything or direct_backup:
+        # Check every command that runs with privileged access, including TEST.
         stop_post_in = data.get("stop_post", [])
         for what, argv in [("command", list(command))] + [(f"helpers.{h}", c) for h, c in helpers.items()] + \
                 ([("stop_post", stop_post_in)] if stop_post_in else []):
@@ -1155,9 +1174,9 @@ def parse(data: dict, source: str = "") -> Manifest:
                 or k.startswith((f"{ep}_FORWARD_", "XDG_"))
                 or k in ("HOME", "PATH", "LD_PRELOAD", "LD_LIBRARY_PATH", "PYTHONPATH", "NODE_OPTIONS")):
             raise ManifestError(f"{w}.environment: {k} is set by the generator or forbidden")
-        if rotating and (k == f"{ep}_ROTATING_DIR" or k.startswith("LD_") or
-                         k in ("GLIBC_TUNABLES", "GCONV_PATH", "LOCPATH", "INVOCATION_ID")):
-            raise ManifestError(f"{w}.environment: {k} is reserved for a class with a root stop hook")
+        if (rotating or direct_backup) and (k == f"{ep}_ROTATING_DIR" or k.startswith("LD_") or
+                                            k in ("GLIBC_TUNABLES", "GCONV_PATH", "LOCPATH", "INVOCATION_ID")):
+            raise ManifestError(f"{w}.environment: {k} is reserved for a class with a root stop hook or backup network")
         if agent and (k.startswith(f"{ep}_AGENT_") or k in {
             f"{ep}_{suffix}" for suffix in ("CLASS", "PUB_DIR")
         } or k == "STATE_DIRECTORY"):
@@ -1303,9 +1322,9 @@ def check_units(manifests: dict[str, Manifest]) -> None:
     refuse to start on that ("claimed twice"), for every class, so an install checks it before writing anything."""
     owner: dict[str, str] = {}
     for m in manifests.values():
-        names = m.units + [m.shell_unit] + m.timers + [u for u in (m.path_unit, m.queue_path_unit) if u]
+        names = m.units + [m.shell_unit] + m.relay_units + m.timers + [u for u in (m.path_unit, m.queue_path_unit) if u]
         for u in names:
-            if owner.get(u, m.job_class) != m.job_class:
+            if u in owner:
                 raise ManifestError(f"unit {u} is named by both class {owner[u]} and class {m.job_class}")
             owner[u] = m.job_class
 

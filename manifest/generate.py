@@ -344,6 +344,8 @@ def _service(m: Manifest, helper: str | None, *, test_release: bool, shell: bool
          *([f"StartLimitIntervalSec={svc['start_limit_interval_sec']}", f"StartLimitBurst={svc['start_limit_burst']}"]
            if svc else []),
          f"After={_p()}-mint.service {_p()}-gate.service",
+         # When activated together, mount the socket directory only after the forwarders are listening.
+         *[f"After={_p()}-job-{m.job_class}-fwd-{name}.socket" for name in m.forward],
          f"Wants={_p()}-mint.service {_p()}-gate.service",
          # no job starts until install-core is signed off (nft negative test passed; review Finding A)
          f"AssertPathExists={signoff()}",
@@ -364,10 +366,15 @@ def _service(m: Manifest, helper: str | None, *, test_release: bool, shell: bool
     current = layout["JOBS_CURRENT"] + "/"
     target = layout["JOBS_RUN"]
     release_bound = bool(m.code_roots)
+    backup_inputs = set()
     for k, v in sorted(m.environment.items()):
         if v.startswith(current):
-            v = target + "/" + v[len(current):]
-            release_bound = True
+            rel = v[len(current):]
+            v = target + "/" + rel
+            if m.agent and not m.private_network:
+                backup_inputs.add(rel)
+            else:
+                release_bound = True
         L.append(f"Environment={k}={_q([v]) if ' ' in v else v}")
     if m.agent and "brief" in m.agent:
         p, a = _env(), m.agent
@@ -453,8 +460,9 @@ def _service(m: Manifest, helper: str | None, *, test_release: bool, shell: bool
         L.append(f"TemporaryFileSystem={layout['JOBS_STORE']}:ro {layout['JOBS_PRIVATE_STORE']}:ro")
     run_ro, run_rw = run_binds(m, helper, shell=shell)
     ro = run_ro
+    source = layout["JOBS_CANDIDATE" if test_release else "JOBS_CURRENT"]
+    ro.extend(f"{source}/{rel}:{target}/{rel}" for rel in sorted(backup_inputs))
     if release_bound:
-        source = layout["JOBS_CANDIDATE" if test_release else "JOBS_CURRENT"]
         ro.append(f"{source}:{target}")
         if m.private_code:
             part = m.private_code
