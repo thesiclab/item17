@@ -194,6 +194,23 @@ class ManifestSitePolicy(unittest.TestCase):
             with self.subTest(folder=folder), self.assertRaisesRegex(config.SiteError, "classes.privileged_code_dir"):
                 config.loads(profile.replace("/usr/local/lib/site-code", folder))
 
+    def test_a_rotating_credential_gets_a_writable_state_folder_for_its_hook(self):
+        profile = PROFILE + '[credentials.rotating]\nfixture-secret = "sample-rotator"\n'
+        command = ["/usr/bin/python3", "-I", "/usr/local/lib/i17-fw/run.py"]
+        data = {"schema": 1, "class": "sample-rotator", "uid": 20001, "command": command,
+                "helpers": {"test": command}, "credentials": {"raw": ["fixture-secret"]}}
+        with config.using(config.loads(profile)):
+            state = generate.paths.ROTATING_STATE
+            files = generate.files_for(schema.parse(data))
+            plain = generate.files_for(schema.parse({k: v for k, v in data.items() if k != "credentials"}))
+        hooked = [text for text in files.values() if "--capture" in text]
+        self.assertEqual(len(hooked), 2)        # the main unit and its TEST
+        for text in hooked:
+            binds = [line for line in text.splitlines() if line.startswith("BindPaths=")]
+            self.assertIn(state, " ".join(binds).replace("=", " ").split())
+        self.assertIn(f"d {state} 0700 root root -\n", "".join(files.values()))
+        self.assertNotIn(state, "".join(plain.values()))
+
     def test_hidden_paths_may_start_with_the_operators_home(self):
         site = config.loads(PROFILE.replace("[classes]\n", '[classes]\nread_everything_hidden = ["~/vault", "/srv/vault"]\n'))
         hidden = generate.read_everything_inaccessible(site)
