@@ -199,6 +199,11 @@ class WorkloadIdentityTest(unittest.TestCase):
                 self.assertEqual(gate_request(gate, "POST", "/agent-mail/v1/agents", token, body=b"{}")[0], 403)
         self.assertEqual(len(up.seen), 1)
 
+    def test_pods_connect_while_the_relay_is_busy(self):
+        server = self.enterContext(relay.Relay(("127.0.0.1", 0), None, "", ""))     # it accepts nobody yet
+        for _ in range(64):
+            self.addCleanup(socket.create_connection(server.server_address, timeout=2).close)
+
     def test_many_pods_can_call_at_the_same_moment(self):
         self.catalog["stock"] = pod_door("stock")
         gate_path, mint_path, stop = str(self.tmp / "gate.sock"), str(self.tmp / "refresh.sock"), threading.Event()
