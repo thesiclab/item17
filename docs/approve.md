@@ -27,7 +27,7 @@ A root service can ask for a Touch of its own on the approval socket. Only uid 0
 
 The approval page shows the text as plain characters under **Read exactly what you approve**. It hashes the text again and offers no Approve button when the hash is not the one to be signed. A signature is valid for five minutes after the page opens, so reload the page if you read for longer. The YubiKey can be touched without opening the page, so read the text there first.
 
-The service keeps the text only while the request waits.
+The service keeps the text only while the request waits. Before you go back to an older version, cancel waiting requests: an older version refuses a state file that holds a request with `text` and does not start.
 
 ## Desk touch
 
