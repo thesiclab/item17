@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.5.0 (2027-01-02)
+
+Before you update: an adapter parameter with the name `rules` needs a new name ([#294](https://github.com/thesiclab/item17/issues/294)).
+
 - A job with a Proton Drive login no longer fails at the end of its run when the login file has the `telemetryEnabled` field. The re-seal hook refused it, so a renewed login was not saved ([#376](https://github.com/thesiclab/item17/issues/376)).
 - Many Kubernetes pods that call at the same moment no longer wait seconds to connect to the workload relay. Its queue for new connections held only five ([#371](https://github.com/thesiclab/item17/issues/371)).
 - A job with a rotating credential starts again. The folder where the re-seal hook keeps its state was read-only inside the job's unit ([#368](https://github.com/thesiclab/item17/issues/368)).
