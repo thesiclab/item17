@@ -100,9 +100,11 @@ def _validate_session(data):
     except (ValueError, RecursionError):
         raise Refused from None
     required = {"userKeyPassword", "session"}
-    if not isinstance(doc, dict) or not required <= doc.keys() <= required | {"cachePassword"}:
+    if not isinstance(doc, dict) or not required <= doc.keys() <= required | {"cachePassword", "telemetryEnabled"}:
         raise Refused
-    for key in doc.keys() - {"session"}:
+    if not isinstance(doc.get("telemetryEnabled", False), bool):
+        raise Refused
+    for key in doc.keys() - {"session", "telemetryEnabled"}:
         if not isinstance(doc[key], str) or not doc[key].isprintable() or not doc[key].strip():
             raise Refused
     session = doc["session"]
