@@ -19,6 +19,19 @@ This notice does not change your open-source license rights, limit rights or rem
 3. [Grant a job access](docs/agent-jobs.md) to the rows it needs, or allow the operator to use the door interactively. For an always-on job, write its enrollment TEST to run before the service starts.
 4. Use [approvals](docs/approve.md) to govern sensitive operations. [Sas mode](docs/sas-mode.md) is a separate, temporary operator lease.
 
+## Optional job model default
+
+To supply a default to model-aware job commands, set it in the trusted `site.toml`:
+
+```toml
+[models]
+default = "example/model-v2"
+```
+
+With site prefix `lab`, generated job and TEST units receive `LAB_MODEL`. An explicit `LAB_MODEL` in the job’s `[environment]` takes its place. An agent runner should read `LAB_AGENT_MODEL` (the job’s `[agent].model`) before `LAB_MODEL`. Watch jobs do not inherit the site default. Bare model IDs remain valid for runners that use them.
+
+No migration is required. To opt in or roll back, add or remove `[models].default` and regenerate each affected **installed** class with [`klass add job.toml --replace`](docs/agent-jobs.md#change-jobs-and-doors). Item 17 only passes the name: it does not select a different engine, grant access to a provider or retry with another model.
+
 ## Requirements
 
 Item 17 native currently runs only on x86_64 (amd64) Linux. ARM64 is not supported. Trailcam can run on ARM64 without Item 17. See the [installation guide](docs/trailcam-native.md) for the other requirements.

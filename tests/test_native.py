@@ -499,6 +499,24 @@ def parse(doc, *args, **kwargs):
         self.run_native("uninstall", installed=True)
         self.assertFalse(self.etc.exists())
 
+    def test_replace_regenerates_units_after_site_model_changes(self):
+        site_text = SITE + '\n[models]\ndefault = "sample/reader"\n'
+        self.install_with_site(site_text)
+        job = self.root.parent / "reader.toml"
+        job.write_text('schema = 1\nclass = "sample-reader"\nuid = 20042\ncommand = ["/bin/true"]\n'
+                       '[helpers]\ntest = ["/bin/true"]\n')
+        legacy = self.root.parent / "legacy.toml"
+        legacy.write_text('schema = 1\nclass = "legacy-job"\nuid = 20043\ncommand = ["/bin/true"]\n'
+                          '[agent]\nengine = "hermes"\nmodel = "_local"\n')
+        self.run_native("klass", "add", job, legacy, installed=True)
+        units = [self.root / f"etc/systemd/system/trailcam-job-sample-reader{s}.service" for s in ("", "-test")]
+        for unit in units:
+            self.assertIn("Environment=TRAILCAM_MODEL=sample/reader\n", unit.read_text())
+        (self.etc / "site.toml").write_text(SITE)
+        self.run_native("klass", "add", job, "--replace", installed=True)
+        for unit in units:
+            self.assertNotIn("Environment=TRAILCAM_MODEL=", unit.read_text())
+
     def test_kubernetes_settings_are_accepted_at_install_and_uninstall(self):
         kubernetes = """
 [kubernetes]

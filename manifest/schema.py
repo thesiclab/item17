@@ -742,6 +742,9 @@ def _agent(d, w: str, *, binds_ro, rms, publishes) -> dict:
     if engine == "deterministic":
         _check_keys(d, {"engine"}, where)
         return {"engine": engine}
+    model = _opt(d, "model", str, "", where)
+    if model and not config.MODEL_RE.fullmatch(model):
+        raise ManifestError(f"{where}.model: expected a model ID or provider/model")
     if engine == "hermes":
         # Existing site-specific engine configuration is metadata; the manifest's command owns execution.
         _check_keys(d, {"engine", "python", "profile", "model", "dispatch_users"}, where)
@@ -763,9 +766,6 @@ def _agent(d, w: str, *, binds_ro, rms, publishes) -> dict:
     limit = _req(d, "time_limit_sec", int, where)
     if limit < 60 or limit + 120 > rms:
         raise ManifestError(f"{where}.time_limit_sec: at least 60 and at least 120 below sandbox.runtime_max_sec")
-    model = _opt(d, "model", str, "", where)
-    if model and not re.fullmatch(r"[A-Za-z0-9._:-]{1,64}", model):
-        raise ManifestError(f"{where}.model: use 1–64 letters, digits, or . _ : - (or leave empty)")
     notify = _opt(d, "notify", bool, False, where)
     if engine == "watch":
         if publishes:
@@ -1151,6 +1151,8 @@ def parse(data: dict, source: str = "") -> Manifest:
         if not re.fullmatch(r"^[A-Z][A-Z0-9_]{0,63}$", k):
             raise ManifestError(f"{w}.environment: bad name {k}")
         ep = config.site().env_prefix
+        if k == f"{ep}_MODEL" and env[k] and not config.MODEL_RE.fullmatch(env[k]):
+            raise ManifestError(f"{w}.environment.{k}: expected a model ID or provider/model")
         if (k in (f"{ep}_HEARTBEAT", f"{ep}_GW", f"{ep}_GATE_SOCKET", f"{ep}_INGRESS_DIR")
                 or k.startswith((f"{ep}_FORWARD_", "XDG_"))
                 or k in ("HOME", "PATH", "LD_PRELOAD", "LD_LIBRARY_PATH", "PYTHONPATH", "NODE_OPTIONS")):
