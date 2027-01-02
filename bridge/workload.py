@@ -131,6 +131,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 class Relay(http.server.ThreadingHTTPServer):
     daemon_threads = True
+    request_queue_size = 128  # as the gate; with the default of 5, pods that call at once wait seconds to connect
 
     def __init__(self, address, tls: ssl.SSLContext | None, mint: str, gate: str):
         super().__init__(address, Handler)

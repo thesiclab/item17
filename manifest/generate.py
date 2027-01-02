@@ -212,7 +212,9 @@ def run_binds(m: Manifest, helper: str | None = None, *, shell: bool = False) ->
         # but enrollment TEST runs before the service first starts.
         rw.append(("-" if helper else "") + ingress_dir(m))
     if m.rotating_credential and not shell:
-        rw.append(_rotating_dir(m, helper))
+        # The re-seal hook's baseline. TemporaryFileSystem=/run:ro also applies to its "+" commands; root 0700, so
+        # the job itself cannot open it.
+        rw += [_rotating_dir(m, helper), paths.ROTATING_STATE]
     return ro, rw
 
 
@@ -287,6 +289,8 @@ def tmpfiles(m: Manifest) -> str:
         f"d /var/lib/{m.job_class} 0755 root root -",
         f"d {m.home_dir} 0755 root root -",
     ]
+    if m.rotating_credential:
+        lines.append(f"d {paths.ROTATING_STATE} 0700 root root -")
     if m.publishes:
         lines.append(f"d /srv/pub/{m.job_class} 2750 job-{m.job_class} pub-{m.job_class} -")
         if m.pub_readers:
